@@ -394,6 +394,20 @@ describe('db — getLibraryTree', () => {
     assert.equal(tree[0].artist, 'Solo Artist')
   })
 
+  test('orders a multi-disc album by disc, then track', () => {
+    const t = (path: string, discnumber: string | null, tracknumber: string) =>
+      upsertTrack(db, makeTrack({ path, albumartist: 'A', album: 'Box', discnumber, tracknumber }))
+    t('/d2t1', '2', '1')
+    t('/d1t2', '1', '2')
+    t('/d3t1', '3/3', '1')
+    t('/d1t1', '1', '1')
+    t('/nodisc', null, '3')
+    const tracks = getLibraryTree(db)[0].albums[0].tracks
+    assert.deepEqual(tracks.map(x => [x.path, x.disc, x.n]), [
+      ['/d1t1', 1, 1], ['/d1t2', 1, 2], ['/nodisc', 1, 3], ['/d2t1', 2, 1], ['/d3t1', 3, 1],
+    ])
+  })
+
   test('sorts albums within an artist by year', () => {
     upsertTrack(db, makeTrack({ path: '/b', albumartist: 'A', album: 'Later', date: '2022', tracknumber: '1' }))
     upsertTrack(db, makeTrack({ path: '/a', albumartist: 'A', album: 'Earlier', date: '2018', tracknumber: '1' }))

@@ -307,6 +307,8 @@ export interface TrackSummary {
   id: number
   path: string
   n: number
+  /** Disc number; 1 when the file has none. */
+  disc: number
   title: string
   fmt: string
   dur: string
@@ -367,11 +369,14 @@ export function getLibraryTree(db: Database.Database): ArtistSummary[] {
           year: tracks[0]?.date?.slice(0, 4) ?? null,
           genre: tracks[0]?.genre ?? null,
           tracks: tracks
-            .sort((a, b) => parseTrackNum(a.tracknumber) - parseTrackNum(b.tracknumber))
+            .sort((a, b) =>
+              (parseTrackNum(a.discnumber) || 1) - (parseTrackNum(b.discnumber) || 1) ||
+              parseTrackNum(a.tracknumber) - parseTrackNum(b.tracknumber))
             .map(t => ({
               id: t.id,
               path: t.path,
               n: parseTrackNum(t.tracknumber),
+              disc: parseTrackNum(t.discnumber) || 1,
               title: t.title ?? '',
               fmt: t.format.toUpperCase(),
               dur: t.duration ?? '',

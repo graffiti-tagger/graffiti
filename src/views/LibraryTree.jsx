@@ -9,6 +9,7 @@ import { albumsBelowFullHealth, avgHealth } from './libraryHealth.js'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
 import TagAuditDialog from '../components/TagAuditDialog.jsx'
 import PathReviewDialog from '../components/PathReviewDialog.jsx'
+import { findSelectedTrack, isMultiDisc, trackLabel } from '../components/libraryTracks.js'
 
 const MIN_PANEL = 220
 const MAX_PANEL = 600
@@ -62,7 +63,7 @@ const LibraryTree = ({ onAddMusic }) => {
     const p = new URLSearchParams()
     p.set('artist', sel.artist)
     if (sel.album) p.set('album', sel.album)
-    if (sel.kind === 'track' && sel.n != null) p.set('track', String(sel.n))
+    if (sel.kind === 'track' && (sel.path || sel.n != null)) p.set('track', sel.path ?? String(sel.n))
     const newSearch = '?' + p.toString()
     if (location.search !== newSearch) {
       navigate({ pathname: '/tree', search: newSearch }, { replace: true })
@@ -112,9 +113,10 @@ const LibraryTree = ({ onAddMusic }) => {
       if (!albumObj) return
       setOpen(o => ({ ...o, [urlArtist]: true, [`${urlArtist}/${urlAlbum}`]: true }))
       if (urlTrack) {
-        const n = parseInt(urlTrack)
-        const track = albumObj.tracks.find(t => t.n === n)
-        if (track) { setSel({ kind: 'track', artist: urlArtist, album: urlAlbum, n, title: track.title }); return }
+        // The track param is a file path; older links used the track number.
+        const track = albumObj.tracks.find(t => t.path === urlTrack)
+          ?? findSelectedTrack(albumObj.tracks, { n: parseInt(urlTrack) })
+        if (track) { setSel({ kind: 'track', artist: urlArtist, album: urlAlbum, n: track.n, path: track.path, title: track.title }); return }
       }
       setSel({ kind: 'album', artist: urlArtist, album: urlAlbum })
       return
@@ -125,8 +127,16 @@ const LibraryTree = ({ onAddMusic }) => {
       const saved = sessionStorage.getItem(SESSION_KEY)
       if (saved) {
         const { sel: savedSel, openKeys } = JSON.parse(saved)
-        if (savedSel?.artist && library.find(a => a.artist === savedSel.artist)) {
+        const savedArtist = savedSel?.artist && library.find(a => a.artist === savedSel.artist)
+        if (savedArtist) {
           setOpen(o => ({ ...o, ...Object.fromEntries((openKeys ?? []).map(k => [k, true])) }))
+          if (savedSel.kind === 'track' && !savedSel.path) {
+            // Saved before selections carried the path: resolve it once.
+            const tracks = savedArtist.albums.find(al => al.name === savedSel.album)?.tracks
+            const track = findSelectedTrack(tracks, savedSel)
+            setSel(track ? { ...savedSel, path: track.path } : { kind: 'album', artist: savedSel.artist, album: savedSel.album })
+            return
+          }
           setSel(savedSel)
           return
         }
@@ -242,8 +252,9 @@ const LibraryTree = ({ onAddMusic }) => {
         rows.push({ kind: "album", artist: a.artist, album: al.name, year: al.year, depth: 1, count: al.tracks.length, genre: al.genre, health: avgHealth(al.tracks), tracks: al.tracks })
         const albumKey = `${a.artist}/${al.name}`
         if (isExpanded(albumKey, 'album')) {
+          const multiDisc = isMultiDisc(al.tracks)
           al.tracks.forEach(t => {
-            rows.push({ kind: "track", artist: a.artist, album: al.name, depth: 2, ...t })
+            rows.push({ kind: "track", artist: a.artist, album: al.name, depth: 2, ...t, label: trackLabel(t, multiDisc) })
           })
         }
       })
@@ -254,7 +265,7 @@ const LibraryTree = ({ onAddMusic }) => {
     if (!sel || sel.kind !== r.kind) return false
     if (sel.kind === "artist") return sel.artist === r.artist
     if (sel.kind === "album") return sel.artist === r.artist && sel.album === r.album
-    if (sel.kind === "track") return sel.artist === r.artist && sel.album === r.album && sel.n === r.n
+    if (sel.kind === "track") return sel.artist === r.artist && sel.album === r.album && findSelectedTrack([r], sel) === r
     return false
   }
 
@@ -348,11 +359,11 @@ const LibraryTree = ({ onAddMusic }) => {
                   || (r.title  || "").toLowerCase().includes(q)
             }).map((r, i) => {
               const active = isSelected(r)
-              const key = r.kind === "artist" ? r.artist : r.kind === "album" ? `${r.artist}/${r.album}` : `${r.artist}/${r.album}/${r.n}`
+              const key = r.kind === "artist" ? r.artist : r.kind === "album" ? `${r.artist}/${r.album}` : r.path
               const isOpen = r.kind === "track" ? false : isExpanded(key, r.kind)
               const onClick = () => setSel(
                 r.kind === "track"
-                  ? { kind: "track", artist: r.artist, album: r.album, n: r.n, title: r.title }
+                  ? { kind: "track", artist: r.artist, album: r.album, n: r.n, path: r.path, title: r.title }
                   : r
               )
               return (
@@ -369,7 +380,7 @@ const LibraryTree = ({ onAddMusic }) => {
                   {r.kind !== "track" ? (
                     <span onClick={e => { e.stopPropagation(); toggle(key, r.kind) }} style={{ width: 22, color: "var(--ink-3)", fontSize: 20, lineHeight: 1, flexShrink: 0, marginRight: -8 }}>{isOpen ? "▾" : "▸"}</span>
                   ) : <span style={{ width: 20, color: "var(--ink-3)", fontSize: 13, flexShrink: 0 }}>♪</span>}
-                  {r.kind === "track" && <span className="mono" style={{ color: "var(--ink-3)", fontSize: 11, width: 18, marginRight: -4 }}>{String(r.n).padStart(2, "0")}</span>}
+                  {r.kind === "track" && <span className="mono" style={{ color: "var(--ink-3)", fontSize: 11, minWidth: 18, marginRight: -4 }}>{r.label}</span>}
                   <span style={{ flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                     {r.kind === "artist" ? r.artist : r.kind === "album" ? r.album : r.title}
                   </span>
@@ -486,7 +497,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
     setMbLookupResults(null)
     setMbDiffData(null)
     setAcoustidResultData(null)
-  }, [sel.kind, sel.artist, sel.album, sel.n])
+  }, [sel.kind, sel.artist, sel.album, sel.n, sel.path])
 
   const [extraKeys, setExtraKeys] = React.useState(() => {
     try { return JSON.parse(localStorage.getItem('gt:editor:extraFields') ?? '[]') } catch { return [] }
@@ -514,7 +525,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
     setSaveError(null)
 
     if (sel.kind === "track") {
-      const track = albumObj?.tracks.find(t => t.n === sel.n)
+      const track = findSelectedTrack(albumObj?.tracks, sel)
       if (!track?.path) return
       setLoading(true)
       fetch(`/api/tags?path=${encodeURIComponent(track.path)}`)
@@ -537,7 +548,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
       setOrigVals(v)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sel.kind, sel.artist, sel.album, sel.n, tagsRevision, shownExtras.join(',')])
+  }, [sel.kind, sel.artist, sel.album, sel.n, sel.path, tagsRevision, shownExtras.join(',')])
 
   const changedTags = Object.fromEntries(
     Object.entries(vals).filter(([k]) => vals[k] !== origVals[k])
@@ -547,7 +558,10 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
   // Album art — use first FLAC track path as the art source
   const artSourcePath = React.useMemo(() => {
     const supported = t => t.fmt === 'FLAC' || t.fmt === 'MP3'
-    if (sel.kind === 'track')  return albumObj?.tracks.find(t => t.n === sel.n && supported(t))?.path ?? null
+    if (sel.kind === 'track') {
+      const t = findSelectedTrack(albumObj?.tracks, sel)
+      return t && supported(t) ? t.path : null
+    }
     if (sel.kind === 'album')  return albumObj?.tracks.find(supported)?.path ?? null
     if (sel.kind === 'artist') return artistObj?.albums.flatMap(al => al.tracks).find(supported)?.path ?? null
     return null
@@ -571,14 +585,14 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
 
   // Genre dropdown only for formats with a constrained genre list (MP3/ID3)
   const selFmt = sel.kind === 'track'
-    ? albumObj?.tracks.find(t => t.n === sel.n)?.fmt ?? null
+    ? findSelectedTrack(albumObj?.tracks, sel)?.fmt ?? null
     : sel.kind === 'album' && albumObj?.tracks.length > 0 && albumObj.tracks.every(t => t.fmt === albumObj.tracks[0].fmt)
       ? albumObj.tracks[0].fmt
       : null
   const isId3 = selFmt === 'MP3'
 
   const affectedPaths = React.useMemo(() => {
-    if (sel.kind === "track") return [albumObj?.tracks.find(t => t.n === sel.n)?.path].filter(Boolean)
+    if (sel.kind === "track") return [findSelectedTrack(albumObj?.tracks, sel)?.path].filter(Boolean)
     if (sel.kind === "album")  return albumObj?.tracks.map(t => t.path).filter(Boolean) ?? []
     if (sel.kind === "artist") return artistObj?.albums.flatMap(al => al.tracks.map(t => t.path)).filter(Boolean) ?? []
     return []
@@ -625,7 +639,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
 
   const selHealth = React.useMemo(() => {
     if (sel.kind === 'track') {
-      const t = albumObj?.tracks.find(t => t.n === sel.n)
+      const t = findSelectedTrack(albumObj?.tracks, sel)
       return t?.health ?? null
     }
     const allTracks = sel.kind === 'album'
@@ -721,7 +735,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
     ? `Will update ${total} tracks across ${artistObj?.albums.length ?? 0} albums`
     : sel.kind === "album"
       ? `Will update ${albumObj?.tracks.length ?? 0} tracks`
-      : albumObj?.tracks.find(t => t.n === sel.n)?.title || "(unknown)"
+      : findSelectedTrack(albumObj?.tracks, sel)?.title || "(unknown)"
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
@@ -866,7 +880,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
         </div>
 
         {sel.kind === "track" && (() => {
-          const fullPath = albumObj?.tracks.find(t => t.n === sel.n)?.path ?? ''
+          const fullPath = findSelectedTrack(albumObj?.tracks, sel)?.path ?? ''
           const relPath = libraryPath && fullPath.startsWith(libraryPath)
             ? fullPath.slice(libraryPath.length).replace(/^\//, '')
             : fullPath
@@ -884,8 +898,11 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
           <div style={{ marginTop: 24, paddingTop: 18, borderTop: "1px dashed var(--line)" }}>
             <div className="label" style={{ marginBottom: 10 }}>Tracks in this album ({albumObj.tracks.length})</div>
             <div style={{ display: "grid", gridTemplateColumns: "30px 1fr 60px 60px", fontSize: 13 }}>
-              {albumObj.tracks.map(t => (
-                <React.Fragment key={t.n}>
+              {albumObj.tracks.map((t, i, all) => (
+                <React.Fragment key={t.path}>
+                  {isMultiDisc(all) && (i === 0 || all[i - 1].disc !== t.disc) && (
+                    <div className="label" style={{ gridColumn: "1 / -1", color: "var(--ink-3)", padding: i === 0 ? "0 0 4px" : "12px 0 4px" }}>Disc {t.disc}</div>
+                  )}
                   <div className="mono" style={{ color: "var(--ink-4)", padding: "5px 0" }}>{String(t.n).padStart(2, "0")}</div>
                   <div style={{ padding: "5px 0", color: "var(--ink-2)" }}>{t.title}</div>
                   <div className="mono" style={{ color: "var(--ink-4)", padding: "5px 0", fontSize: 11 }}>{t.fmt}</div>
