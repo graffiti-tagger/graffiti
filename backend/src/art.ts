@@ -269,22 +269,48 @@ export async function addEmbeddedArt(
 ): Promise<void> {
   const ext = path.extname(filePath).toLowerCase()
   if (ext === '.flac') {
-    const imgExt = mimeType === 'image/png' ? '.png' : '.jpg'
-    const tmpFile = path.join(
-      os.tmpdir(),
-      `gt-art-${Date.now()}-${Math.random().toString(36).slice(2)}${imgExt}`
-    )
-    try {
-      await fs.writeFile(tmpFile, imageData)
-      // Simple filename form: metaflac auto-detects MIME/dimensions, defaults to type 3 (front cover)
-      await execFileP(bins.metaflac, [`--import-picture-from=${tmpFile}`, filePath])
-    } finally {
-      await fs.unlink(tmpFile).catch(() => {})
-    }
+    await setFlacPicture(filePath, imageData, mimeType, pictureType, bins)
   } else if (ext === '.mp3') {
     await addMp3ApicFrame(filePath, imageData, mimeType, pictureType)
   } else {
     throw new Error(`Adding embedded art not supported for ${ext} files`)
+  }
+}
+
+// Replace the FLAC's pictures of one type, keeping the others. metaflac can't
+// remove pictures by type, so remove them all and re-import the ones kept.
+// That takes two metaflac runs, so both work on a copy that is renamed over
+// the original only when complete: a failure can't leave the file without art.
+async function setFlacPicture(
+  filePath: string,
+  imageData: Buffer,
+  mimeType: string,
+  pictureType: number,
+  bins: { metaflac: string }
+): Promise<void> {
+  const kept = (await extractAllFlacArt(filePath)).filter(a => a.pictureType !== pictureType)
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-art-'))
+  try {
+    const pictures = [{ data: imageData, mimeType, pictureType }, ...kept]
+    const imports: string[] = []
+    for (const [i, pic] of pictures.entries()) {
+      const file = path.join(tmpDir, `${i}${pic.mimeType === 'image/png' ? '.png' : '.jpg'}`)
+      await fs.writeFile(file, pic.data)
+      // SPEC is TYPE|MIME|DESCRIPTION|DIMENSIONS|FILE; empty fields are detected.
+      imports.push(`--import-picture-from=${pic.pictureType}|${pic.mimeType}|||${file}`)
+    }
+    const work = path.join(path.dirname(filePath), `.${path.basename(filePath)}.gt-art-${process.pid}`)
+    try {
+      await fs.copyFile(filePath, work)
+      await execFileP(bins.metaflac, ['--remove', '--block-type=PICTURE', work])
+      await execFileP(bins.metaflac, [...imports, work])
+      await fs.rename(work, filePath)
+    } catch (err) {
+      await fs.rm(work, { force: true })
+      throw err
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
   }
 }
 
@@ -309,7 +335,7 @@ async function addMp3ApicFrame(
   const tagEnd = 10 + tagSize
   const audioData = original.subarray(tagEnd)
 
-  // Collect all existing frames, stripping any APIC frames
+  // Collect existing frames, dropping only pictures of the type being replaced
   const frames: Buffer[] = []
   let pos = 0
   const flags = original[5]
@@ -326,9 +352,9 @@ async function addMp3ApicFrame(
       ? synchsafeToInt(original, 10 + pos + 4)
       : original.readUInt32BE(10 + pos + 4)
     const frameTotal = 10 + frameSize
-    if (frameId !== 'APIC') {
-      frames.push(Buffer.from(original.subarray(10 + pos, 10 + pos + frameTotal)))
-    }
+    const frame = original.subarray(10 + pos, 10 + pos + frameTotal)
+    const replaced = frameId === 'APIC' && parseApicFrame(frame.subarray(10), false)?.pictureType === pictureType
+    if (!replaced) frames.push(Buffer.from(frame))
     pos += frameTotal
   }
 
@@ -363,7 +389,15 @@ async function addMp3ApicFrame(
     ...intToSynchsafeArray(newTagSize),
   ])
   const newTag = Buffer.concat([newHeader, newFramesBuffer])
-  await fs.writeFile(filePath, Buffer.concat([newTag, audioData]))
+  // Write beside the file and rename over it, so a crash can't leave half an MP3.
+  const tmpFile = path.join(path.dirname(filePath), `.${path.basename(filePath)}.gt-art-${process.pid}`)
+  try {
+    await fs.writeFile(tmpFile, Buffer.concat([newTag, audioData]))
+    await fs.rename(tmpFile, filePath)
+  } catch (err) {
+    await fs.rm(tmpFile, { force: true })
+    throw err
+  }
 }
 
 function intToSynchsafe(n: number): Buffer {
