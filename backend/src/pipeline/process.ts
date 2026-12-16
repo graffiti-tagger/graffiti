@@ -102,6 +102,28 @@ export function shouldFetchCoverArt(
   return !!result.bestMatch && !result.albumMismatch && result.confidence >= threshold && !result.isDuplicate
 }
 
+/**
+ * Shares one release search per artist/album between the tracks of an album.
+ * A search that fails is dropped, so a later track searches again.
+ */
+export function sharedSearch<T>(
+  search: (artist: string, album: string) => Promise<T>,
+): (artist: string, album: string) => Promise<T> {
+  const cache = new Map<string, Promise<T>>()
+  return (artist, album) => {
+    const key = `${normalizeMusicBrainzText(artist)}\u0000${normalizeMusicBrainzText(album)}`
+    let pending = cache.get(key)
+    if (!pending) {
+      const started = search(artist, album)
+      cache.set(key, started)
+      // A failed search is not kept: the next track of the album tries again
+      started.catch(() => { if (cache.get(key) === started) cache.delete(key) })
+      pending = started
+    }
+    return pending
+  }
+}
+
 const REQUIRED_TAGS = ['title', 'artist', 'album', 'albumartist', 'tracknumber', 'date']
 
 function sleep(ms: number) {
@@ -157,16 +179,8 @@ export async function processFiles(
 
   // One MusicBrainz release search per artist/album in this run, shared by
   // every track of the album, instead of one search per track.
-  const searchCache = new Map<string, Promise<MBReleaseCandidate[]>>()
-  function searchReleases(artist: string, album: string): Promise<MBReleaseCandidate[]> {
-    const key = `${normalizeMusicBrainzText(artist)}\u0000${normalizeMusicBrainzText(album)}`
-    let search = searchCache.get(key)
-    if (!search) {
-      search = lookupReleasesTextWithRetry(artist, album, mbCreds, 10, acquireMB)
-      searchCache.set(key, search)
-    }
-    return search
-  }
+  const searchReleases = sharedSearch((artist: string, album: string) =>
+    lookupReleasesTextWithRetry(artist, album, mbCreds, 10, acquireMB))
 
   async function processOne(filePath: string): Promise<void> {
     const result: FileResult = {
