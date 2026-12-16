@@ -180,7 +180,7 @@ A job exposes `stage` (`queued`, `processing`, `replaygain`, `promoting`, `done`
 
 ### Use case 2: Step-by-step inbox processing
 
-Each step streams progress as Server-Sent Events (`data: {json}` lines); use `curl -N`.
+Every endpoint takes audio file paths, not folders. Only `process` streams progress as Server-Sent Events (`data: {json}` lines; use `curl -N`); the others answer with JSON when they finish.
 
 | Endpoint | Purpose |
 |---|---|
@@ -196,11 +196,12 @@ Each step streams progress as Server-Sent Events (`data: {json}` lines); use `cu
 curl -X POST http://localhost:3001/api/library/scan        # incremental index refresh
 curl -X POST http://localhost:3001/api/library/rebuild     # full rebuild (202, async)
 curl http://localhost:3001/api/library/rebuild/status
+# fix and health-issues take audio file paths, not folders
 curl -N -X POST -H 'Content-Type: application/json' \
-  -d '{"paths":["/music/Artist/Album"]}' http://localhost:3001/api/library/fix   # re-run pipeline (SSE)
+  -d '{"paths":["/music/Artist/Album/01.flac"]}' http://localhost:3001/api/library/fix   # re-run pipeline (SSE)
 curl -X POST http://localhost:3001/api/library/recompute-health
 curl -X POST -H 'Content-Type: application/json' \
-  -d '{"paths":["/music/Artist/Album"]}' http://localhost:3001/api/library/health-issues
+  -d '{"paths":["/music/Artist/Album/01.flac"]}' http://localhost:3001/api/library/health-issues
 ```
 
 ### Use case 4: Read library data and tags (export, reporting)

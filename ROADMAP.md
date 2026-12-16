@@ -4,10 +4,6 @@ Known issues and gaps, roughly in order of impact. Each entry says where the pro
 
 ## Known issues
 
-### Promote can overwrite existing library files
-
-`promoteFiles` in `backend/src/pipeline/promote.ts` moves files with `fs.rename`, falling back to `fs.copyFile` for cross-device moves. Both silently replace a file that already exists at the destination. This matters more now that the inbox watcher and background batch jobs promote automatically. Path review (`backend/src/pipeline/organizeLibrary.ts`) already refuses to overwrite; promote should do the same and report a conflict instead.
-
 ### No authentication
 
 The HTTP API has no login. Endpoints accept arbitrary paths, so batch processing, promote and other file operations act on any file the container can see. The README warns about this; for now, only expose the port on a trusted network. Adding authentication, and restricting file operations to the configured library, inbox and backup folders, would close this.
@@ -16,13 +12,45 @@ The HTTP API has no login. Endpoints accept arbitrary paths, so batch processing
 
 `GET /api/library/tracks` in `backend/src/server.ts` loads every track into memory and filters, sorts and pages in JavaScript (`backend/src/trackQuery.ts`) on every request. Fine for small libraries, slow for large ones. Filtering and sorting should move into SQL. `countTracks` and `getTracksPage` in `backend/src/db.ts` are a starting point.
 
-### Delete removes refused paths from the index
-
-`POST /api/library/delete` in `backend/src/server.ts` calls `removeTracksByPaths` with every requested path, including paths it refused (outside the configured folders) or failed to delete. Those tracks disappear from the library view while the files stay on disk. The handler already builds a `toRemoveFromDb` list (deleted files plus files that no longer exist) but never uses it.
-
 ### Folder browser uses the startup config
 
 `GET /api/fs/ls` in `backend/src/server.ts` falls back to the library path read when the server started, so after changing the library path in Settings it opens the old folder until a restart. It should read the current config like the other handlers.
+
+### Manual refetch takes the first search result
+
+`findExactReleaseCandidate` in `backend/src/pipeline/refetchAlbums.ts` (used when refetching a single album without a stored release ID) takes the first of up to ten search results whose artist and title match, without checking the track count. For an album with several editions this can pick the wrong one. It should use the same track-count and tie checks as automatic refetch.
+
+### Picard MusicBrainz IDs in MP3 and M4A files are not recognised
+
+Picard writes MusicBrainz IDs to MP3 `TXXX` frames and M4A freeform atoms named `MusicBrainz Album Id`, `MusicBrainz Artist Id` and so on. The MP3 reader in `backend/src/drivers/CliTagDriver.ts` lowercases the description to `musicbrainz album id`, which nothing maps to `musicbrainz_releaseid`, so files tagged by Picard look untagged to refetch and health checks.
+
+### A flat inbox is grouped by folder only
+
+Refetch and batch jobs treat a folder as an album. An inbox with many albums' files in one folder is grouped by folder plus album tags for refetch, but ReplayGain album gain (`backend/src/replaygain.ts`) uses the whole folder, so it computes one album gain across several albums.
+
+### Organize leaves empty folders and sidecar files behind
+
+`organizeLibrary` in `backend/src/pipeline/organizeLibrary.ts` moves audio files but leaves `cover.jpg`, `.cue`, `.log` and other sidecar files, and the emptied folders, at the old location.
+
+### Refetch reports success when every file failed
+
+`refetchAlbums` emits `status: 'ok'` for the resolve step and a `done` event per album even when no file could be written; the UI shows the album as done. A run where every write failed should be reported as an error.
+
+### Dropping privileges loses supplementary groups
+
+`backend/src/privileges.ts` calls `process.setgroups([gid])`, which drops supplementary groups. A library readable only through a secondary group (common on NAS setups) becomes unreadable after startup. It should use `initgroups` for the target user.
+
+### Jobs can't be cancelled
+
+Batch jobs, ReplayGain batches, refetch and fix runs have no cancel endpoint or button. A long run started by mistake has to finish or the container has to restart.
+
+### M4A files with only a track total
+
+The M4A writer in `backend/src/drivers/CliTagDriver.ts` writes `--tracknum` from `tracknumber` and `tracktotal` together. Writing only `tracktotal` (no track number) is dropped.
+
+### FLAC picture descriptions are lost when art is replaced
+
+Replacing embedded art in a FLAC file (`setFlacPicture` in `backend/src/art.ts`) re-imports the pictures it keeps without their descriptions.
 
 ## Gaps
 
@@ -40,6 +68,3 @@ Inbox ingest (`backend/src/inbox-ingest.ts`), the inbox watcher (`backend/src/wa
 
 The backend uses Node's built-in test runner for most tests and Vitest for two files (`src/__tests__/watcher.test.ts` and `src/pipeline/__tests__/coverart.test.ts`), wired together in the `test` script in `backend/package.json`. Consolidate on one.
 
-### Tool-dependent tests skip on Linux
-
-`backend/src/__tests__/helpers.ts` hard-codes macOS Homebrew paths (`/opt/homebrew/bin/...`) for `metaflac`, `ffmpeg`, `fpcalc`, `vorbiscomment` and the other tools. On Linux, including CI, which installs the tools under `/usr/bin`, the tests that need them skip instead of running. The helpers should find the tools on `$PATH` or take overrides from environment variables, as `CliTagDriver.m4a.test.ts` already does with `TEST_FFMPEG` and `TEST_ATOMIC_PARSLEY`.
