@@ -1,6 +1,7 @@
 import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
+import { useAppVersion } from '../hooks/useAppVersion.js'
 
 export const Wordmark = ({ size = 22, tilt = -2 }) => (
   <span className="wordmark" style={{ fontSize: size, transform: `rotate(${tilt}deg)`, lineHeight: 1 }}>
@@ -16,6 +17,16 @@ export const SprayCan = ({ size = 22 }) => (
     <rect x="11" y="15" width="10" height="3" fill="var(--green)"/>
   </svg>
 )
+
+const DrawerVersion = () => {
+  const version = useAppVersion()
+  if (!version) return null
+  return (
+    <div style={{ fontFamily: 'var(--f-mono)', fontSize: 11, color: 'var(--ink-3)', textAlign: 'center' }}>
+      Graffiti Tagger {version}
+    </div>
+  )
+}
 
 const NavDrawer = ({ items, active, onClose, pendingCount, onCommit, onAddMusic, navigate }) => (
   <>
@@ -77,6 +88,7 @@ const NavDrawer = ({ items, active, onClose, pendingCount, onCommit, onAddMusic,
             COMMIT CHANGES ({pendingCount})
           </button>
         )}
+        <DrawerVersion />
       </div>
     </div>
   </>
@@ -184,6 +196,7 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
 
 export const StatusBar = ({ left, right }) => {
   const isMobile = useIsMobile()
+  const version = useAppVersion()
   if (isMobile) return null
   return (
     <div style={{
@@ -195,6 +208,12 @@ export const StatusBar = ({ left, right }) => {
       flex: "0 0 auto",
     }}>
       <span><span style={{ color: "var(--green)" }}>●</span> ready</span>
+      {version && (
+        <>
+          <span style={{ color: "var(--ink-4)" }}>│</span>
+          <span title="Graffiti Tagger version">{version}</span>
+        </>
+      )}
       <span style={{ color: "var(--ink-4)" }}>│</span>
       <span>{left}</span>
       <span style={{ flex: 1 }} />

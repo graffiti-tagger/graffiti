@@ -65,4 +65,9 @@ VOLUME ["/config", "/data", "/music", "/inbox"]
 
 EXPOSE 3001
 
+# Version shown in the UI. CI sets it to the release number (e.g. 0.2.1) or
+# <branch>-<sha> for branch builds. Kept last so it doesn't bust the cache.
+ARG GT_VERSION=dev
+ENV GT_VERSION=${GT_VERSION}
+
 CMD ["node", "dist/server.js"]
