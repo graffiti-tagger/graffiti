@@ -228,6 +228,12 @@ export function removeTracksByPaths(db: Database.Database, paths: string[]): num
   return result.changes
 }
 
+/** Moves a file's tag preferences and pending AcoustID submissions to its new path. */
+export function moveTrackSideRows(db: Database.Database, from: string, to: string): void {
+  db.prepare('UPDATE OR REPLACE track_tag_prefs SET path = ? WHERE path = ?').run(to, from)
+  db.prepare('UPDATE acoustid_submission_queue SET path = ? WHERE path = ?').run(to, from)
+}
+
 export function getTagPrefs(db: Database.Database, paths: string[]): Map<string, Set<string>> {
   if (paths.length === 0) return new Map()
   const placeholders = paths.map(() => '?').join(',')

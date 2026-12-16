@@ -3,7 +3,7 @@ import { constants } from 'fs'
 import path from 'path'
 import type { Config } from '../config.js'
 import { driverFor } from '../drivers/index.js'
-import { getDb, removeTracksByPaths } from '../db.js'
+import { getDb, moveTrackSideRows, removeTracksByPaths } from '../db.js'
 import { rescanFile } from '../scanner.js'
 import { fixOwnership } from '../privileges.js'
 
@@ -88,6 +88,7 @@ export async function promoteFiles(
       fixOwnership(destPath, createdRoot)
       await rescanFile(destPath, driver)
       removeTracksByPaths(getDb(), [filePath])
+      moveTrackSideRows(getDb(), filePath, destPath)
       promoted.push(destPath)
     } catch (err: unknown) {
       errors.push({ path: filePath, error: (err as Error).message })

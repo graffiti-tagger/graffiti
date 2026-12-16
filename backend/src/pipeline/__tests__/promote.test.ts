@@ -132,3 +132,21 @@ test('moving across filesystems never replaces an existing file', async t => {
   assert.equal(await readFile(free, 'utf8'), 'incoming')
   assert.ok(!(await exists(source)))
 })
+
+test('promote keeps per-file tag preferences and pending AcoustID submissions', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { library, config, inboxFlac } = await promoteFixture(t)
+  const incoming = await inboxFlac('kept.flac', 'Kept')
+  const db = getDb()
+  db.prepare('INSERT INTO track_tag_prefs (path, tag_key) VALUES (?, ?)').run(incoming, 'date')
+  db.prepare('INSERT INTO acoustid_submission_queue (submission_id, path, submitted_at) VALUES (?, ?, unixepoch())').run(4242, incoming)
+
+  const result = await promoteFiles([incoming], config)
+
+  const dest = join(library, 'Artist', 'Kept.flac')
+  assert.deepEqual(result.promoted, [dest])
+  assert.deepEqual(db.prepare('SELECT tag_key FROM track_tag_prefs WHERE path = ?').all(dest), [{ tag_key: 'date' }],
+    'the "keep my date" preference follows the file into the library')
+  assert.deepEqual(db.prepare('SELECT submission_id FROM acoustid_submission_queue WHERE path = ?').all(dest), [{ submission_id: 4242 }])
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM track_tag_prefs WHERE path = ?').get(incoming)?.n ?? 0, 0)
+})
