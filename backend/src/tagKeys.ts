@@ -37,3 +37,20 @@ export function toLogicalTags(raw: Record<string, unknown>): Record<string, unkn
   }
   return out
 }
+
+/**
+ * File tag names to write for a set of edits keyed by logical key. When the
+ * file already holds the tag under another name (INITIALKEY for "key",
+ * REMIXER for "remixedby"), the edit goes to that name, so the file doesn't
+ * end up with two tags that disagree. Otherwise the logical key is used.
+ */
+export function toFileKeys(writes: Record<string, string | string[]>, existing: Record<string, unknown>): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {}
+  for (const [key, value] of Object.entries(writes)) {
+    const logical = logicalTagKey(key)
+    const present = Object.keys(existing).some(k => k.toLowerCase() === key.toLowerCase())
+    const alias = present ? undefined : Object.keys(existing).find(k => logicalTagKey(k) === logical)
+    out[alias ?? key] = value
+  }
+  return out
+}

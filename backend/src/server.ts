@@ -21,6 +21,7 @@ import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow,
 import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
+import { toFileKeys, toLogicalTags } from './tagKeys.js'
 import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
@@ -389,7 +390,8 @@ async function start() {
       driver.readTags(filePath),
       driver.readFileInfo(filePath),
     ])
-    return { path: filePath, driver: driver.name, info, tags }
+    // logicalTags: the same values keyed by logical key, for editors
+    return { path: filePath, driver: driver.name, info, tags, logicalTags: toLogicalTags(tags) }
   })
 
   app.put<{ Querystring: { path: string }; Body: Record<string, string | string[]> }>(
@@ -402,7 +404,13 @@ async function start() {
         return reply.code(400).send({ error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') })
       }
       const driver = driverFor(filePath)
-      await driver.writeTags(filePath, req.body)
+      // Vorbis comments (FLAC, OGG) are free-form names: write each edit to the
+      // name the file already uses for it, to avoid duplicate tags.
+      const ext = path.extname(filePath).toLowerCase()
+      const writes = ext === '.flac' || ext === '.ogg'
+        ? toFileKeys(req.body, await driver.readTags(filePath))
+        : req.body
+      await driver.writeTags(filePath, writes)
       await rescanFile(filePath, driver)
       reply.code(204).send()
     }

@@ -532,7 +532,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
       fetch(`/api/tags?path=${encodeURIComponent(track.path)}`)
         .then(r => r.json())
         .then(data => {
-          const v = Object.fromEntries(fieldDefs.map(f => [f.key, data.tags?.[f.key] ?? '']))
+          const v = Object.fromEntries(fieldDefs.map(f => [f.key, (data.logicalTags ?? data.tags)?.[f.key] ?? '']))
           setVals(v)
           setOrigVals(v)
         })
