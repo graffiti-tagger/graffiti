@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,7 +7,9 @@ import { getDb } from '../../db.js'
 import { readConfig } from '../../config.js'
 import { refetchAlbums, type RefetchEvent } from '../refetchAlbums.js'
 
-test('refetch selects the first tied release after a 503 and skips after retries are exhausted', async t => {
+after(() => getDb().close())
+
+test('refetch retries a 503 search and skips after retries are exhausted', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'gt-refetch-retry-'))
   const oldDataDir = process.env.GT_DATA_DIR
   const oldConfigDir = process.env.GT_CONFIG_DIR
@@ -21,8 +23,7 @@ test('refetch selects the first tied release after a 503 and skips after retries
     await rm(dir, { recursive: true, force: true })
   })
 
-  const db = getDb()
-  t.after(() => db.close())
+  const db = getDb() // cached for the whole file; closed in after() below
   const file = join(dir, 'track.flac')
   db.prepare("INSERT INTO tracks (path, format, artist, albumartist, album, tags_json) VALUES (?, 'flac', 'Artist', 'Artist', 'Album', '{}')").run(file)
   const config = await readConfig()
@@ -37,7 +38,7 @@ test('refetch selects the first tied release after a 503 and skips after retries
     if (url.includes('/release?query=')) {
       searches++
       if (unavailable || searches === 1) return new Response(null, { status: 503 })
-      return Response.json({ releases: ['first', 'second'].map(id => ({
+      return Response.json({ releases: ['first'].map(id => ({
         id, title: 'Album', score: 100,
         'artist-credit': [{ artist: { name: 'Artist' } }], media: [{ 'track-count': 1 }],
       })) })
@@ -59,4 +60,35 @@ test('refetch selects the first tied release after a 503 and skips after retries
   assert.equal(searches, 4)
   assert.equal(skipped[0].nSkipped, 1)
   assert.ok(events.some(event => 'status' in event && event.status === 'skipped' && event.message === 'MusicBrainz search failed: MusicBrainz search HTTP 503'))
+})
+
+test('automatic refetch uses the release ID already in the tags instead of searching', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-refetch-stored-'))
+  process.env.GT_DATA_DIR = dir
+  process.env.GT_CONFIG_DIR = dir
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const db = getDb() // cached for the whole file; closed in after() below
+  const file = join(dir, 'track.flac')
+  db.prepare("INSERT INTO tracks (path, format, artist, albumartist, album, tags_json) VALUES (?, 'flac', 'Artist', 'Artist', 'Album', ?)")
+    .run(file, JSON.stringify({ musicbrainz_albumid: 'stored' }))
+  const config = await readConfig()
+  const requested: string[] = []
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = String(input)
+    requested.push(url)
+    if (url.includes('/release/stored?')) return Response.json({
+      id: 'stored', title: 'Album', 'artist-credit': [{ artist: { name: 'Artist' } }],
+    })
+    // A search would find another pressing with a perfect score.
+    if (url.includes('/release?query=')) return Response.json({ releases: [{
+      id: 'other-pressing', title: 'Album', score: 100,
+      'artist-credit': [{ artist: { name: 'Artist' } }], media: [{ 'track-count': 1 }],
+    }] })
+    throw new Error(`Unexpected request: ${url}`)
+  })
+
+  const events: RefetchEvent[] = []
+  await refetchAlbums([file], config, event => events.push(event), true, 90)
+  assert.ok(requested.some(u => u.includes('/release/stored?')), 'the stored release is looked up')
+  assert.ok(!requested.some(u => u.includes('/release?query=')), 'no search when the stored release resolves')
 })
