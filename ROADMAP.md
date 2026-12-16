@@ -24,10 +24,6 @@ The HTTP API has no login. Endpoints accept arbitrary paths, so batch processing
 
 `GET /api/fs/ls` in `backend/src/server.ts` falls back to the library path read when the server started, so after changing the library path in Settings it opens the old folder until a restart. It should read the current config like the other handlers.
 
-### Mandatory ReplayGain tags never count as present
-
-Tag policies in `config.tagSettings` use the logical keys `rg_track_gain`, `rg_track_peak`, `rg_album_gain` and `rg_album_peak`, but `tags_json` stores what's in the file: `replaygain_track_gain` and so on. `computeHealth` in `backend/src/pipeline/health.ts` looks the policy key up directly in `tags_json`, so a ReplayGain tag marked mandatory always counts as missing and the track can never reach 100% health. The MusicBrainz ID policies had the same problem until they were renamed to `musicbrainz_*`. Either rename the ReplayGain keys the same way (with a config migration, as `readConfig` does for `mb_*`) or have `computeHealth` translate logical keys to stored keys.
-
 ## Gaps
 
 ### M4B not supported

@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3'
+import { logicalTagKey } from './tagKeys.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -687,31 +688,12 @@ export function getUnhealthyAlbums(db: Database.Database): UnhealthyAlbum[] {
 
 // Translate lowercase vorbis comment keys (as stored in tags_json) to the
 // logical keys used by the frontend TAGS schema (src/data/tags.js).
-const VORBIS_TO_LOGICAL: Record<string, string> = {
-  replaygain_track_gain:      'rg_track_gain',
-  replaygain_track_peak:      'rg_track_peak',
-  replaygain_album_gain:      'rg_album_gain',
-  replaygain_album_peak:      'rg_album_peak',
-  musicbrainz_recordingid:    'musicbrainz_recordingid',
-  musicbrainz_releaseid:      'musicbrainz_releaseid',
-  musicbrainz_albumid:        'musicbrainz_releaseid',       // Picard legacy alias
-  musicbrainz_artistid:       'musicbrainz_artistid',
-  musicbrainz_albumartistid:  'musicbrainz_artistid',        // Picard legacy alias
-  musicbrainz_releasegroupid: 'musicbrainz_releasegroupid',
-  musicbrainz_albumreleasegroupid: 'musicbrainz_releasegroupid',
-  musicbrainz_trackid:        'musicbrainz_trackid',
-  musicbrainz_releasetrackid: 'musicbrainz_trackid',         // Picard legacy alias
-  acoustid_id:                'acoustid_id',
-  acoustid_fingerprint:       'acoustid_fingerprint',
-  encoded_by:                 'encoder',
-  initialkey:                 'key',
-}
 
 export function trackToApiRow(row: TrackRow): Record<string, unknown> {
   const rawTags = JSON.parse(row.tags_json || '{}')
   const extraTags: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(rawTags)) {
-    extraTags[VORBIS_TO_LOGICAL[k] ?? k] = v
+    extraTags[logicalTagKey(k)] = v
   }
   return {
     ...extraTags,
