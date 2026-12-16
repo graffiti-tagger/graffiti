@@ -25,7 +25,7 @@ import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
-import { runReplayGain } from './pipeline/replaygain.js'
+import { runReplayGain, libraryReplayGainGroups } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
 import { auditTags } from './pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from './pipeline/organizeLibrary.js'
@@ -591,16 +591,7 @@ async function start() {
     const scope = req.body?.scope === 'all' ? 'all' : 'missing'
     const config = await readConfig()
     const rows = getDb().prepare('SELECT path, tags_json FROM tracks').all() as { path: string; tags_json: string }[]
-    const byDir = new Map<string, string[]>()
-    for (const r of rows) {
-      if (scope === 'missing') {
-        const tags = JSON.parse(r.tags_json || '{}') as Record<string, unknown>
-        if (tags.replaygain_track_gain != null && tags.replaygain_track_gain !== '') continue
-      }
-      const dir = path.dirname(r.path)
-      if (!byDir.has(dir)) byDir.set(dir, [])
-      byDir.get(dir)!.push(r.path)
-    }
+    const byDir = libraryReplayGainGroups(rows, scope)
     const total = [...byDir.values()].reduce((n, g) => n + g.length, 0)
     rgBatchStatus = { running: total > 0, total, done: 0, failed: 0, errors: [] }
     if (total === 0) return { ok: true, total }

@@ -83,6 +83,7 @@ const BatchJobs = ({ onFinished }) => {
             <div style={{ fontSize: 11, color: 'var(--ink-3)', fontFamily: 'var(--f-mono)' }}>
               {j.processed}/{j.total} processed · {j.replaygainDone} ReplayGain · {j.promoted} promoted
               {j.needsReview.length > 0 && <span style={{ color: 'var(--yellow)' }}> · {j.needsReview.length} need review (left in inbox)</span>}
+              {j.skipped?.length > 0 && <span style={{ color: 'var(--ink-3)' }} title={j.skipped.join('\n')}> · {j.skipped.length} skipped (already in another job)</span>}
               {j.failed.length > 0 && <span style={{ color: 'var(--pink)' }} title={j.failed.map(f => `${f.path}: ${f.error}`).join('\n')}> · {j.failed.length} failed</span>}
               {j.error && <span style={{ color: 'var(--pink)' }}> · {j.error}</span>}
             </div>
