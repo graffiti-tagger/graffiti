@@ -4,6 +4,16 @@ import os from 'os'
 import path from 'path'
 import { startInboxWatcher, intervalMsFor } from '../watcher.js'
 
+// Wait until a watcher scan that a timer started has finished. A scan does real
+// file I/O, which fake timers don't wait for; when it ends the watcher schedules
+// its next scan, so a pending timer means the watcher is idle again. A fixed
+// number of setImmediate turns was not always enough on a busy CI runner.
+async function settle() {
+  const deadline = Date.now() + 5_000
+  do await new Promise(r => setImmediate(r))
+  while (vi.getTimerCount() === 0 && Date.now() < deadline)
+}
+
 test('intervalMsFor clamps and defaults', () => {
   expect(intervalMsFor({ watchIntervalSec: 30 })).toBe(30_000)
   expect(intervalMsFor({ watchIntervalSec: 1 })).toBe(5_000)
@@ -22,7 +32,7 @@ test('processes nested inbox files once, honouring configured interval', async (
   const stop = startInboxWatcher(async () => cfg, proc, () => {})
   const step = async (ms: number) => {
     await vi.advanceTimersByTimeAsync(ms)
-    for (let i = 0; i < 50; i++) await new Promise(r => setImmediate(r))
+    await settle()
   }
   await step(0)
   await step(9_000)
@@ -51,7 +61,7 @@ async function watch(cfg: object, proc: (paths: string[]) => Promise<unknown>) {
   const stop = startInboxWatcher(async () => cfg as never, proc as never, () => {})
   const step = async (ms: number) => {
     await vi.advanceTimersByTimeAsync(ms)
-    for (let i = 0; i < 50; i++) await new Promise(r => setImmediate(r))
+    await settle()
   }
   await step(0)
   return { step, stop: () => { stop(); vi.useRealTimers() } }
