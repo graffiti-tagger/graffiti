@@ -607,20 +607,50 @@ export interface TagDefinitionInput {
   coreField?: boolean
   gridDefault?: boolean
   readOnly?: boolean
-  placeholder: string | null
-  multi: { vorbis: boolean; id3: boolean; mp4: boolean }
-  standard: { vorbis: boolean; id3: boolean; mp4: boolean }
-  nativeKey: { vorbis: string; id3: string; mp4: string }
+  placeholder?: string | null
+  multi?: { vorbis: boolean; id3: boolean; mp4: boolean }
+  standard?: { vorbis: boolean; id3: boolean; mp4: boolean }
+  nativeKey?: { vorbis: string; id3: string; mp4: string }
   notes?: string
 }
+
+/** Raised for a tag schema change that isn't allowed; the API answers 400. */
+export class TagSchemaError extends Error {}
+
+const TAG_KEY_PATTERN = /^[a-z][a-z0-9_]*$/
 
 function nextTagSortOrder(db: Database.Database): number {
   const row = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM tag_definitions').get() as { m: number }
   return row.m + 1
 }
 
-export function upsertTagDefinition(db: Database.Database, tag: TagDefinitionInput): void {
+/**
+ * Add a tag, or update one. Fields left out keep their current value (the
+ * Settings form only edits label, group and placeholder), and a built-in
+ * read-only tag stays read-only.
+ */
+export function upsertTagDefinition(db: Database.Database, input: TagDefinitionInput): void {
+  if (!TAG_KEY_PATTERN.test(input.key)) {
+    throw new TagSchemaError('Tag key must start with a letter and use only a-z, 0-9 and _')
+  }
   seedTagSchema(db)
+  const existing = getTagSchema(db).tags.find(t => t.key === input.key)
+  const builtIn = DEFAULT_TAG_DEFS.find(t => t.key === input.key)
+  const upper = input.key.toUpperCase()
+  const tag = {
+    key: input.key,
+    label: input.label,
+    group: input.group,
+    sortOrder: input.sortOrder ?? existing?.sortOrder,
+    coreField: input.coreField ?? existing?.coreField ?? false,
+    gridDefault: input.gridDefault ?? existing?.gridDefault ?? false,
+    readOnly: !!builtIn?.readOnly || (input.readOnly ?? existing?.readOnly ?? false),
+    placeholder: input.placeholder ?? existing?.placeholder ?? null,
+    multi: input.multi ?? existing?.multi ?? { vorbis: true, id3: false, mp4: false },
+    standard: input.standard ?? existing?.standard ?? { vorbis: false, id3: false, mp4: false },
+    nativeKey: input.nativeKey ?? existing?.nativeKey ?? { vorbis: upper, id3: `TXXX:${upper}`, mp4: `----:com.apple.iTunes:${upper}` },
+    notes: input.notes ?? existing?.notes,
+  }
   db.prepare(
     `INSERT INTO tag_definitions (key, label, group_key, sort_order, core_field, grid_default, read_only, placeholder, multi_json, standard_json, native_json, notes)
      VALUES (@key, @label, @group, @sortOrder, @coreField, @gridDefault, @readOnly, @placeholder, @multiJson, @standardJson, @nativeJson, @notes)
@@ -646,6 +676,8 @@ export function upsertTagDefinition(db: Database.Database, tag: TagDefinitionInp
 }
 
 export function deleteTagDefinition(db: Database.Database, key: string): void {
+  // Built-ins are re-seeded on every schema read, so deleting one can't work.
+  if (DEFAULT_TAG_DEFS.some(t => t.key === key)) throw new TagSchemaError(`"${key}" is a built-in tag and can't be deleted`)
   db.prepare('DELETE FROM tag_definitions WHERE key = ?').run(key)
 }
 
@@ -658,6 +690,9 @@ export function upsertTagGroup(db: Database.Database, group: { key: string; labe
 }
 
 export function deleteTagGroup(db: Database.Database, key: string): void {
+  if (DEFAULT_TAG_GROUPS.some(g => g.key === key)) throw new TagSchemaError(`"${key}" is a built-in group and can't be deleted`)
+  const used = db.prepare('SELECT COUNT(*) AS n FROM tag_definitions WHERE group_key = ?').get(key) as { n: number }
+  if (used.n > 0) throw new TagSchemaError(`Group "${key}" is in use by ${used.n} tag(s); move them to another group first`)
   db.prepare('DELETE FROM tag_groups WHERE key = ?').run(key)
 }
 
@@ -677,6 +712,15 @@ export function getReadOnlyTagKeys(db: Database.Database): Set<string> {
   seedTagSchema(db)
   const rows = db.prepare('SELECT key FROM tag_definitions WHERE read_only = 1').all() as Array<{ key: string }>
   return new Set(rows.map(r => r.key))
+}
+
+/** The keys in a write request that would change a read-only tag. */
+export function blockedReadOnlyKeys(db: Database.Database, keys: string[]): string[] {
+  // Compare logical keys case-insensitively: "ACOUSTID_FINGERPRINT" or the
+  // file name "encoded_by" must not get past a read-only "acoustid_fingerprint"
+  // or "encoder".
+  const readOnly = getReadOnlyTagKeys(db)
+  return keys.filter(k => readOnly.has(logicalTagKey(k)))
 }
 
 export function getUnhealthyAlbums(db: Database.Database): UnhealthyAlbum[] {

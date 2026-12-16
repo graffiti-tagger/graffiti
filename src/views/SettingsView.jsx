@@ -152,11 +152,10 @@ const TagManagerPanel = () => {
             </select>
             <input className="field" placeholder="placeholder (optional, e.g. %mood%)" value={newPlaceholder} onChange={e => setNewPlaceholder(e.target.value)} />
             <button className="btn primary sm" disabled={busy || !newKey || !newLabel} onClick={() => call('PUT', '/api/tags/schema/definitions', {
+              // Only what this form edits: the server keeps an existing tag's
+              // other settings and fills defaults for a new one.
               key: newKey, label: newLabel, group: newGroup,
-              placeholder: newPlaceholder || null,
-              multi: { vorbis: true, id3: false, mp4: false },
-              standard: { vorbis: false, id3: false, mp4: false },
-              nativeKey: { vorbis: newKey.toUpperCase(), id3: 'TXXX:' + newKey.toUpperCase(), mp4: '----:com.apple.iTunes:' + newKey.toUpperCase() },
+              ...(newPlaceholder ? { placeholder: newPlaceholder } : {}),
             })}>Save tag</button>
           </div>
 
