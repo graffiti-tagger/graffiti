@@ -37,6 +37,12 @@ Add tests for new behaviour.
 
 Your commits keep your name, and that's where credit lives. Please don't add personal links, badges or credits to the code or docs.
 
+## Test images for pull requests
+
+Each push to a pull request from a branch of this repository publishes a test image, `ghcr.io/graffiti-tagger/graffiti:pr-<number>`. The UI shows it as `pr-<number>-<commit>`. Pull requests from forks don't get one, because they can't push to the registry. Test images go to GHCR only, never Docker Hub.
+
+To try one, run it as a separate app: give it its own port and config folder, and point it at a copy of some music rather than your library, because a test build writes tags to real files. Re-pull the image after each push to the pull request.
+
 ## Releases (maintainers)
 
 A release is a `vX.Y.Z` tag on `main`, for example made with GitHub's "Draft a new release". The tag is the only version: CD publishes the images as `X.Y.Z` and `X.Y`, and the UI shows `vX.Y.Z`. The `version` in `package.json` is a fixed `0.0.0` placeholder; don't bump it. Every push to `main` also publishes `latest`, shown in the UI as `main-<commit>`.

@@ -7,6 +7,16 @@ on:
       - main
     tags:
       - "v*.*.*"
+  # Test images for pull requests: ghcr.io/graffiti-tagger/graffiti:pr-<number>.
+  # GHCR only, so Docker Hub carries only releases and latest.
+  pull_request:
+    paths-ignore:
+      - "**.md"
+
+# A newer push to the same pull request replaces its unfinished test build.
+concurrency:
+  group: cd-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GHCR_IMAGE: ghcr.io/graffiti-tagger/graffiti
@@ -14,6 +24,8 @@ env:
 
 jobs:
   build:
+    # Pull requests from forks can't push images, so they get no test image.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       matrix:
         include:
@@ -27,6 +39,9 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # For a pull request, build its head commit (the one the version names).
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -34,15 +49,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Determine version
         id: version
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # v0.2.1 tag -> 0.2.1; anything else -> <branch>-<short sha>
+          # v0.2.1 tag -> 0.2.1; pull request 7 -> pr-7-<short sha>; anything else -> <branch>-<short sha>
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF_NAME#v}"
+          elif [[ -n "$PR_NUMBER" ]]; then
+            version="pr-${PR_NUMBER}-${PR_SHA::7}"
           else
             version="${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}"
           fi
@@ -56,7 +77,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           build-args: GT_VERSION=${{ steps.version.outputs.version }}
           provenance: false
-          outputs: type=image,"name=${{ env.GHCR_IMAGE }},${{ env.DOCKERHUB_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,"name=${{ github.event_name == 'pull_request' && env.GHCR_IMAGE || format('{0},{1}', env.GHCR_IMAGE, env.DOCKERHUB_IMAGE) }}",push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
       - name: Export digest
@@ -89,6 +110,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -96,19 +118,30 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
+          # Blank lines are ignored, so pull requests publish to GHCR only.
           images: |
             ${{ env.GHCR_IMAGE }}
-            ${{ env.DOCKERHUB_IMAGE }}
+            ${{ github.event_name != 'pull_request' && env.DOCKERHUB_IMAGE || '' }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=pr
       - name: Check generated tags
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
+          EVENT: ${{ github.event_name }}
         run: |
           if [ -z "$TAGS" ]; then
             echo "No Docker tags generated; refusing to publish."
+            exit 1
+          fi
+          echo "$TAGS"
+          # A pull request may only publish its own pr-<number> tag on GHCR.
+          unexpected=$(grep -v -E '^ghcr\.io/[^:]+:pr-[0-9]+$' <<< "$TAGS" || true)
+          if [ "$EVENT" = pull_request ] && [ -n "$unexpected" ]; then
+            echo "Unexpected tags for a pull request; refusing to publish:"
+            echo "$unexpected"
             exit 1
           fi
       - name: Create manifest list and push
