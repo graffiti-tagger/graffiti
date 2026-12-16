@@ -2,6 +2,7 @@ import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import ProcessPanel from './ProcessPanel.jsx'
 import BatchJobs, { startBatch } from './BatchJobs.jsx'
+import { filesUnder } from './inboxFiles.js'
 
 // ─── shared helpers ──────────────────────────────────────────────────────────
 
@@ -257,14 +258,7 @@ const ServerBrowser = ({ onFilesSelected }) => {
     setLoading(true)
     try {
       const data = await fetch('/api/inbox').then(r => r.json())
-      const files = []
-      const collect = (nodes, inside) => {
-        for (const n of nodes) {
-          if (n.type === 'dir') collect(n.children ?? [], inside || n.path === folderPath)
-          else if (inside) files.push(n.path)
-        }
-      }
-      collect(data.entries ?? [], folderPath === data.inboxPath)
+      const files = filesUnder(data.entries, folderPath, data.inboxPath)
       if (files.length) onFilesSelected(files)
     } catch { /* ignore */ } finally { setLoading(false) }
   }
