@@ -200,6 +200,15 @@ const LibraryTree = ({ onAddMusic }) => {
     } catch (e) { setBatchError(e.message) }
   }
 
+  // Pick up a ReplayGain batch that is already running (started before a
+  // reload or in another tab), so its progress shows and the buttons are disabled
+  React.useEffect(() => {
+    fetch('/api/library/replaygain/batch')
+      .then(r => r.json())
+      .then(s => { if (s?.running) setRg(s) })
+      .catch(() => {})
+  }, [])
+
   React.useEffect(() => {
     if (!rg?.running) return
     const id = setInterval(async () => {
