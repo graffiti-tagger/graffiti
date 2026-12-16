@@ -646,8 +646,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
     const allTracks = sel.kind === 'album'
       ? (albumObj?.tracks ?? [])
       : (artistObj?.albums.flatMap(al => al.tracks) ?? [])
-    const checked = allTracks.filter(t => t.health !== null && t.health !== undefined)
-    return checked.length > 0 ? Math.round(checked.reduce((s, t) => s + t.health, 0) / checked.length) : null
+    return avgHealth(allTracks)
   }, [sel, artistObj, albumObj])
 
   const openDiff = async (releaseId) => {
