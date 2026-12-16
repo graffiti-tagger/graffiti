@@ -20,6 +20,7 @@ import { CliTagDriver } from './drivers/CliTagDriver.js'
 import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, removeTracksByPaths, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, getReadOnlyTagKeys, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
 import { scanLibrary, rebuildLibrary, rescanFile } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
+import { deleteLibraryFiles } from './libraryDelete.js'
 import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, hasEmbeddedArt, type ProcessEvent } from './pipeline/process.js'
@@ -1661,40 +1662,7 @@ async function start() {
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
 
     const config = await readConfig()
-    const deleted: string[] = []
-    const errors: Array<{ path: string; error: string }> = []
-    const allowedRoots = [config.libraryPath, config.inboxPath, config.backupPath].filter(Boolean).map(r => path.resolve(r as string))
-
-    for (const filePath of filePaths) {
-      const resolved = path.resolve(filePath)
-      if (!allowedRoots.some(root => resolved === root || resolved.startsWith(root + path.sep))) {
-        errors.push({ path: filePath, error: 'path outside configured roots' })
-        continue
-      }
-      try {
-        await fs.unlink(filePath)
-        deleted.push(filePath)
-      } catch (err: unknown) {
-        errors.push({ path: filePath, error: (err as Error).message })
-      }
-    }
-
-    // Remove all successfully deleted paths from DB, plus any that no longer exist on disk
-    const toRemoveFromDb = [...deleted]
-    for (const { path: p } of errors) {
-      if ((errors.find(e => e.path === p) as any)?.error?.includes('ENOENT')) toRemoveFromDb.push(p)
-    }
-    const db = getDb()
-    removeTracksByPaths(db, filePaths)
-
-    // Best-effort: remove empty directories left behind
-    const dirs = [...new Set(deleted.map(p => path.dirname(p)))]
-    for (const dir of dirs) {
-      try {
-        const remaining = await fs.readdir(dir)
-        if (remaining.length === 0) await fs.rmdir(dir)
-      } catch { /* ignore */ }
-    }
+    const { deleted, errors } = await deleteLibraryFiles(filePaths, config, getDb())
 
     if (errors.length > 0 && deleted.length === 0) {
       reply.code(500)
