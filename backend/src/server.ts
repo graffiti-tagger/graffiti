@@ -15,7 +15,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 import { readConfig, writeConfig, Config } from './config.js'
 import { initDrivers, driverFor } from './drivers/index.js'
 import { CliTagDriver } from './drivers/CliTagDriver.js'
-import { getDb, getAllTracks, countTracks, getTracksPage, getLibraryTree, getUnhealthyAlbums, trackToApiRow, removeTracksByPaths, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, getReadOnlyTagKeys, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
+import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, removeTracksByPaths, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, getReadOnlyTagKeys, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
 import { scanLibrary, rebuildLibrary, rescanFile } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js'
@@ -1437,8 +1437,6 @@ async function start() {
     // filtered result set rather than a single page.
     const all = getAllTracks(db).map(trackToApiRow)
     const { rows, total } = applyTrackQuery(all, { filters, emptyOnly, sortKey, sortDir, limit, offset })
-    void countTracks
-    void getTracksPage
     return { libraryPath: config.libraryPath, tracks: rows, total, limit, offset }
   })
 
@@ -1449,6 +1447,7 @@ async function start() {
 
   // --- Library album list (health rollup) ---
   app.get<{ Querystring: { unhealthy?: string } }>('/api/library/albums', async (req, reply) => {
+    const config = await readConfig()
     const db = getDb()
     if (req.query.unhealthy === '1') {
       const rows = getUnhealthyAlbums(db)
@@ -1697,6 +1696,7 @@ async function start() {
     const { paths: filePaths } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
 
+    const config = await readConfig()
     const deleted: string[] = []
     const errors: Array<{ path: string; error: string }> = []
     const allowedRoots = [config.libraryPath, config.inboxPath, config.backupPath].filter(Boolean).map(r => path.resolve(r as string))

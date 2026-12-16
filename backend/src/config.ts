@@ -117,10 +117,34 @@ function configPath(): string {
   return path.join(dir, 'config.json')
 }
 
+// Tag policy keys renamed from mb_* to musicbrainz_*. Saved configs may still
+// hold the old keys, and the shallow merge below would otherwise leave the new
+// keys without a policy.
+const LEGACY_TAG_SETTING_KEYS: Record<string, string> = {
+  mb_recordingid:    'musicbrainz_recordingid',
+  mb_releaseid:      'musicbrainz_releaseid',
+  mb_artistid:       'musicbrainz_artistid',
+  mb_releasegroupid: 'musicbrainz_releasegroupid',
+  mb_trackid:        'musicbrainz_trackid',
+}
+
+function migrateTagSettings(saved: Record<string, unknown>): void {
+  const tagSettings = saved.tagSettings
+  if (!tagSettings || typeof tagSettings !== 'object') return
+  const settings = tagSettings as Record<string, unknown>
+  for (const [oldKey, newKey] of Object.entries(LEGACY_TAG_SETTING_KEYS)) {
+    if (!(oldKey in settings)) continue
+    if (!(newKey in settings)) settings[newKey] = settings[oldKey]
+    delete settings[oldKey]
+  }
+}
+
 export async function readConfig(options: { strict?: boolean } = {}): Promise<Config> {
   try {
     const raw = await fs.readFile(configPath(), 'utf-8')
-    return { ...DEFAULTS, ...JSON.parse(raw) }
+    const saved = JSON.parse(raw)
+    if (saved && typeof saved === 'object') migrateTagSettings(saved)
+    return { ...DEFAULTS, ...saved }
   } catch (error) {
     if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return { ...DEFAULTS }
