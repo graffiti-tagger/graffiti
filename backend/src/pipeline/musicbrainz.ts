@@ -204,3 +204,115 @@ export async function lookupRecording(
     releases,
   }
 }
+
+/** Lowercase, strip accents and punctuation, for comparing titles and names. */
+export function normalizeMusicBrainzText(value: string): string {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/** lookupReleasesText, retrying MusicBrainz 503 (rate limit) responses after 1, 3 and 5 seconds. */
+export async function lookupReleasesTextWithRetry(
+  artist: string,
+  album: string,
+  creds: { username: string; password: string } | undefined,
+  limit: number,
+  beforeRequest?: () => Promise<void>,
+): Promise<MBReleaseCandidate[]> {
+  const delays = [1000, 3000, 5000]
+  for (const delay of delays) {
+    try {
+      return await lookupReleasesText(artist, album, creds, limit, beforeRequest)
+    } catch (error) {
+      if (!(error instanceof MusicBrainzSearchError) || error.status !== 503) throw error
+      await sleep(delay)
+    }
+  }
+  return lookupReleasesText(artist, album, creds, limit, beforeRequest)
+}
+
+export interface ReleaseTrack {
+  recordingId: string
+  trackId: string
+  title: string
+  /** Track number as printed on the release ("1", "A1", ...). */
+  number: string
+  /** 1-based position on its medium. */
+  position: number
+  discNumber: number
+  discCount: number
+  /** Track artist credit, e.g. "Joe Strummer & The 101ers". */
+  artist: string
+  artistId: string
+}
+
+export interface ReleaseTracklist {
+  id: string
+  title: string
+  date: string
+  artist: string
+  artistId: string
+  releaseGroupId: string
+  tracks: ReleaseTrack[]
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function firstArtistId(credits: any[]): string {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return (credits ?? []).find((c: any) => typeof c !== 'string' && c.artist?.id)?.artist?.id ?? ''
+}
+
+/** Fetch a release with its full tracklist and per-track artist credits. */
+export async function fetchReleaseTracklist(
+  releaseId: string,
+  creds?: { username: string; password: string },
+  beforeRequest?: () => Promise<void>,
+): Promise<ReleaseTracklist> {
+  const headers: Record<string, string> = {
+    'User-Agent': 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )',
+    Accept: 'application/json',
+  }
+  if (creds?.username && creds?.password) {
+    headers['Authorization'] = 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64')
+  }
+  await beforeRequest?.()
+  const res = await fetch(
+    `https://musicbrainz.org/ws/2/release/${encodeURIComponent(releaseId)}?inc=recordings+artist-credits+release-groups&fmt=json`,
+    { headers },
+  )
+  if (!res.ok) throw new Error(`MusicBrainz HTTP ${res.status}`)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const rel = await res.json() as any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const media: any[] = rel.media ?? []
+  const releaseCredit = rel['artist-credit'] ?? []
+  const tracks: ReleaseTrack[] = media.flatMap((m, di) =>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (m.tracks ?? []).map((t: any) => {
+      const credit = t['artist-credit'] ?? t.recording?.['artist-credit'] ?? releaseCredit
+      return {
+        recordingId: t.recording?.id ?? '',
+        trackId:     t.id ?? '',
+        title:       t.title || t.recording?.title || '',
+        number:      t.number ?? String(t.position ?? ''),
+        position:    Number(t.position) || 0,
+        discNumber:  Number(m.position) || di + 1,
+        discCount:   media.length,
+        artist:      formatArtistCredit(credit),
+        artistId:    firstArtistId(credit),
+      }
+    }),
+  )
+  return {
+    id:             rel.id ?? releaseId,
+    title:          rel.title ?? '',
+    date:           rel.date ?? '',
+    artist:         formatArtistCredit(releaseCredit),
+    artistId:       firstArtistId(releaseCredit),
+    releaseGroupId: rel['release-group']?.id ?? '',
+    tracks,
+  }
+}
