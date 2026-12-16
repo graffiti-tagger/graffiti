@@ -1,7 +1,7 @@
 # Prebuilt bases (see Dockerfile.base) hold the slow apt layers.
 # Override to build from scratch: --build-arg RUNTIME_BASE=<img> (build Dockerfile.base locally).
-ARG BUILD_BASE=ghcr.io/poaudet/graffiti-base:build
-ARG RUNTIME_BASE=ghcr.io/poaudet/graffiti-base:runtime
+ARG BUILD_BASE=ghcr.io/graffiti-tagger/graffiti-base:build
+ARG RUNTIME_BASE=ghcr.io/graffiti-tagger/graffiti-base:runtime
 
 # Noble's AtomicParsley predates the upstream fix for reverse-DNS atom
 # corruption. Build the fixed version independently of the prebuilt base.

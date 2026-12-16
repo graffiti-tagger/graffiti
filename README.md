@@ -49,7 +49,7 @@ For M4A writes outside Docker, use AtomicParsley 20240608 or newer. Older versio
 **1. Clone and configure**
 
 ```bash
-git clone https://github.com/poaudet/graffiti.git
+git clone https://github.com/graffiti-tagger/graffiti.git
 cd graffiti
 cp .env.example .env
 ```
@@ -57,12 +57,17 @@ cp .env.example .env
 Edit `.env` to set your library path, inbox directory and port:
 
 ```env
-MUSIC_LIBRARY_PATH=/path/to/your/music
-INBOX_PATH=/path/to/staging/folder
-PORT=3001
+MUSIC_DIR=/path/to/your/music
+INBOX_DIR=/path/to/staging/folder
+HOST_PORT=3001
 ```
 
-They are mounted in the container at `/music` and `/inbox`, which are the defaults for the library and inbox paths.
+They are mounted in the container at `/music` and `/inbox`, which are the defaults for the library and inbox paths. `HOST_PORT` is the port on your machine that serves the UI (default `3001`). `PORT` in `.env` is only used when running the backend outside Docker for local development.
+
+The image is published to both Docker Hub and the GitHub Container Registry, and either works:
+
+- Docker Hub: `graffititagger/graffiti-tagger` (the default in `docker-compose.yml`)
+- GHCR: `ghcr.io/graffiti-tagger/graffiti`
 
 **2. Start the app**
 
@@ -233,6 +238,12 @@ curl "http://localhost:3001/api/fs/ls?path=/music"   # browse folders
 ```
 
 Destructive endpoints: `POST /api/library/delete`, `POST /api/library/remove-ignored-tags`, `DELETE /api/art/file`. Double-check `paths` before scripting them.
+
+---
+
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Known issues and planned work are listed in [ROADMAP.md](ROADMAP.md).
 
 ---
 

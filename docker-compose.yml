@@ -1,6 +1,7 @@
 services:
   graffiti:
-    image: ghcr.io/poaudet/graffiti:latest
+    # Also published as ghcr.io/graffiti-tagger/graffiti:latest
+    image: graffititagger/graffiti-tagger:latest
     container_name: graffiti
     environment:
       - TZ=Etc/UTC
@@ -16,10 +17,10 @@ services:
     volumes:
       - ./config:/config
       - ./data:/data
-      - ${MUSIC_LIBRARY_PATH:-~/Music}:/music
-      - ${INBOX_PATH:-./inbox}:/inbox
+      - ${MUSIC_DIR:-~/Music}:/music
+      - ${INBOX_DIR:-./inbox}:/inbox
     ports:
-      - ${PORT:-3001}:3001
+      - ${HOST_PORT:-3001}:3001
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3001/api/settings').then(r => process.exit(r.ok ? 0 : 1))"]
