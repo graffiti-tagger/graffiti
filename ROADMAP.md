@@ -24,6 +24,10 @@ The HTTP API has no login. Endpoints accept arbitrary paths, so batch processing
 
 `GET /api/fs/ls` in `backend/src/server.ts` falls back to the library path read when the server started, so after changing the library path in Settings it opens the old folder until a restart. It should read the current config like the other handlers.
 
+### Mandatory ReplayGain tags never count as present
+
+Tag policies in `config.tagSettings` use the logical keys `rg_track_gain`, `rg_track_peak`, `rg_album_gain` and `rg_album_peak`, but `tags_json` stores what's in the file: `replaygain_track_gain` and so on. `computeHealth` in `backend/src/pipeline/health.ts` looks the policy key up directly in `tags_json`, so a ReplayGain tag marked mandatory always counts as missing and the track can never reach 100% health. The MusicBrainz ID policies had the same problem until they were renamed to `musicbrainz_*`. Either rename the ReplayGain keys the same way (with a config migration, as `readConfig` does for `mb_*`) or have `computeHealth` translate logical keys to stored keys.
+
 ## Gaps
 
 ### M4B not supported
@@ -33,10 +37,6 @@ There is no `.m4b` (audiobook) handling anywhere: it isn't in any `AUDIO_EXTS` s
 ### Supported formats differ between ingest and the library scanner
 
 Inbox ingest (`backend/src/inbox-ingest.ts`), the inbox watcher (`backend/src/watcher.ts`) and the inbox listing in `backend/src/server.ts` accept `.flac`, `.mp3`, `.ogg`, `.m4a`, `.aac`, `.wav` and `.aiff`. The library scanner (`backend/src/scanner.ts`) only indexes `.flac`, `.mp3`, `.ogg` and `.m4a`, so the other formats can be ingested but never appear in the library. The extension lists should be shared, and the formats either supported end to end or rejected at ingest.
-
-### README licence is wrong
-
-The README's License section says MIT, but `LICENSE` is GPL-3.0. The README should say GPL-3.0.
 
 ## Testing
 

@@ -249,4 +249,4 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 
 ## License
 
-MIT
+GPL-3.0. See [LICENSE](LICENSE).
