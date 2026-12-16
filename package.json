@@ -10,7 +10,8 @@
     "restart": "npm run stop && npm run dev:fresh",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "eslint src"
+    "lint": "eslint src",
+    "test": "node --test 'src/**/*.test.js'"
   },
   "dependencies": {
     "react": "^18.3.1",

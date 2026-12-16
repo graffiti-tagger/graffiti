@@ -1,5 +1,5 @@
 import path from 'path'
-import { formatArtistCredit, lookupReleasesText, MusicBrainzSearchError, type MBReleaseCandidate } from './musicbrainz.js'
+import { formatArtistCredit, lookupReleasesTextWithRetry, normalizeMusicBrainzText, type MBReleaseCandidate } from './musicbrainz.js'
 import { fetchCoverArt } from './coverart.js'
 import { addEmbeddedArt } from '../art.js'
 import { driverFor } from '../drivers/index.js'
@@ -16,32 +16,9 @@ export type RefetchEvent =
   | { path: string; step: RefetchStep; status: 'running' | 'ok' | 'warn' | 'error'; message?: string }
   | { path: string; phase: 'done'; album: string; albumartist: string; paths: string[]; healthBefore: number; healthAfter: number; nWritten: number; nSkipped: number; diff: number }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-export async function lookupReleasesForRefetch(
-  artist: string,
-  album: string,
-  creds: { username: string; password: string } | undefined,
-  limit: number,
-  acquireMB: () => Promise<void>
-): Promise<MBReleaseCandidate[]> {
-  const delays = [1000, 3000, 5000]
-  for (const delay of delays) {
-    try {
-      return await lookupReleasesText(artist, album, creds, limit, acquireMB)
-    } catch (error) {
-      if (!(error instanceof MusicBrainzSearchError) || error.status !== 503) throw error
-      await sleep(delay)
-    }
-  }
-  return lookupReleasesText(artist, album, creds, limit, acquireMB)
-}
-
-export function normalizeMusicBrainzText(value: string): string {
-  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-}
+// Moved to musicbrainz.ts so the inbox pipeline can share them; re-exported for existing callers.
+export { normalizeMusicBrainzText }
+export const lookupReleasesForRefetch = lookupReleasesTextWithRetry
 
 export function findExactReleaseCandidate(
   candidates: MBReleaseCandidate[],

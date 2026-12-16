@@ -3,7 +3,7 @@ import { checkIntegrity } from './integrity.js'
 import { getAudioInfo, checkFakeLossless } from './audio-info.js'
 import { lookupAcoustID, type AcoustIDMatch } from './acoustid.js'
 import { ACOUSTID_APP_KEY } from '../constants.js'
-import { lookupRecording, lookupReleasesText, type MBRecording, type MBReleaseCandidate } from './musicbrainz.js'
+import { lookupRecording, lookupReleasesTextWithRetry, normalizeMusicBrainzText, type MBRecording, type MBRelease, type MBReleaseCandidate } from './musicbrainz.js'
 import { generateFingerprint } from '../fingerprint.js'
 import { extractAllFlacArt, extractAllMp3Art, addEmbeddedArt } from '../art.js'
 import { fetchCoverArt } from './coverart.js'
@@ -28,6 +28,25 @@ export interface FileResult {
   duplicatePath: string | null
   existingTags: Record<string, string>
   mbSearchCandidates: MBReleaseCandidate[]
+  /** The fingerprint match is only on releases other than the file's tagged album. */
+  albumMismatch?: boolean
+}
+
+/**
+ * Pick which of a fingerprinted recording's releases applies to this file.
+ * A file with an album tag must match one of the recording's releases by
+ * title; otherwise the match disagrees with the file (for example a recording
+ * reused across a reissue or compilation) and nothing should be written
+ * before review. A file without an album tag takes the first release.
+ */
+export function chooseReleaseForFile(
+  recording: MBRecording,
+  existingAlbum: string,
+): { release: MBRelease | undefined; agrees: boolean } {
+  const album = normalizeMusicBrainzText(existingAlbum)
+  if (!album) return { release: recording.releases[0], agrees: true }
+  const release = recording.releases.find(r => normalizeMusicBrainzText(r.title) === album)
+  return release ? { release, agrees: true } : { release: undefined, agrees: false }
 }
 
 const REQUIRED_TAGS = ['title', 'artist', 'album', 'albumartist', 'tracknumber', 'date']
@@ -79,6 +98,22 @@ export async function processFiles(
 
   const acquireAcoustID = makeRateLimiter(400)
   const acquireMB = makeRateLimiter(config.musicbrainz.username ? 250 : 1100)
+  const mbCreds = config.musicbrainz.username
+    ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
+    : undefined
+
+  // One MusicBrainz release search per artist/album in this run, shared by
+  // every track of the album, instead of one search per track.
+  const searchCache = new Map<string, Promise<MBReleaseCandidate[]>>()
+  function searchReleases(artist: string, album: string): Promise<MBReleaseCandidate[]> {
+    const key = `${normalizeMusicBrainzText(artist)}\u0000${normalizeMusicBrainzText(album)}`
+    let search = searchCache.get(key)
+    if (!search) {
+      search = lookupReleasesTextWithRetry(artist, album, mbCreds, 10, acquireMB)
+      searchCache.set(key, search)
+    }
+    return search
+  }
 
   async function processOne(filePath: string): Promise<void> {
     const result: FileResult = {
@@ -202,63 +237,70 @@ export async function processFiles(
       }
 
       // ── 6. MusicBrainz ──────────────────────────────────────────────
+      // The file's own tags: used to search MusicBrainz by album and to check
+      // that a fingerprint match belongs to the album the file says it's on.
+      const n = (v: unknown) => String(Array.isArray(v) ? (v[0] ?? '') : (v ?? '')).trim()
+      const fileTags = await driverFor(filePath).readTags(filePath).catch(() => ({}) as Record<string, unknown>)
+      const searchArtist = n((fileTags as Record<string, unknown>)['albumartist']) || n((fileTags as Record<string, unknown>)['artist'])
+      const searchAlbum  = n((fileTags as Record<string, unknown>)['album'])
+      let chosenRelease: MBRelease | undefined
+
       if (skipMusicbrainz) {
         emit({ path: filePath, step: 'musicbrainz', status: 'ok', message: 'Skipped — MusicBrainz tags ignored' })
-      } else if (bestRecordingId) {
-        emit({ path: filePath, step: 'musicbrainz', status: 'running' })
-        try {
-          const creds = config.musicbrainz.username
-            ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-            : undefined
-
-          const recording = await lookupRecording(bestRecordingId, creds)
-          result.bestMatch = recording
-
-          const rel = recording.releases[0]
-          const year = rel?.date?.slice(0, 4)
-          const summary = year
-            ? `${recording.artist} - ${recording.title} (${year})`
-            : `${recording.artist} - ${recording.title}`
-          emit({ path: filePath, step: 'musicbrainz', status: 'ok', message: summary })
-        } catch (e: unknown) {
-          emit({ path: filePath, step: 'musicbrainz', status: 'warn', message: (e as Error).message })
-        }
-        await acquireMB()
       } else {
-        // No AcoustID match — text-search using embedded tags so the review
-        // dialog has candidates ready without a second round-trip from the frontend.
         emit({ path: filePath, step: 'musicbrainz', status: 'running' })
-        try {
-          const creds = config.musicbrainz.username
-            ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-            : undefined
-          const driver = driverFor(filePath)
-          const rawTags = await driver.readTags(filePath)
-          const n = (v: unknown) => String(Array.isArray(v) ? (v[0] ?? '') : (v ?? '')).trim()
-          const searchArtist = n(rawTags['albumartist']) || n(rawTags['artist'])
-          const searchAlbum  = n(rawTags['album'])
-          if (searchArtist || searchAlbum) {
-            result.mbSearchCandidates = await lookupReleasesText(searchArtist, searchAlbum, creds)
-            const count = result.mbSearchCandidates.length
-            emit({
-              path: filePath, step: 'musicbrainz',
-              status: count > 0 ? 'ok' : 'warn',
-              message: count > 0 ? `${count} candidate${count !== 1 ? 's' : ''}` : 'No candidates found',
-            })
-          } else {
-            emit({ path: filePath, step: 'musicbrainz', status: 'warn', message: 'No embedded tags to search' })
+        let message = ''
+        let status: StepStatus = 'ok'
+
+        // Album search by the file's tags. Runs even when the fingerprint
+        // matched, so review always has album-level candidates. Shared per album.
+        if (searchArtist || searchAlbum) {
+          try {
+            result.mbSearchCandidates = await searchReleases(searchArtist, searchAlbum)
+          } catch (e: unknown) {
+            if (!bestRecordingId) { status = 'warn'; message = (e as Error).message }
           }
-        } catch (e: unknown) {
-          emit({ path: filePath, step: 'musicbrainz', status: 'warn', message: (e as Error).message })
         }
-        await acquireMB()
+
+        if (bestRecordingId) {
+          try {
+            await acquireMB()
+            const recording = await lookupRecording(bestRecordingId, mbCreds)
+            result.bestMatch = recording
+            const choice = chooseReleaseForFile(recording, searchAlbum)
+            chosenRelease = choice.release
+            const year = (choice.release ?? recording.releases[0])?.date?.slice(0, 4)
+            message = year
+              ? `${recording.artist} - ${recording.title} (${year})`
+              : `${recording.artist} - ${recording.title}`
+            if (!choice.agrees) {
+              result.albumMismatch = true
+              status = 'warn'
+              message += ` — not on "${searchAlbum}", needs review`
+            }
+          } catch (e: unknown) {
+            status = 'warn'; message = (e as Error).message
+          }
+        } else if (!message) {
+          if (!searchArtist && !searchAlbum) {
+            status = 'warn'; message = 'No embedded tags to search'
+          } else {
+            const count = result.mbSearchCandidates.length
+            status = count > 0 ? 'ok' : 'warn'
+            message = count > 0 ? `${count} candidate${count !== 1 ? 's' : ''}` : 'No candidates found'
+          }
+        }
+        emit({ path: filePath, step: 'musicbrainz', status, message })
       }
 
       // ── 6b. Write identifier tags for confident matches ─────────────
       // Without this, files that skip manual review never get MB/AcoustID tags.
-      if (result.bestMatch && result.confidence >= config.acoustidConfidenceThreshold && !result.isDuplicate) {
+      // Only when the match agrees with the file's album: a fingerprint that
+      // matches the same performance on another release must not overwrite the
+      // file's album, year or track numbers before anyone has reviewed it.
+      if (result.bestMatch && !result.albumMismatch && result.confidence >= config.acoustidConfidenceThreshold && !result.isDuplicate) {
         try {
-          const rel = result.bestMatch.releases[0]
+          const rel = chosenRelease
           const ident: Record<string, string> = {
             musicbrainz_recordingid: result.bestMatch.id,
           }
@@ -317,10 +359,10 @@ export async function processFiles(
       emit({ path: filePath, step: 'art', status: 'running' })
       try {
         let hasArt = await hasEmbeddedArt(filePath)
-        if (!hasArt && result.bestMatch) {
-          const rel = result.bestMatch.releases[0]
+        if (!hasArt && chosenRelease) {
+          const rel = chosenRelease
           try {
-            const cover = await fetchCoverArt({ releaseId: rel?.id, releaseGroupId: rel?.releaseGroupId })
+            const cover = await fetchCoverArt({ releaseId: rel.id, releaseGroupId: rel.releaseGroupId })
             if (cover) {
               await addEmbeddedArt(filePath, cover.data, cover.mimeType, 3, config.bins)
               hasArt = true
@@ -340,6 +382,7 @@ export async function processFiles(
       // ── Determine final phase ───────────────────────────────────────
       const needsReview =
         result.isDuplicate ||
+        !!result.albumMismatch ||
         result.confidence < config.acoustidConfidenceThreshold
 
       emit({ path: filePath, phase: needsReview ? 'needs-review' : 'done', result })

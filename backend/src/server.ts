@@ -14,6 +14,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 import { readConfig, writeConfig, Config } from './config.js'
 import { getVersion } from './version.js'
+import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
 import { initDrivers, driverFor } from './drivers/index.js'
 import { CliTagDriver } from './drivers/CliTagDriver.js'
 import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, removeTracksByPaths, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, getReadOnlyTagKeys, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
@@ -31,7 +32,7 @@ import { startBatchJob, waitForBatchJob, snapshotJob, listBatchJobs, getBatchJob
 import { computeHealth } from './pipeline/health.js'
 import { lookupAcoustID, submitAcoustID, batchSubmitAcoustID, getSubmissionStatus, listAcoustIDsByMbid } from './pipeline/acoustid.js'
 import { ACOUSTID_APP_KEY } from './constants.js'
-import { lookupRecording, lookupReleasesText } from './pipeline/musicbrainz.js'
+import { fetchReleaseTracklist, lookupRecording, lookupReleasesText } from './pipeline/musicbrainz.js'
 import { fetchCoverArt } from './pipeline/coverart.js'
 import { startInboxWatcher } from './watcher.js'
 import { applyPuidPgid } from './privileges.js'
@@ -973,117 +974,77 @@ async function start() {
     }
   })
 
-  // MusicBrainz release-tracklist: return artist + per-track data for a release (read-only, for the review dialog)
-  app.post<{ Body: { releaseId: string } }>('/api/library/musicbrainz/release-tracklist', async (req, reply) => {
-    const { releaseId } = req.body
+  // MusicBrainz release-tracklist: a release's tracklist for the review dialog (read-only).
+  // With `files`, also returns which track each file matches (by recording, disc/track
+  // number or unique title; never by list order). Unmatched files map to null.
+  app.post<{ Body: { releaseId: string; files?: FileTrackInfo[] } }>('/api/library/musicbrainz/release-tracklist', async (req, reply) => {
+    const { releaseId, files } = req.body
     if (!releaseId) { reply.code(400); return { error: 'releaseId required' } }
     try {
       const config = await readConfig()
-      const headers: Record<string, string> = {
-        'User-Agent': 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )',
-        Accept: 'application/json',
-      }
-      if (config.musicbrainz?.username && config.musicbrainz?.password) {
-        headers['Authorization'] = 'Basic ' + Buffer.from(`${config.musicbrainz.username}:${config.musicbrainz.password}`).toString('base64')
-      }
-      const res = await fetch(
-        `https://musicbrainz.org/ws/2/release/${releaseId}?inc=recordings+artist-credits+release-groups&fmt=json`,
-        { headers }
-      )
-      if (!res.ok) throw new Error(`MusicBrainz HTTP ${res.status}`)
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const rel = await res.json() as any
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const joinAc = (ac: any[]): string =>
-        (ac ?? []).map((x: unknown) => typeof x === 'string' ? x : (x as { artist?: { name: string } }).artist?.name ?? '').join('')
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const getAcId = (ac: any[]): string =>
-        ((ac ?? []).find((x: unknown) => typeof x !== 'string') as { artist?: { id: string } } | undefined)?.artist?.id ?? ''
-      const artistCredit = rel['artist-credit'] ?? []
-      const discCount: number = (rel.media ?? []).length
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const tracks = (rel.media ?? []).flatMap((m: any, di: number) =>
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (m.tracks ?? []).map((t: any) => ({
-          recordingId: t.recording?.id ?? '',
-          trackId:     t.id ?? '',
-          title:       t.title || t.recording?.title || '',
-          number:      t.number ?? String(t.position ?? ''),
-          discNumber:  di + 1,
-          discCount,
-        }))
-      )
-      return {
-        artist:         joinAc(artistCredit),
-        artistId:       getAcId(artistCredit),
-        releaseGroupId: rel['release-group']?.id ?? '',
-        title:          rel.title ?? '',
-        date:           rel.date ?? '',
-        tracks,
-      }
+      const creds = config.musicbrainz?.username
+        ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
+        : undefined
+      const release = await fetchReleaseTracklist(releaseId, creds)
+      const assignments = files?.length ? matchFilesToTracks(files, release.tracks) : {}
+      return { ...release, assignments }
     } catch (err: unknown) {
       reply.code(500)
       return { error: (err as Error).message }
     }
   })
 
-  // MusicBrainz apply-from-release: look up a release's tracklist and write per-track recording IDs
+  // MusicBrainz apply-from-release: write a release's IDs to files, matching each file to
+  // its track by recording, disc/track number or unique title. Files that can't be matched
+  // get only the release-level IDs and are reported in `unmatched`.
   app.post<{ Body: { paths: string[]; releaseId: string } }>('/api/library/musicbrainz/apply-from-release', async (req, reply) => {
     const { paths: filePaths, releaseId } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
     if (!releaseId) { reply.code(400); return { error: 'releaseId required' } }
-    const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
     try {
       const config = await readConfig()
       const creds = config.musicbrainz?.username
         ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
         : undefined
-      const headers: Record<string, string> = {
-        'User-Agent': 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )',
-        Accept: 'application/json',
+      const release = await fetchReleaseTracklist(releaseId, creds)
+      if (!release.releaseGroupId) console.warn(`apply-from-release: release ${releaseId} has no release-group id in API response`)
+
+      const first = (v: unknown) => String(Array.isArray(v) ? (v[0] ?? '') : (v ?? ''))
+      const existingByPath = new Map<string, Record<string, string>>()
+      for (const p of filePaths) {
+        const existing = await driverFor(p).readTags(p).catch(() => ({}) as Record<string, string>)
+        existingByPath.set(p, existing as Record<string, string>)
       }
-      if (creds?.username && creds?.password) {
-        headers['Authorization'] = 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64')
-      }
-      const res = await fetch(
-        `https://musicbrainz.org/ws/2/release/${releaseId}?inc=recordings+artist-credits+release-groups&fmt=json`,
-        { headers }
-      )
-      if (!res.ok) throw new Error(`MusicBrainz HTTP ${res.status}`)
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const release = await res.json() as any
-      await sleep(creds ? 250 : 1100)
+      const assignments = matchFilesToTracks(filePaths.map(p => {
+        const t = existingByPath.get(p) as Record<string, unknown>
+        return {
+          path: p,
+          tracknumber: first(t.tracknumber),
+          discnumber: first(t.discnumber),
+          title: first(t.title),
+          recordingId: first(t.musicbrainz_recordingid) || undefined,
+        }
+      }), release.tracks)
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const artistCredit: any[] = release['artist-credit'] ?? []
-      const artistId: string = (artistCredit.find(ac => typeof ac !== 'string') as { artist?: { id: string } } | undefined)?.artist?.id ?? ''
-      const releaseGroupId: string = release['release-group']?.id ?? release['release-group-id'] ?? ''
-      if (!releaseGroupId) console.warn(`apply-from-release: release ${releaseId} has no release-group id in API response`)
-
-      // Flatten all tracks across all media in order, preserving track MBID and recording MBID
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const tracks: Array<{ recordingId: string; trackId: string }> = (release.media ?? []).flatMap((m: any) =>
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (m.tracks ?? []).map((t: any) => ({
-          recordingId: t.recording?.id ?? '',
-          trackId:     t.id ?? '',
-        }))
-      )
-
-      for (let i = 0; i < filePaths.length; i++) {
-        const driver = driverFor(filePaths[i])
-        const existing = await driver.readTags(filePaths[i]).catch(() => ({}) as Record<string, string>)
-        await driver.writeTags(filePaths[i], {
-          ...existing as Record<string, string>,
-          musicbrainz_recordingid:    tracks[i]?.recordingId ?? '',
+      const unmatched: string[] = []
+      for (const p of filePaths) {
+        const index = assignments[p]
+        const track = index == null ? undefined : release.tracks[index]
+        if (!track) unmatched.push(p)
+        const ids: Record<string, string> = {
           musicbrainz_releaseid:      releaseId,
-          musicbrainz_artistid:       artistId,
-          musicbrainz_releasegroupid: releaseGroupId,
-          musicbrainz_releasetrackid: tracks[i]?.trackId ?? '',
-        })
-        await rescanFile(filePaths[i], driver)
+          musicbrainz_artistid:       release.artistId,
+          musicbrainz_releasegroupid: release.releaseGroupId,
+        }
+        if (track) {
+          ids.musicbrainz_recordingid = track.recordingId
+          ids.musicbrainz_releasetrackid = track.trackId
+        }
+        const driver = driverFor(p)
+        await driver.writeTags(p, { ...existingByPath.get(p), ...ids })
+        await rescanFile(p, driver)
       }
-      return { ok: true }
+      return { ok: true, unmatched }
     } catch (err: unknown) {
       reply.code(500)
       return { error: (err as Error).message }
