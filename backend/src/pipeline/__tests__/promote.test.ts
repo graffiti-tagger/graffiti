@@ -32,3 +32,103 @@ test('library destinations keep tag slashes inside path components and preserve 
   assert.equal(libraryDestination('song.FLAC', tags, { ...config, lowercaseExtension: true }), '/music/AC+DC/02 - Citizen+Soldier.flac')
   assert.equal(libraryDestination('song.flac', { ...tags, title: '../%artist%\\test' }, config), '/music/AC+DC/02 - ..+%artist%_test.flac')
 })
+
+// ── promoteFiles never overwrites a library file ─────────────────────────────
+
+import { after } from 'node:test'
+import { mkdtemp, mkdir, readFile, rm, writeFile, access } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { BINS, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
+import { CliTagDriver } from '../../drivers/CliTagDriver.js'
+import { initDrivers } from '../../drivers/index.js'
+import { getDb } from '../../db.js'
+import { promoteFiles } from '../promote.js'
+
+after(() => getDb().close())
+
+const exists = (p: string) => access(p).then(() => true, () => false)
+
+async function promoteFixture(t: import('node:test').TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-promote-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  process.env.GT_DATA_DIR = dir
+  process.env.GT_CONFIG_DIR = dir
+  const inbox = join(dir, 'inbox')
+  const library = join(dir, 'music')
+  await mkdir(inbox)
+  await mkdir(library)
+  getDb() // one cached connection for the whole file; closed in after() below
+  const config = {
+    ...await readConfig(), libraryPath: library, inboxPath: inbox,
+    pathTemplate: '%artist%/%title%.%extension%', lowercaseExtension: true, padTrackNumber: true,
+  }
+  initDrivers({ metaflac: BINS.metaflac })
+  const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+  const inboxFlac = async (name: string, title: string) => {
+    const file = join(inbox, name)
+    await makeSilentFlac(file)
+    await driver.writeTags(file, { artist: 'Artist', title })
+    return file
+  }
+  return { library, config, inboxFlac }
+}
+
+test('promote refuses to replace a file already in the library', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { library, config, inboxFlac } = await promoteFixture(t)
+  const existing = join(library, 'Artist', 'Song.flac')
+  await mkdir(join(library, 'Artist'))
+  await writeFile(existing, 'the library copy')
+  const incoming = await inboxFlac('incoming.flac', 'Song')
+
+  const result = await promoteFiles([incoming], config)
+
+  assert.deepEqual(result.promoted, [])
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0].error, /already exists/i)
+  assert.equal(await readFile(existing, 'utf8'), 'the library copy', 'library file must be untouched')
+  assert.ok(await exists(incoming), 'inbox file must stay in the inbox')
+})
+
+test('promote of two inbox files with the same destination keeps both', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { library, config, inboxFlac } = await promoteFixture(t)
+  const first = await inboxFlac('first.flac', 'Song')
+  const second = await inboxFlac('second.flac', 'Song')
+
+  const result = await promoteFiles([first, second], config)
+
+  assert.deepEqual(result.promoted, [join(library, 'Artist', 'Song.flac')])
+  assert.equal(result.errors.length, 1)
+  assert.equal(result.errors[0].path, second)
+  assert.ok(await exists(second), 'the second file must stay in the inbox')
+  assert.ok(!(await exists(first)), 'the first file was moved')
+})
+
+test('moving across filesystems never replaces an existing file', async t => {
+  const { stat } = await import('node:fs/promises')
+  const { moveWithoutOverwrite } = await import('../promote.js')
+  const otherFs = '/dev/shm'
+  const here = await mkdtemp(join(tmpdir(), 'gt-move-'))
+  t.after(() => rm(here, { recursive: true, force: true }))
+  if (!(await exists(otherFs)) || (await stat(otherFs)).dev === (await stat(here)).dev) {
+    return t.skip('needs a second filesystem at /dev/shm')
+  }
+  const there = await mkdtemp(join(otherFs, 'gt-move-'))
+  t.after(() => rm(there, { recursive: true, force: true }))
+
+  const source = join(here, 'incoming.flac')
+  const taken = join(there, 'taken.flac')
+  const free = join(there, 'free.flac')
+  await writeFile(source, 'incoming')
+  await writeFile(taken, 'the library copy')
+
+  await assert.rejects(moveWithoutOverwrite(source, taken), /already exists/)
+  assert.equal(await readFile(taken, 'utf8'), 'the library copy')
+  assert.ok(await exists(source))
+
+  await moveWithoutOverwrite(source, free)
+  assert.equal(await readFile(free, 'utf8'), 'incoming')
+  assert.ok(!(await exists(source)))
+})
