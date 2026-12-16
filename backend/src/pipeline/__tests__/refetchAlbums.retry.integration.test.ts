@@ -1,0 +1,62 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { getDb } from '../../db.js'
+import { readConfig } from '../../config.js'
+import { refetchAlbums, type RefetchEvent } from '../refetchAlbums.js'
+
+test('refetch selects the first tied release after a 503 and skips after retries are exhausted', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-refetch-retry-'))
+  const oldDataDir = process.env.GT_DATA_DIR
+  const oldConfigDir = process.env.GT_CONFIG_DIR
+  process.env.GT_DATA_DIR = dir
+  process.env.GT_CONFIG_DIR = dir
+  t.after(async () => {
+    if (oldDataDir === undefined) delete process.env.GT_DATA_DIR
+    else process.env.GT_DATA_DIR = oldDataDir
+    if (oldConfigDir === undefined) delete process.env.GT_CONFIG_DIR
+    else process.env.GT_CONFIG_DIR = oldConfigDir
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const db = getDb()
+  t.after(() => db.close())
+  const file = join(dir, 'track.flac')
+  db.prepare("INSERT INTO tracks (path, format, artist, albumartist, album, tags_json) VALUES (?, 'flac', 'Artist', 'Artist', 'Album', '{}')").run(file)
+  const config = await readConfig()
+  t.mock.method(globalThis, 'setTimeout', ((callback: () => void) => {
+    queueMicrotask(callback)
+    return 0
+  }) as typeof setTimeout)
+  let searches = 0
+  let unavailable = false
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = String(input)
+    if (url.includes('/release?query=')) {
+      searches++
+      if (unavailable || searches === 1) return new Response(null, { status: 503 })
+      return Response.json({ releases: ['first', 'second'].map(id => ({
+        id, title: 'Album', score: 100,
+        'artist-credit': [{ artist: { name: 'Artist' } }], media: [{ 'track-count': 1 }],
+      })) })
+    }
+    if (url.includes('/release/first?')) return Response.json({
+      id: 'first', title: 'Album', 'artist-credit': [{ artist: { name: 'Artist' } }],
+    })
+    throw new Error(`Unexpected request: ${url}`)
+  })
+
+  const applied = await refetchAlbums([file], config, () => {}, true, 90)
+  assert.equal(searches, 2)
+  assert.equal(applied[0].nWritten, 1)
+
+  unavailable = true
+  searches = 0
+  const events: RefetchEvent[] = []
+  const skipped = await refetchAlbums([file], config, event => events.push(event), true, 90)
+  assert.equal(searches, 4)
+  assert.equal(skipped[0].nSkipped, 1)
+  assert.ok(events.some(event => 'status' in event && event.status === 'skipped' && event.message === 'MusicBrainz search failed: MusicBrainz search HTTP 503'))
+})

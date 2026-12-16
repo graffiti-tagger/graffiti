@@ -405,19 +405,50 @@ export class CliTagDriver extends BaseTagDriver {
     for (const line of stdout.split('\n')) {
       const match = line.match(/Atom "([^"]+)" contains: (.+)/)
       if (!match) continue
-      const key = MP4_TO_KEY[match[1]]
-      if (key) tags[key] = match[2].trim()
+      const key = match[1] === 'gnre' ? 'genre' : MP4_TO_KEY[match[1]]
+      if (key === 'tracknumber' || key === 'discnumber') {
+        const number = match[2].trim().match(/^(\d+)(?:\s+of\s+(\d+))?$/)
+        if (number) {
+          tags[key] = number[1]
+          if (number[2] && number[2] !== '0') tags[key === 'tracknumber' ? 'tracktotal' : 'disctotal'] = number[2]
+        }
+      } else if (key && (match[1] !== 'gnre' || !tags.genre)) tags[key] = match[2].trim()
+    }
+    // Freeform atoms print as: Atom "----" [com.apple.iTunes;NAME] contains: value
+    for (const line of stdout.split('\n')) {
+      const m = line.match(/Atom "----" \[com\.apple\.iTunes;([^\]]+)\] contains: (.+)/)
+      if (!m) continue
+      const key = m[1].toLowerCase()
+      if (!(key in tags)) tags[key] = m[2].trim()
     }
     return tags
   }
 
   private async writeM4a(filePath: string, tags: TagMap): Promise<void> {
     const args: string[] = [filePath]
+    const hasNumbers = ['tracknumber', 'tracktotal', 'discnumber', 'disctotal'].some(k => k in tags)
+    const existing = hasNumbers ? await this.readM4a(filePath) : {}
+    const first = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value
+    for (const [numberKey, totalKey, flag] of [
+      ['tracknumber', 'tracktotal', '--tracknum'],
+      ['discnumber', 'disctotal', '--disk'],
+    ]) {
+      if (!(numberKey in tags) && !(totalKey in tags)) continue
+      const rawNumber = first(tags[numberKey]) ?? first(existing[numberKey]) ?? ''
+      const [number, embeddedTotal] = rawNumber.split('/')
+      const total = first(tags[totalKey]) ?? embeddedTotal ?? first(existing[totalKey])
+      args.push(flag, total ? `${number}/${total}` : number)
+    }
     for (const [key, value] of Object.entries(tags)) {
+      if (['tracknumber', 'tracktotal', 'discnumber', 'disctotal'].includes(key)) continue
+      const val = Array.isArray(value) ? value[0] : value
       const atom = KEY_TO_MP4[key]
       const flag = atom ? ATOM_TO_FLAG[atom] : null
-      if (!flag) continue
-      args.push(flag, Array.isArray(value) ? value[0] : value)
+      if (flag) {
+        args.push(flag, val)
+      } else {
+        args.push('--rDNSatom', val, `name=${key.toUpperCase()}`, 'domain=com.apple.iTunes')
+      }
     }
     if (args.length === 1) return
     args.push('--overWrite')

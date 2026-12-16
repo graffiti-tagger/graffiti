@@ -7,6 +7,7 @@ export interface Config {
   inboxPath: string
   backupPath: string
   watchFolders: boolean
+  watchIntervalSec: number
   pathTemplate: string
   sanitizeChars: boolean
   lowercaseExtension: boolean
@@ -37,10 +38,11 @@ export interface Config {
 }
 
 const DEFAULTS: Config = {
-  libraryPath: path.join(os.homedir(), 'Music'),
-  inboxPath: path.join(os.homedir(), 'Music', '_inbox'),
-  backupPath: path.join(os.homedir(), 'Music', '.gt-trash'),
+  libraryPath: process.env.GT_LIBRARY_PATH || path.join(os.homedir(), 'Music'),
+  inboxPath: process.env.GT_INBOX_PATH || path.join(os.homedir(), 'Music', '_inbox'),
+  backupPath: process.env.GT_BACKUP_PATH || path.join(os.homedir(), 'Music', '.gt-trash'),
   watchFolders: false,
+  watchIntervalSec: 15,
   pathTemplate: '%albumartist%/%album% (%date%)/%tracknumber% - %title%.%extension%',
   sanitizeChars: true,
   lowercaseExtension: true,
@@ -98,11 +100,11 @@ const DEFAULTS: Config = {
     rg_track_peak:   'optional',
     rg_album_gain:   'optional',
     rg_album_peak:   'optional',
-    mb_recordingid:  'optional',
-    mb_releaseid:    'optional',
-    mb_artistid:     'optional',
-    mb_releasegroupid: 'optional',
-    mb_trackid:      'optional',
+    musicbrainz_recordingid:  'optional',
+    musicbrainz_releaseid:    'optional',
+    musicbrainz_artistid:     'optional',
+    musicbrainz_releasegroupid: 'optional',
+    musicbrainz_trackid:      'optional',
     acoustid_id:     'optional',
     acoustid_fingerprint: 'ignored',
     encoder:         'optional',
@@ -115,11 +117,36 @@ function configPath(): string {
   return path.join(dir, 'config.json')
 }
 
-export async function readConfig(): Promise<Config> {
+// Tag policy keys renamed from mb_* to musicbrainz_*. Saved configs may still
+// hold the old keys, and the shallow merge below would otherwise leave the new
+// keys without a policy.
+const LEGACY_TAG_SETTING_KEYS: Record<string, string> = {
+  mb_recordingid:    'musicbrainz_recordingid',
+  mb_releaseid:      'musicbrainz_releaseid',
+  mb_artistid:       'musicbrainz_artistid',
+  mb_releasegroupid: 'musicbrainz_releasegroupid',
+  mb_trackid:        'musicbrainz_trackid',
+}
+
+function migrateTagSettings(saved: Record<string, unknown>): void {
+  const tagSettings = saved.tagSettings
+  if (!tagSettings || typeof tagSettings !== 'object') return
+  const settings = tagSettings as Record<string, unknown>
+  for (const [oldKey, newKey] of Object.entries(LEGACY_TAG_SETTING_KEYS)) {
+    if (!(oldKey in settings)) continue
+    if (!(newKey in settings)) settings[newKey] = settings[oldKey]
+    delete settings[oldKey]
+  }
+}
+
+export async function readConfig(options: { strict?: boolean } = {}): Promise<Config> {
   try {
     const raw = await fs.readFile(configPath(), 'utf-8')
-    return { ...DEFAULTS, ...JSON.parse(raw) }
-  } catch {
+    const saved = JSON.parse(raw)
+    if (saved && typeof saved === 'object') migrateTagSettings(saved)
+    return { ...DEFAULTS, ...saved }
+  } catch (error) {
+    if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return { ...DEFAULTS }
   }
 }

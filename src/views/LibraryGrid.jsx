@@ -1,9 +1,12 @@
 import React from 'react'
 import { useLocation } from 'react-router-dom'
 import { TopNav, StatusBar, Pill } from '../components/shell.jsx'
-import { TAGS, CORE_FIELD_TAGS } from '../data/tags.js'
-import { ID3_GENRES_SORTED } from '../data/id3genres.js'
+import { TAGS, CORE_FIELD_TAGS, useTagSchemaVersion } from '../data/tags.js'
+import { ID3_GENRES_SORTED, useId3GenresVersion } from '../data/id3genres.js'
 import FixDialog from '../components/FixDialog.jsx'
+import UnhealthyAlbumsPanel from '../components/UnhealthyAlbumsPanel.jsx'
+import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
+import { toast } from '../components/Toast.jsx'
 
 // Column widths for tags that need specific sizing in the grid
 const COL_WIDTHS = {
@@ -82,6 +85,10 @@ const initEmptyOnly = () => {
 const initSortKey = () => localStorage.getItem('gt:grid:sortKey') ?? 'albumartist'
 const initSortDir = () => localStorage.getItem('gt:grid:sortDir') ?? 'asc'
 
+const initPageSize = () => {
+  try { const v = Number(localStorage.getItem('gt:grid:pageSize')); return [25,50,100,1000].includes(v) ? v : 25 } catch { return 25 }
+}
+
 const LibraryGrid = ({ onAddMusic }) => {
   const [tracks, setTracks] = React.useState([])
   const [libraryPath, setLibraryPath] = React.useState("")
@@ -89,6 +96,9 @@ const LibraryGrid = ({ onAddMusic }) => {
   const [visible, setVisible] = React.useState(initVisible)
   const [sortKey, setSortKey] = React.useState(initSortKey)
   const [sortDir, setSortDir] = React.useState(initSortDir)
+  const [pageSize, setPageSize] = React.useState(initPageSize)
+  const [page, setPage] = React.useState(0)
+  const [total, setTotal] = React.useState(0)
   const [filters, setFilters] = React.useState(initFilters)
   const [emptyOnly, setEmptyOnly] = React.useState(initEmptyOnly)
   const [filterFocus, setFilterFocus] = React.useState(null)
@@ -98,6 +108,9 @@ const LibraryGrid = ({ onAddMusic }) => {
   const [selected, setSelected] = React.useState(new Set())
   const [colWidths, setColWidths] = React.useState(initWidths)
   const [fixState, setFixState] = React.useState(null)
+  const [unhealthyOnly, setUnhealthyOnly] = React.useState(false)
+  const [batchPaths, setBatchPaths] = React.useState(null)
+  const [rgRunning, setRgRunning] = React.useState(false)
   const [tagSettings, setTagSettings] = React.useState({})
   const dragState = React.useRef(null)
 
@@ -111,7 +124,10 @@ const LibraryGrid = ({ onAddMusic }) => {
   React.useEffect(() => { localStorage.setItem('gt:grid:emptyOnly', JSON.stringify([...emptyOnly])) }, [emptyOnly])
   React.useEffect(() => { localStorage.setItem('gt:grid:sortKey',   sortKey) }, [sortKey])
   React.useEffect(() => { localStorage.setItem('gt:grid:sortDir',   sortDir) }, [sortDir])
+  React.useEffect(() => { localStorage.setItem('gt:grid:pageSize',  String(pageSize)) }, [pageSize])
 
+  useTagSchemaVersion()
+  useId3GenresVersion()
   const location = useLocation()
   React.useEffect(() => {
     const params = new URLSearchParams(location.search)
@@ -130,7 +146,13 @@ const LibraryGrid = ({ onAddMusic }) => {
 
   const fetchTracks = () => {
     setLoading(true)
-    fetch('/api/library/tracks')
+    const offset = page * pageSize
+    const params = new URLSearchParams({ limit: String(pageSize), offset: String(offset) })
+    if (sortKey) { params.set('sortKey', sortKey); params.set('sortDir', sortDir) }
+    const activeFilters = Object.fromEntries(Object.entries(filters).filter(([, v]) => v))
+    if (Object.keys(activeFilters).length) params.set('filters', JSON.stringify(activeFilters))
+    if (emptyOnly.size) params.set('empty', [...emptyOnly].join(','))
+    fetch(`/api/library/tracks?${params.toString()}`)
       .then(async r => {
         const text = await r.text()
         if (!text) throw new Error('No response from server')
@@ -139,12 +161,15 @@ const LibraryGrid = ({ onAddMusic }) => {
       .then(data => {
         setTracks(data.tracks ?? [])
         setLibraryPath(data.libraryPath ?? "")
+        setTotal(Number(data.total ?? 0))
       })
       .catch(console.error)
       .finally(() => setLoading(false))
   }
 
-  React.useEffect(() => { fetchTracks() }, [])
+  React.useEffect(() => { setPage(0) }, [pageSize, filters, emptyOnly])
+
+  React.useEffect(() => { fetchTracks() }, [page, pageSize, sortKey, sortDir, filters, emptyOnly])
 
   React.useEffect(() => {
     const handler = () => fetchTracks()
@@ -156,17 +181,8 @@ const LibraryGrid = ({ onAddMusic }) => {
   const availableColumns = ALL_COLUMNS.filter(c => (tagSettings[c.key] ?? 'optional') !== 'ignored')
   const cols = visible.map(k => availableColumns.find(c => c.key === k)).filter(Boolean)
 
-  let rows = tracks.filter(r =>
-    Object.entries(filters).every(([k, v]) => {
-      if (!v) return true
-      return String(r[k] ?? "").toLowerCase().includes(v.toLowerCase())
-    }) &&
-    [...emptyOnly].every(k => !r[k])
-  )
-  rows = [...rows].sort((a, b) => {
-    const av = a[sortKey] ?? ""; const bv = b[sortKey] ?? ""
-    return sortDir === "asc" ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av))
-  })
+  // Filtering, sorting, and pagination are applied server-side; rows are the page.
+  const rows = tracks
 
   const rowIds = rows.map(r => r.id)
   const allSelected = rowIds.length > 0 && rowIds.every(id => selected.has(id))
@@ -257,7 +273,7 @@ const LibraryGrid = ({ onAddMusic }) => {
       setEdits({})
       fetchTracks()
     } else {
-      alert(`${failed} track(s) failed to save. Check the console for details.`)
+      toast(`${failed} track(s) failed to save. Check the console for details.`, { tone: 'error' })
       results.forEach((r) => r.status === 'rejected' && console.error(`Track write failed:`, r.reason))
     }
     setCommitting(false)
@@ -292,13 +308,56 @@ const LibraryGrid = ({ onAddMusic }) => {
 
       {/* Toolbar */}
       <div style={{ height: 44, padding: "0 18px", display: "flex", alignItems: "center", gap: 10, background: "var(--bg-1)", borderBottom: "1.5px solid var(--line)", flex: "0 0 auto" }}>
-        <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>GRID</span>
+        <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>{unhealthyOnly ? "UNHEALTHY ALBUMS" : "GRID"}</span>
         <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
-          {loading ? "Loading…" : `${rows.length} of ${tracks.length} tracks`}
+          {loading ? "Loading…" : `${tracks.length} of ${total} tracks`}
           {selectedCount > 0 && <span style={{ color: "var(--cyan)", marginLeft: 8 }}>· {selectedCount} selected</span>}
         </span>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
+          Page size
+          <select value={pageSize} onChange={e => setPageSize(Number(e.target.value))} style={{ fontSize: 12, padding: "2px 6px", background: "var(--bg-0)", color: "var(--ink)", border: "1px solid var(--line)", borderRadius: 4 }}>
+            {[25, 50, 100, 1000].map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
+          Page {page + 1} of {Math.max(1, Math.ceil(total / pageSize))}
+        </span>
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button className="btn sm" disabled={page === 0 || loading} onClick={() => setPage(p => Math.max(0, p - 1))}>← Prev</button>
+          <button className="btn sm" disabled={(page + 1) * pageSize >= total || loading} onClick={() => setPage(p => p + 1)}>Next →</button>
+        </div>
         <span style={{ flex: 1 }} />
-        <div style={{ position: "relative" }}>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
+          <input type="checkbox" checked={unhealthyOnly} onChange={e => setUnhealthyOnly(e.target.checked)} style={{ accentColor: "var(--green)" }} />
+          Albums below 100% health
+        </label>
+        {selectedCount > 0 && <button className="btn sm" disabled={rgRunning} title="Scan selected tracks with rsgain and write ReplayGain tags" onClick={async () => {
+          setRgRunning(true)
+          try {
+            const res = await fetch('/api/library/replaygain', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ paths: selectedTracks.map(t => t.path).filter(Boolean) }),
+            })
+            const data = await res.json().catch(() => ({}))
+            if (!res.ok) throw new Error(data.error || 'ReplayGain failed')
+            toast(`ReplayGain written for ${selectedCount} track(s)`)
+            fetchTracks()
+          } catch (e) { toast(e.message, { tone: 'error' }) }
+          finally { setRgRunning(false) }
+        }}>{rgRunning ? 'Scanning…' : '♪ ReplayGain (selected)'}</button>}
+        {!unhealthyOnly && <button className="btn primary sm" onClick={async () => {
+          try {
+            const [albumResponse, trackResponse] = await Promise.all([fetch('/api/library/albums?unhealthy=1'), fetch('/api/library/tracks')])
+            if (!albumResponse.ok || !trackResponse.ok) throw new Error('Unable to load unhealthy albums')
+            const albums = (await albumResponse.json()).albums ?? []
+            const tracks = (await trackResponse.json()).tracks ?? []
+            const keys = new Set(albums.map(a => `${a.albumartist || ''}\u0000${a.album || ''}`))
+            const paths = tracks.filter(t => keys.has(`${t.albumartist || t.artist || ''}\u0000${t.album || 'Unknown Album'}`)).map(t => t.path).filter(Boolean)
+            if (paths.length) setBatchPaths(paths)
+          } catch (e) { console.error(e); toast(e.message, { tone: 'error' }) }
+        }}>↻ Refetch unhealthy</button>}
+        {!unhealthyOnly && <div style={{ position: "relative" }}>
           <button className="btn sm" onClick={() => setColMenu(m => !m)}>
             ▦ Columns ({cols.length})
           </button>
@@ -327,13 +386,13 @@ const LibraryGrid = ({ onAddMusic }) => {
               </div>
             </div>
           )}
-        </div>
+        </div>}
         <button className="btn sm" onClick={() => { setFilters({}); setEmptyOnly(new Set()) }}>Clear filters</button>
       </div>
 
       {/* Grid */}
       <div style={{ flex: 1, overflow: "auto", background: "var(--bg-0)" }} onClick={() => colMenu && setColMenu(false)}>
-        <table style={{ borderCollapse: "collapse", fontSize: 13, tableLayout: "fixed", minWidth: "100%" }}>
+        {unhealthyOnly ? <UnhealthyAlbumsPanel /> : <table style={{ borderCollapse: "collapse", fontSize: 13, tableLayout: "fixed", minWidth: "100%" }}>
           <colgroup>
             <col style={{ width: CHECKBOX_COL_W }} />
             {cols.map(c => <col key={c.key} style={{ width: colWidths[c.key] ?? c.w }} />)}
@@ -582,7 +641,7 @@ const LibraryGrid = ({ onAddMusic }) => {
               )
             })}
           </tbody>
-        </table>
+         </table>}
       </div>
 
       {/* Pending operations bar */}
@@ -608,6 +667,14 @@ const LibraryGrid = ({ onAddMusic }) => {
         left={`Sort: ${sortKey} ${sortDir === "asc" ? "↑" : "↓"} · Filters: ${Object.values(filters).filter(Boolean).length + emptyOnly.size}`}
         right="Click a cell to edit · Enter to save · Esc to cancel"
       />
+
+      {batchPaths && (
+        <BatchRefetchDialog
+          paths={batchPaths}
+          onClose={() => setBatchPaths(null)}
+          onComplete={() => { fetchTracks(); window.dispatchEvent(new CustomEvent('gt:library-refresh')) }}
+        />
+      )}
 
       {fixState && (
         <FixDialog

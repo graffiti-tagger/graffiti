@@ -15,6 +15,7 @@ export interface MBRelease {
   disambiguation: string | null
   releaseGroupId: string
   releaseTrackId: string
+  albumArtist: string
 }
 
 export interface MBRecording {
@@ -23,6 +24,7 @@ export interface MBRecording {
   artist: string
   artistId: string
   durationMs: number | null
+  genres: string[]
   releases: MBRelease[]
 }
 
@@ -39,11 +41,24 @@ export interface MBReleaseCandidate {
   disambiguation: string | null
 }
 
+export class MusicBrainzSearchError extends Error {
+  constructor(public readonly status: number) {
+    super(`MusicBrainz search HTTP ${status}`)
+  }
+}
+
+export function formatArtistCredit(credits: Array<{ name?: string; joinphrase?: string; artist?: { name?: string } } | string>): string {
+  return credits.map(credit => typeof credit === 'string'
+    ? credit
+    : (credit.name ?? credit.artist?.name ?? '') + (credit.joinphrase ?? '')).join('')
+}
+
 export async function lookupReleasesText(
   artist: string,
   album: string,
   creds?: { username: string; password: string },
-  limit = 10
+  limit = 10,
+  beforeRequest?: () => Promise<void>
 ): Promise<MBReleaseCandidate[]> {
   const headers: Record<string, string> = {
     'User-Agent': 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )',
@@ -57,12 +72,14 @@ export async function lookupReleasesText(
     album  ? `release:"${album.replace(/"/g, '')}"` : '',
   ].filter(Boolean).join(' AND ')
   if (!parts) return []
+  // Acquire the shared MusicBrainz limiter immediately before issuing the request.
+  await beforeRequest?.()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const res = await fetch(
     `https://musicbrainz.org/ws/2/release?query=${encodeURIComponent(parts)}&fmt=json&limit=${limit}&inc=artist-credits+media`,
     { headers }
   )
-  if (!res.ok) throw new Error(`MusicBrainz search HTTP ${res.status}`)
+  if (!res.ok) throw new MusicBrainzSearchError(res.status)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const data = await res.json() as any
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -74,7 +91,7 @@ export async function lookupReleasesText(
     return {
       id:             rel.id as string,
       title:          (rel.title ?? '') as string,
-      artist:         ac.map(x => typeof x === 'string' ? x : x.artist?.name ?? '').join(''),
+      artist:         formatArtistCredit(ac),
       date:           (rel.date ?? '') as string,
       country:        (rel.country ?? null) as string | null,
       status:         (rel.status ?? '') as string,
@@ -92,7 +109,7 @@ export async function lookupRecording(
 ): Promise<MBRecording> {
   const url =
     `https://musicbrainz.org/ws/2/recording/${recordingId}` +
-    `?inc=artists+releases+artist-credits+isrcs+media+release-groups&fmt=json`
+    `?inc=artists+releases+artist-credits+isrcs+media+release-groups+genres&fmt=json`
 
   const headers: Record<string, string> = {
     'User-Agent': 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )',
@@ -167,6 +184,9 @@ export async function lookupRecording(
       disambiguation: rel.disambiguation || null,
       releaseGroupId: rel['release-group']?.id ?? '',
       releaseTrackId,
+      albumArtist: ((rel['artist-credit'] ?? []) as any[])
+        .map((ac: any) => typeof ac === 'string' ? ac : (ac.name ?? ac.artist?.name ?? '') + (ac.joinphrase ?? ''))
+        .join(''),
     }
   })
 
@@ -176,6 +196,11 @@ export async function lookupRecording(
     artist,
     artistId,
     durationMs: data.length ?? null,
+    genres: ((data.genres ?? []) as any[])
+      .sort((a: any, b: any) => (b.count ?? 0) - (a.count ?? 0))
+      .slice(0, 3)
+      .map((g: any) => String(g.name ?? ''))
+      .filter(Boolean),
     releases,
   }
 }

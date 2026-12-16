@@ -2,14 +2,13 @@ import React from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar, Pill } from '../components/shell.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
-import { TAG_BY_KEY } from '../data/tags.js'
-import { ID3_GENRES_SORTED } from '../data/id3genres.js'
+import { TAGS, TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
+import { ID3_GENRES_SORTED, useId3GenresVersion } from '../data/id3genres.js'
 import FixDialog from '../components/FixDialog.jsx'
-
-const avgHealth = tracks => {
-  const checked = tracks.filter(t => t.health !== null && t.health !== undefined)
-  return checked.length > 0 ? Math.round(checked.reduce((s, t) => s + t.health, 0) / checked.length) : null
-}
+import { albumsBelowFullHealth, avgHealth } from './libraryHealth.js'
+import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
+import TagAuditDialog from '../components/TagAuditDialog.jsx'
+import PathReviewDialog from '../components/PathReviewDialog.jsx'
 
 const MIN_PANEL = 220
 const MAX_PANEL = 600
@@ -19,12 +18,19 @@ const LS_PANEL_KEY = 'gt-library-panel-width'
 
 const LibraryTree = ({ onAddMusic }) => {
   const location = useLocation()
+  useTagSchemaVersion()
+  useId3GenresVersion()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const [library, setLibrary] = React.useState([])
   const [loading, setLoading] = React.useState(true)
   const [scanning, setScanning] = React.useState(false)
   const [scanResult, setScanResult] = React.useState(null)
+  const [batchPaths, setBatchPaths] = React.useState(null)
+  const [batchError, setBatchError] = React.useState(null)
+  const [rg, setRg] = React.useState(null)
+  const [tagAuditOpen, setTagAuditOpen] = React.useState(false)
+  const [pathReviewOpen, setPathReviewOpen] = React.useState(false)
 
   const [open, setOpen] = React.useState({})
   const [sel, setSel] = React.useState(null)
@@ -34,6 +40,8 @@ const LibraryTree = ({ onAddMusic }) => {
   })
   const [filterOpen, setFilterOpen] = React.useState(false)
   const [filterText, setFilterText] = React.useState("")
+  const [unhealthyOnly, setUnhealthyOnly] = React.useState(false)
+  const [filteredOpen, setFilteredOpen] = React.useState({})
   const dragging = React.useRef(false)
 
   // Persist panel width
@@ -152,6 +160,47 @@ const LibraryTree = ({ onAddMusic }) => {
     }
   }
 
+  const refetchUnhealthy = async () => {
+    setBatchError(null)
+    try {
+      const [albumResponse, trackResponse] = await Promise.all([fetch('/api/library/albums?unhealthy=1'), fetch('/api/library/tracks')])
+      if (!albumResponse.ok || !trackResponse.ok) throw new Error('Unable to load unhealthy albums')
+      const albums = (await albumResponse.json()).albums ?? []
+      const tracks = (await trackResponse.json()).tracks ?? []
+      const keys = new Set(albums.map(a => `${a.albumartist || ''}\u0000${a.album || ''}`))
+      const paths = tracks.filter(t => keys.has(`${t.albumartist || t.artist || 'Unknown Artist'}\u0000${t.album || 'Unknown Album'}`)).map(t => t.path).filter(Boolean)
+      if (paths.length) setBatchPaths([...new Set(paths)])
+      else setBatchError('No unhealthy albums found.')
+    } catch (e) { setBatchError(e.message) }
+  }
+
+  const startReplayGain = async scope => {
+    setBatchError(null)
+    try {
+      const r = await fetch('/api/library/replaygain/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope }),
+      })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(data.error || 'Unable to start ReplayGain')
+      if (!data.total) { setBatchError('No tracks need ReplayGain.'); return }
+      setRg({ running: true, total: data.total, done: 0, failed: 0, errors: [] })
+    } catch (e) { setBatchError(e.message) }
+  }
+
+  React.useEffect(() => {
+    if (!rg?.running) return
+    const id = setInterval(async () => {
+      try {
+        const s = await (await fetch('/api/library/replaygain/batch')).json()
+        setRg(s)
+        if (!s.running) fetchTree()
+      } catch { /* retry on next tick */ }
+    }, 2000)
+    return () => clearInterval(id)
+  }, [rg?.running])
+
   const onDividerMouseDown = e => {
     e.preventDefault()
     dragging.current = true
@@ -168,19 +217,31 @@ const LibraryTree = ({ onAddMusic }) => {
     window.addEventListener("mouseup", onUp)
   }
 
-  const toggle = k => setOpen(o => ({ ...o, [k]: !o[k] }))
+  const isExpanded = (key, kind) => unhealthyOnly
+    ? (filteredOpen[key] ?? (kind === 'artist' || !!open[key]))
+    : !!open[key]
+  const toggle = (key, kind) => {
+    if (unhealthyOnly) {
+      setFilteredOpen(o => ({ ...o, [key]: !isExpanded(key, kind) }))
+    } else {
+      setOpen(o => ({ ...o, [key]: !o[key] }))
+    }
+  }
 
   // Build flat row list from tree data
   const rows = []
-  library.forEach(a => {
-    const allTracks = a.albums.flatMap(al => al.tracks)
+  const shownLibrary = unhealthyOnly ? albumsBelowFullHealth(library) : library
+  const allAlbumsByArtist = unhealthyOnly ? new Map(library.map(a => [a.artist, a.albums])) : null
+  shownLibrary.forEach(a => {
+    const allAlbums = unhealthyOnly ? allAlbumsByArtist.get(a.artist) : a.albums
+    const allTracks = allAlbums.flatMap(al => al.tracks)
     const totalTracks = allTracks.length
-    rows.push({ kind: "artist", artist: a.artist, depth: 0, count: totalTracks, albums: a.albums.length, health: avgHealth(allTracks) })
-    if (open[a.artist]) {
+    rows.push({ kind: "artist", artist: a.artist, depth: 0, count: totalTracks, albums: allAlbums.length, health: avgHealth(allTracks) })
+    if (isExpanded(a.artist, 'artist')) {
       a.albums.forEach(al => {
         rows.push({ kind: "album", artist: a.artist, album: al.name, year: al.year, depth: 1, count: al.tracks.length, genre: al.genre, health: avgHealth(al.tracks), tracks: al.tracks })
         const albumKey = `${a.artist}/${al.name}`
-        if (open[albumKey]) {
+        if (isExpanded(albumKey, 'album')) {
           al.tracks.forEach(t => {
             rows.push({ kind: "track", artist: a.artist, album: al.name, depth: 2, ...t })
           })
@@ -231,6 +292,27 @@ const LibraryTree = ({ onAddMusic }) => {
             >↻</span>
           </div>
 
+          <label style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: "1px solid var(--line-soft)", fontSize: 12, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={unhealthyOnly}
+              onChange={e => { setUnhealthyOnly(e.target.checked); setFilteredOpen({}) }}
+              style={{ accentColor: "var(--green)" }}
+            />
+            Albums below 100% health
+          </label>
+          <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--line-soft)' }}>
+            <button className="btn sm" onClick={refetchUnhealthy}>Auto-refetch unhealthy albums</button>
+            <button className="btn sm" disabled={rg?.running} onClick={() => startReplayGain('missing')}>ReplayGain: missing</button>
+            <button className="btn sm" disabled={rg?.running} onClick={() => { if (window.confirm('Re-scan ReplayGain for the entire library? This can take a long time.')) startReplayGain('all') }}>ReplayGain: all</button>
+            {rg && <div style={{ fontSize: 11, color: rg.failed ? 'var(--pink)' : 'var(--ink-3)' }} title={rg.errors?.join('\n')}>
+              ReplayGain {rg.running ? 'running' : 'done'}: {rg.done}/{rg.total}{rg.failed ? ` · ${rg.failed} failed` : ''}
+            </div>}
+            <button className="btn sm" onClick={() => setTagAuditOpen(true)}>Audit file tags</button>
+            <button className="btn sm" onClick={() => setPathReviewOpen(true)}>Review file paths</button>
+            {batchError && <div style={{ color: 'var(--pink)', fontSize: 11 }}>{batchError}</div>}
+          </div>
+
           {filterOpen && (
             <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--line-soft)" }}>
               <input
@@ -253,6 +335,11 @@ const LibraryTree = ({ onAddMusic }) => {
                 No tracks. Click ↻ to scan your library folder.
               </div>
             )}
+            {!loading && library.length > 0 && unhealthyOnly && shownLibrary.length === 0 && (
+              <div style={{ padding: 16, color: "var(--ink-3)", fontSize: 12 }}>
+                No albums below 100% health.
+              </div>
+            )}
             {rows.filter(r => {
               if (!filterText) return true
               const q = filterText.toLowerCase()
@@ -262,7 +349,7 @@ const LibraryTree = ({ onAddMusic }) => {
             }).map((r, i) => {
               const active = isSelected(r)
               const key = r.kind === "artist" ? r.artist : r.kind === "album" ? `${r.artist}/${r.album}` : `${r.artist}/${r.album}/${r.n}`
-              const isOpen = r.kind === "track" ? false : open[key]
+              const isOpen = r.kind === "track" ? false : isExpanded(key, r.kind)
               const onClick = () => setSel(
                 r.kind === "track"
                   ? { kind: "track", artist: r.artist, album: r.album, n: r.n, title: r.title }
@@ -280,7 +367,7 @@ const LibraryTree = ({ onAddMusic }) => {
                   fontWeight: r.kind === "artist" ? 700 : r.kind === "album" ? 600 : 400,
                 }}>
                   {r.kind !== "track" ? (
-                    <span onClick={e => { e.stopPropagation(); toggle(key) }} style={{ width: 22, color: "var(--ink-3)", fontSize: 20, lineHeight: 1, flexShrink: 0, marginRight: -8 }}>{isOpen ? "▾" : "▸"}</span>
+                    <span onClick={e => { e.stopPropagation(); toggle(key, r.kind) }} style={{ width: 22, color: "var(--ink-3)", fontSize: 20, lineHeight: 1, flexShrink: 0, marginRight: -8 }}>{isOpen ? "▾" : "▸"}</span>
                   ) : <span style={{ width: 20, color: "var(--ink-3)", fontSize: 13, flexShrink: 0 }}>♪</span>}
                   {r.kind === "track" && <span className="mono" style={{ color: "var(--ink-3)", fontSize: 11, width: 18, marginRight: -4 }}>{String(r.n).padStart(2, "0")}</span>}
                   <span style={{ flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -346,6 +433,9 @@ const LibraryTree = ({ onAddMusic }) => {
       </div>
 
       <StatusBar left={statusLeft} right="Click ↻ to scan · Click a cell to edit" />
+      {batchPaths && <BatchRefetchDialog paths={batchPaths} automatic onClose={() => setBatchPaths(null)} onComplete={fetchTree} />}
+      {tagAuditOpen && <TagAuditDialog onClose={() => setTagAuditOpen(false)} onComplete={fetchTree} />}
+      {pathReviewOpen && <PathReviewDialog onClose={() => setPathReviewOpen(false)} onComplete={fetchTree} />}
     </div>
   )
 }
@@ -398,7 +488,23 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
     setAcoustidResultData(null)
   }, [sel.kind, sel.artist, sel.album, sel.n])
 
-  const fieldDefs = (FIELD_KEYS[sel.kind] ?? [])
+  const [extraKeys, setExtraKeys] = React.useState(() => {
+    try { return JSON.parse(localStorage.getItem('gt:editor:extraFields') ?? '[]') } catch { return [] }
+  })
+  const [fieldMenu, setFieldMenu] = React.useState(false)
+  const [customKey, setCustomKey] = React.useState('')
+  React.useEffect(() => { localStorage.setItem('gt:editor:extraFields', JSON.stringify(extraKeys)) }, [extraKeys])
+  const baseKeys = FIELD_KEYS[sel.kind] ?? []
+  const shownExtras = extraKeys.filter(k => !baseKeys.includes(k))
+  const toggleExtra = k => setExtraKeys(e => e.includes(k) ? e.filter(x => x !== k) : [...e, k])
+  const addCustom = () => {
+    const k = customKey.trim().toLowerCase()
+    if (k && !baseKeys.includes(k) && !extraKeys.includes(k)) setExtraKeys(e => [...e, k])
+    setCustomKey('')
+  }
+  const pickableTags = TAGS.filter(t => !t.readOnly && !baseKeys.includes(t.key) && t.key !== 'acoustid_fingerprint' && t.key !== 'lyrics')
+
+  const fieldDefs = [...baseKeys, ...shownExtras]
     .filter(k => (tagSettings[k] ?? 'optional') !== 'ignored')
     .map(k => ({ key: k, label: TAG_BY_KEY[k]?.label ?? k }))
 
@@ -421,14 +527,17 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
         .catch(console.error)
         .finally(() => setLoading(false))
     } else {
-      const v = sel.kind === "artist"
-        ? { albumartist: sel.artist, artist: sel.artist }
-        : { album: sel.album, albumartist: sel.artist, date: albumObj?.year ?? '', genre: albumObj?.genre ?? '' }
+      const v = {
+        ...Object.fromEntries(shownExtras.map(k => [k, ''])),
+        ...(sel.kind === "artist"
+          ? { albumartist: sel.artist, artist: sel.artist }
+          : { album: sel.album, albumartist: sel.artist, date: albumObj?.year ?? '', genre: albumObj?.genre ?? '' }),
+      }
       setVals(v)
       setOrigVals(v)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sel.kind, sel.artist, sel.album, sel.n, tagsRevision])
+  }, [sel.kind, sel.artist, sel.album, sel.n, tagsRevision, shownExtras.join(',')])
 
   const changedTags = Object.fromEntries(
     Object.entries(vals).filter(([k]) => vals[k] !== origVals[k])
@@ -495,6 +604,24 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
   }
 
   const revert = () => setVals({ ...origVals })
+
+  const refetchMusicBrainz = async () => {
+    if (affectedPaths.length === 0) return
+    setMbState({ running: true, error: null })
+    try {
+      const res = await fetch('/api/library/musicbrainz/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: affectedPaths }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
+      setMbState({ running: false, error: null })
+      setMbLookupResults(data)
+    } catch (e) {
+      setMbState({ running: false, error: e.message })
+    }
+  }
 
   const selHealth = React.useMemo(() => {
     if (sel.kind === 'track') {
@@ -673,6 +800,35 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
           <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
             {loading ? "Loading tags…" : dirty ? `${Object.keys(changedTags).length} field(s) changed` : "No pending changes"}
           </span>
+          <span style={{ flex: 1 }} />
+          <div style={{ position: "relative" }}>
+            <button className="btn sm" onClick={() => setFieldMenu(m => !m)}>▦ Fields ({fieldDefs.length})</button>
+            {fieldMenu && (
+              <div style={{ position: "absolute", top: "100%", right: 0, zIndex: 10, background: "var(--bg-2)", border: "1.5px solid var(--green)", boxShadow: "4px 4px 0 var(--pink)", padding: 12, width: 240, marginTop: 4 }}>
+                <div className="label" style={{ marginBottom: 8 }}>Additional fields</div>
+                <div style={{ maxHeight: 240, overflow: "auto" }}>
+                  {pickableTags.map(t => (
+                    <label key={t.key} style={{ display: "flex", gap: 8, padding: "3px 0", fontSize: 13, cursor: "pointer" }}>
+                      <input type="checkbox" checked={extraKeys.includes(t.key)} onChange={() => toggleExtra(t.key)} style={{ accentColor: "var(--green)" }} />
+                      {t.label}
+                    </label>
+                  ))}
+                  {extraKeys.filter(k => !TAG_BY_KEY[k]).map(k => (
+                    <label key={k} style={{ display: "flex", gap: 8, padding: "3px 0", fontSize: 13, cursor: "pointer" }}>
+                      <input type="checkbox" checked onChange={() => toggleExtra(k)} style={{ accentColor: "var(--green)" }} />
+                      {k}
+                    </label>
+                  ))}
+                </div>
+                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                  <input className="field" placeholder="custom tag name" value={customKey}
+                    onChange={e => setCustomKey(e.target.value)}
+                    onKeyDown={e => e.key === 'Enter' && addCustom()} />
+                  <button className="btn sm" onClick={addCustom}>Add</button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, maxWidth: 720 }}>
@@ -757,6 +913,9 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
           onClick={() => setDeleteOpen(true)}
         >
           Delete…
+        </button>
+        <button className="btn" onClick={refetchMusicBrainz} disabled={mbState.running || affectedPaths.length === 0} title="Look up this selection on MusicBrainz and re-apply tags">
+          {mbState.running ? "Fetching…" : "Refetch from MusicBrainz"}
         </button>
         <button className="btn" onClick={revert} disabled={!dirty || saving}>Revert</button>
         <button className="btn primary" onClick={save} disabled={!dirty || saving}>
@@ -1066,7 +1225,7 @@ const MBReleaseTable = ({ releases, selectedId, onSelect, totalPaths }) => (
           <th style={{ padding: '8px 8px', textAlign: 'left' }}>Format</th>
           <th style={{ padding: '8px 8px', textAlign: 'left' }}>Status</th>
           <th style={{ padding: '8px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>Tracks</th>
-          <th style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>Match</th>
+          <th title="Based on track count and fingerprint matches, not the MusicBrainz search score used by automatic refetch" style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>Track / fingerprint</th>
         </tr>
       </thead>
       <tbody>
@@ -1548,6 +1707,44 @@ const ArtDialog = ({ albumObj, onClose }) => {
     finally { setOp(null) }
   }
 
+  const fetchOnline = async () => {
+    if (!firstTrackPath) return
+    setOp('fetch')
+    setError(null)
+    try {
+      const first = v => (Array.isArray(v) ? v[0] : v) || ''
+      let releaseId = ''
+      let releaseGroupId = ''
+      // Use the first track carrying a MusicBrainz ID; the first track alone may lack one
+      for (const t of albumObj?.tracks ?? []) {
+        if (releaseId && releaseGroupId) break
+        const tr = await fetch(`/api/tags?path=${encodeURIComponent(t.path)}`)
+        if (!tr.ok) continue
+        const { tags } = await tr.json()
+        releaseId = releaseId || first(tags?.musicbrainz_releaseid) || first(tags?.musicbrainz_albumid)
+        releaseGroupId = releaseGroupId || first(tags?.musicbrainz_releasegroupid) || first(tags?.musicbrainz_albumreleasegroupid)
+        if (releaseId || releaseGroupId) break
+      }
+      if (!releaseId && !releaseGroupId) throw new Error('No MusicBrainz release ID on first track — tag the album first')
+      const qs = new URLSearchParams()
+      if (releaseId) qs.set('releaseId', releaseId)
+      if (releaseGroupId) qs.set('releaseGroupId', releaseGroupId)
+      const r = await fetch(`/api/art/fetch?${qs}`)
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error ?? 'No cover art found') }
+      const blob = await r.blob()
+      const dataUrl = await new Promise((resolve, reject) => {
+        const fr = new FileReader()
+        fr.onload = () => resolve(fr.result)
+        fr.onerror = () => reject(fr.error)
+        fr.readAsDataURL(blob)
+      })
+      const ext = (blob.type.split('/')[1] || 'jpeg').replace('jpeg', 'jpg')
+      setUploadFile(new File([blob], `cover.${ext}`, { type: blob.type }))
+      setUploadPreview(dataUrl)
+    } catch (e) { setError(e.message) }
+    finally { setOp(null) }
+  }
+
   const handleFileSelect = e => {
     const file = e.target.files?.[0]
     if (!file) return
@@ -1705,6 +1902,9 @@ const ArtDialog = ({ albumObj, onClose }) => {
           {error && <span style={{ fontSize: 11, color: 'var(--pink)' }}>{error}</span>}
           <span style={{ flex: 1 }} />
           <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileSelect} />
+          <button className="btn" onClick={fetchOnline} disabled={!!op} title="Download cover art from MusicBrainz / Cover Art Archive">
+            {op === 'fetch' ? 'Fetching…' : 'Fetch Online'}
+          </button>
           <button className="btn" onClick={() => fileRef.current?.click()} disabled={!!op}>+ Add Image</button>
         </div>
       </div>

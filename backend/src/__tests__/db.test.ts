@@ -2,12 +2,12 @@ import { test, describe, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { makeTestDb } from './helpers.js'
 import {
-  upsertTrack, getTrackByPath, getAllTracks,
+  upsertTrack, getTrackByPath, getAllTracks, countTracks, getTracksPage,
   removeOrphanedTracks, removeTracksByPaths,
   getTagPrefs, upsertTagPrefs, deleteTagPrefs,
   insertPendingSubmissions, getPendingSubmissions, hasPathInQueue,
   resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions,
-  getLibraryTree, trackToApiRow,
+  getLibraryTree, trackToApiRow, getUnhealthyAlbums,
 } from '../db.js'
 import type { Database } from 'better-sqlite3'
 
@@ -67,12 +67,106 @@ describe('db — upsertTrack / getTrackByPath', () => {
     const row = getTrackByPath(db, makeTrack().path)!
     assert.equal(row.tags_json, json)
   })
+})
+
+describe('db — getUnhealthyAlbums', () => {
+  beforeEach(() => { db = makeTestDb() })
+
+  test('returns empty array when no tracks', () => {
+    assert.deepEqual(getUnhealthyAlbums(db), [])
+  })
+
+  test('excludes albums at 100% health', () => {
+    upsertTrack(db, makeTrack({ path: '/a/1.flac', albumartist: 'A', album: 'Full Health', health_score: 100, has_cover_art: 1, tags_json: '{"title":"T","artist":"A","album":"Full Health","tracknumber":"1","date":"2020"}' }))
+    const result = getUnhealthyAlbums(db)
+    assert.equal(result.length, 0)
+  })
+
+  test('includes albums below 100% health with rollup counts', () => {
+    upsertTrack(db, makeTrack({ path: '/a/1.flac', albumartist: 'A', album: 'Sick', health_score: 71, has_cover_art: 0, duration: null, genre: null, tracknumber: null, discnumber: null, tags_json: '{"title":"T","artist":"A","album":"Sick"}' }))
+    upsertTrack(db, makeTrack({ path: '/a/2.flac', albumartist: 'A', album: 'Sick', health_score: 100, has_cover_art: 1, duration: '3:00', genre: 'Rock', tracknumber: '2', discnumber: '1', tags_json: '{"title":"T2","artist":"A","album":"Sick","tracknumber":"2","date":"2020"}' }))
+    const result = getUnhealthyAlbums(db)
+    assert.equal(result.length, 1)
+    assert.equal(result[0].album, 'Sick')
+    assert.equal(result[0].health_score, 71)
+    assert.equal(result[0].n_tracks, 2)
+    assert.equal(result[0].missing_cover, 1)
+    assert.equal(result[0].missing_duration, 1)
+    assert.equal(result[0].missing_genre, 1)
+    assert.equal(result[0].missing_tracknumber, 1)
+    assert.equal(result[0].missing_discnumber, 1)
+  })
+
+  test('separates null albumartist rows by their track artist', () => {
+    upsertTrack(db, makeTrack({ path: '/a/1.flac', artist: 'Artist A', albumartist: null, album: 'Same Title', health_score: 60, has_cover_art: 0 }))
+    upsertTrack(db, makeTrack({ path: '/b/1.flac', artist: 'Artist B', albumartist: null, album: 'Same Title', health_score: 70, has_cover_art: 0 }))
+    const result = getUnhealthyAlbums(db)
+    assert.equal(result.length, 2)
+    assert.deepEqual(result.map(row => row.albumartist).sort(), ['Artist A', 'Artist B'])
+    assert.ok(result.every(row => row.n_tracks === 1))
+  })
+
+  test('groups by albumartist + album, worst health wins', () => {
+    upsertTrack(db, makeTrack({ path: '/a/1.flac', albumartist: 'A', album: 'Same', health_score: 100, has_cover_art: 1, tags_json: '{"title":"T","artist":"A","album":"Same","tracknumber":"1","date":"2020"}' }))
+    upsertTrack(db, makeTrack({ path: '/a/2.flac', albumartist: 'A', album: 'Same', health_score: 43, has_cover_art: 0, duration: null, tags_json: '{"title":"T2","artist":"A","album":"Same","tracknumber":"2"}' }))
+    const result = getUnhealthyAlbums(db)
+    assert.equal(result.length, 1)
+    assert.equal(result[0].health_score, 43)
+    assert.equal(result[0].n_tracks, 2)
+  })
+})
+
+describe('db — upsertTrack null fields', () => {
+  beforeEach(() => { db = makeTestDb() })
 
   test('handles null optional fields', () => {
     upsertTrack(db, makeTrack({ title: null, artist: null, albumartist: null, album: null }))
     const row = getTrackByPath(db, makeTrack().path)!
     assert.equal(row.title, null)
     assert.equal(row.artist, null)
+  })
+})
+
+describe('db — getTracksPage / countTracks', () => {
+  beforeEach(() => { db = makeTestDb() })
+
+  test('countTracks returns the number of tracks', () => {
+    assert.equal(countTracks(db), 0)
+    upsertTrack(db, makeTrack())
+    upsertTrack(db, makeTrack({ path: '/music/a/2.flac' }))
+    assert.equal(countTracks(db), 2)
+  })
+
+  test('getTracksPage returns a stable page ordered like getAllTracks', () => {
+    upsertTrack(db, makeTrack({ path: '/z', albumartist: 'Zebra', album: 'Z', tracknumber: '1' }))
+    upsertTrack(db, makeTrack({ path: '/a', albumartist: 'Apple', album: 'A', tracknumber: '2' }))
+    upsertTrack(db, makeTrack({ path: '/b', albumartist: 'Apple', album: 'A', tracknumber: '1' }))
+
+    const all = getAllTracks(db)
+    assert.equal(all.length, 3)
+    assert.equal(all[0].path, '/b')
+    assert.equal(all[1].path, '/a')
+    assert.equal(all[2].path, '/z')
+
+    const page = getTracksPage(db, 2, 0)
+    assert.equal(page.length, 2)
+    assert.equal(page[0].path, '/b')
+    assert.equal(page[1].path, '/a')
+
+    const next = getTracksPage(db, 2, 2)
+    assert.equal(next.length, 1)
+    assert.equal(next[0].path, '/z')
+  })
+
+  test('getTracksPage limit 0 returns empty', () => {
+    upsertTrack(db, makeTrack())
+    assert.deepEqual(getTracksPage(db, 0, 0), [])
+  })
+
+  test('getTracksPage clamps negative offset', () => {
+    upsertTrack(db, makeTrack())
+    const page = getTracksPage(db, 25, -5)
+    assert.equal(page.length, 1)
   })
 })
 
@@ -324,8 +418,8 @@ describe('db — trackToApiRow', () => {
     }))
     const row = getTrackByPath(db, makeTrack().path)!
     const api = trackToApiRow(row)
-    assert.equal(api.mb_recordingid, 'rec-uuid')
-    assert.equal(api.mb_releaseid, 'rel-uuid')
+    assert.equal(api.musicbrainz_recordingid, 'rec-uuid')
+    assert.equal(api.musicbrainz_releaseid, 'rel-uuid')
     assert.equal(api.rg_track_gain, '-5.00 dB')
     assert.equal(api.rg_album_gain, '-3.00 dB')
     assert.equal(api.acoustid_id, 'acid-uuid')
@@ -348,10 +442,10 @@ describe('db — trackToApiRow', () => {
     assert.ok(typeof api.id === 'number')
   })
 
-  test('musicbrainz_albumid maps to mb_releaseid (Picard legacy alias)', () => {
+  test('musicbrainz_albumid maps to musicbrainz_releaseid (Picard legacy alias)', () => {
     upsertTrack(db, makeTrack({ tags_json: JSON.stringify({ musicbrainz_albumid: 'legacy-uuid' }) }))
     const row = getTrackByPath(db, makeTrack().path)!
     const api = trackToApiRow(row)
-    assert.equal(api.mb_releaseid, 'legacy-uuid')
+    assert.equal(api.musicbrainz_releaseid, 'legacy-uuid')
   })
 })

@@ -91,12 +91,58 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_tracks_albumartist ON tracks (albumartist COLLATE NOCASE);
   CREATE INDEX IF NOT EXISTS idx_tracks_album       ON tracks (album COLLATE NOCASE);
   CREATE INDEX IF NOT EXISTS idx_tracks_artist      ON tracks (artist COLLATE NOCASE);
+  CREATE INDEX IF NOT EXISTS idx_tracks_health     ON tracks (health_score);
+  CREATE INDEX IF NOT EXISTS idx_tracks_genre      ON tracks (genre COLLATE NOCASE);
+  CREATE INDEX IF NOT EXISTS idx_tracks_date       ON tracks (date);
   CREATE TABLE IF NOT EXISTS acoustid_submission_queue (
     submission_id   INTEGER PRIMARY KEY,
     path            TEXT NOT NULL,
     submitted_at    INTEGER NOT NULL,
     last_checked_at INTEGER
   );
+  CREATE TABLE IF NOT EXISTS tag_definitions (
+    key           TEXT PRIMARY KEY,
+    label         TEXT NOT NULL,
+    group_key     TEXT NOT NULL,
+    sort_order    INTEGER NOT NULL,
+    core_field    INTEGER NOT NULL DEFAULT 0,
+    grid_default  INTEGER NOT NULL DEFAULT 0,
+    read_only     INTEGER NOT NULL DEFAULT 0,
+    placeholder   TEXT,
+    multi_json    TEXT NOT NULL,
+    standard_json TEXT NOT NULL,
+    native_json   TEXT NOT NULL,
+    notes         TEXT
+  );
+  CREATE TABLE IF NOT EXISTS tag_groups (
+    key        TEXT PRIMARY KEY,
+    label      TEXT NOT NULL,
+    sort_order INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS tag_vocabularies (
+    vocab_key  TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    sort_order INTEGER NOT NULL,
+    PRIMARY KEY (vocab_key, value)
+  );
+
+  CREATE VIEW v_albums_below_full_health AS
+  SELECT
+    COALESCE(albumartist, artist, 'Unknown Artist') AS albumartist,
+    COALESCE(album, 'Unknown Album') AS album,
+    MIN(date) AS date,
+    MIN(genre) AS genre,
+    MIN(health_score) AS health_score,
+    COUNT(*) AS n_tracks,
+    SUM(CASE WHEN has_cover_art = 0 THEN 1 ELSE 0 END) AS missing_cover,
+    SUM(CASE WHEN duration IS NULL THEN 1 ELSE 0 END) AS missing_duration,
+    SUM(CASE WHEN genre IS NULL THEN 1 ELSE 0 END) AS missing_genre,
+    SUM(CASE WHEN tracknumber IS NULL THEN 1 ELSE 0 END) AS missing_tracknumber,
+    SUM(CASE WHEN discnumber IS NULL THEN 1 ELSE 0 END) AS missing_discnumber
+  FROM tracks
+  GROUP BY COALESCE(albumartist, artist, 'Unknown Artist'), COALESCE(album, 'Unknown Album')
+  HAVING MIN(health_score) < 100
+  ORDER BY health_score ASC;
 `
 
 /** Create a fully-migrated in-memory SQLite database for testing. */

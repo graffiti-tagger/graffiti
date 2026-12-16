@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+
 // ID3v1 genre list — index is the genre code stored in TCON frames
 export const ID3_GENRES = [
   'Blues', 'Classic Rock', 'Country', 'Dance', 'Disco', 'Funk', 'Grunge',
@@ -29,3 +31,26 @@ export const ID3_GENRES = [
 ]
 
 export const ID3_GENRES_SORTED = [...ID3_GENRES].sort((a, b) => a.localeCompare(b))
+
+const genreListeners = new Set()
+let genreVersion = 0
+
+export function subscribeId3Genres(listener) {
+  genreListeners.add(listener)
+  return () => genreListeners.delete(listener)
+}
+
+export function useId3GenresVersion() {
+  const [ver, setVer] = useState(genreVersion)
+  useEffect(() => subscribeId3Genres(() => setVer(genreVersion)), [])
+  return ver
+}
+
+export function hydrateId3Genres(genres) {
+  if (!Array.isArray(genres) || genres.length === 0) return
+  ID3_GENRES.splice(0, ID3_GENRES.length, ...genres)
+  const sorted = [...ID3_GENRES].sort((a, b) => a.localeCompare(b))
+  ID3_GENRES_SORTED.splice(0, ID3_GENRES_SORTED.length, ...sorted)
+  genreVersion += 1
+  for (const fn of genreListeners) fn(genreVersion)
+}

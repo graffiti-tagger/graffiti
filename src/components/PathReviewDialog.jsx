@@ -1,0 +1,70 @@
+import React from 'react'
+
+export default function PathReviewDialog({ onClose, onComplete }) {
+  const [results, setResults] = React.useState([])
+  const [selected, setSelected] = React.useState({})
+  const [running, setRunning] = React.useState(false)
+  const [error, setError] = React.useState(null)
+  const [loaded, setLoaded] = React.useState(false)
+  const [message, setMessage] = React.useState('')
+
+  const refresh = async () => {
+    setRunning(true)
+    setError(null)
+    try {
+      const response = await fetch('/api/library/path-review')
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Path review failed')
+      setResults(data.results)
+      setSelected(Object.fromEntries(data.results.filter(item => item.destination).map(item => [item.path, true])))
+      setLoaded(true)
+    } catch (e) { setError(e.message) } finally { setRunning(false) }
+  }
+
+  React.useEffect(() => { refresh() }, [])
+  const moves = results.filter(item => item.destination && selected[item.path])
+  const move = async () => {
+    if (!window.confirm(`Move ${moves.length} files to their reviewed destinations? Existing files will not be overwritten.`)) return
+    setRunning(true)
+    setError(null)
+    try {
+      const response = await fetch('/api/library/path-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ moves: moves.map(({ path, destination }) => ({ path, destination })) }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Move failed')
+      const completed = data.results.filter(item => !item.error)
+      const failures = data.results.filter(item => item.error)
+      setResults(previous => previous.filter(item => !completed.some(done => done.path === item.path))
+        .map(item => failures.find(failed => failed.path === item.path) ?? item))
+      setMessage(`${completed.length} moved; ${failures.length} failed. Refresh to review current paths.`)
+      setSelected({})
+      onComplete?.()
+    } catch (e) { setError(e.message) } finally { setRunning(false) }
+  }
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div style={{ background: 'var(--bg-1)', border: '2px solid var(--line)', width: 'min(96vw, 800px)', maxHeight: '85vh', display: 'flex', flexDirection: 'column', padding: 20, gap: 12 }}>
+        <strong>REVIEW FILE PATHS</strong>
+        <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Destinations use database tags and the current library path template. Existing files are never overwritten.</div>
+        {error && <div style={{ color: 'var(--pink)' }}>{error}</div>}
+        {message && <div style={{ fontSize: 12 }}>{message}</div>}
+        {loaded && !results.length && <div style={{ fontSize: 12 }}>All indexed files follow the current pattern.</div>}
+        <div style={{ overflow: 'auto', fontSize: 12 }}>
+          {results.map(item => <label key={item.path} style={{ display: 'flex', gap: 8, padding: 8, borderBottom: '1px solid var(--line-soft)' }}>
+            <input type="checkbox" disabled={!item.destination || running} checked={!!selected[item.path]} onChange={e => setSelected(previous => ({ ...previous, [item.path]: e.target.checked }))} />
+            <span style={{ overflowWrap: 'anywhere' }}>{item.path}<br /><span style={{ color: item.error ? 'var(--pink)' : 'var(--green)' }}>{item.error || `→ ${item.destination}`}</span></span>
+          </label>)}
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="btn primary" disabled={running || !moves.length} onClick={move}>{running ? 'Working…' : `Move selected (${moves.length})`}</button>
+          <button className="btn" disabled={running} onClick={refresh}>Refresh</button>
+          <button className="btn" disabled={running} onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </div>
+  )
+}

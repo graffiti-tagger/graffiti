@@ -1,6 +1,6 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readConfig, writeConfig } from '../config.js'
@@ -41,6 +41,38 @@ describe('config — readConfig', () => {
     assert.equal(cfg.batchFlac, false)
     // defaults for unset keys are preserved
     assert.equal(cfg.autoProcess, true)
+  })
+})
+
+describe('config — legacy mb_* tag settings', () => {
+  test('maps saved mb_* keys to musicbrainz_* keys', async () => {
+    await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
+      tagSettings: {
+        title: 'mandatory',
+        mb_recordingid: 'mandatory',
+        mb_releaseid: 'ignored',
+        mb_artistid: 'mandatory',
+        mb_releasegroupid: 'ignored',
+        mb_trackid: 'mandatory',
+      },
+    }))
+    const cfg = await readConfig()
+    assert.deepEqual(cfg.tagSettings, {
+      title: 'mandatory',
+      musicbrainz_recordingid: 'mandatory',
+      musicbrainz_releaseid: 'ignored',
+      musicbrainz_artistid: 'mandatory',
+      musicbrainz_releasegroupid: 'ignored',
+      musicbrainz_trackid: 'mandatory',
+    })
+  })
+
+  test('keeps an existing musicbrainz_* value over the legacy key', async () => {
+    await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
+      tagSettings: { mb_releaseid: 'ignored', musicbrainz_releaseid: 'mandatory' },
+    }))
+    const cfg = await readConfig()
+    assert.deepEqual(cfg.tagSettings, { musicbrainz_releaseid: 'mandatory' })
   })
 })
 

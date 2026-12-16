@@ -1,4 +1,5 @@
 import React from 'react'
+import { toast } from './Toast.jsx'
 
 // ─── SSE stream reader ────────────────────────────────────────────────────────
 
@@ -749,7 +750,7 @@ const ProcessPanel = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths: qualifiedPaths }),
       })
-      if (!res.ok) { alert(`ReplayGain failed: ${(await res.json().catch(() => ({}))).error ?? res.status}`); return }
+      if (!res.ok) { toast(`ReplayGain failed: ${(await res.json().catch(() => ({}))).error ?? res.status}`, { tone: 'error' }); return }
       for (const p of qualifiedPaths) patchFile(p, { phase: 'rg-done' })
     } finally {
       setRgRunning(prev => { const n = new Set(prev); n.delete(group.dir); return n })
@@ -767,7 +768,7 @@ const ProcessPanel = ({
         body: JSON.stringify({ paths: rgPaths }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok && data.promoted?.length === 0) { alert(`Promote failed: ${data.error ?? res.status}`); return }
+      if (!res.ok && data.promoted?.length === 0) { toast(`Promote failed: ${data.error ?? res.status}`, { tone: 'error' }); return }
       for (const p of rgPaths) patchFile(p, { phase: 'promoted' })
       if (onPromoted) onPromoted(rgPaths)
     } finally {

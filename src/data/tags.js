@@ -3,23 +3,11 @@
 //
 // Each entry describes one logical tag field. The UI, grid
 // column list, path-template placeholders, and (eventually)
-// the CLI backend all derive from this single file.
-//
-// nativeKey: the actual field name written to disk per format
-//   vorbis  — used for FLAC and OGG (Vorbis Comments)
-//   id3     — used for MP3 (ID3v2.4 frame codes)
-//   mp4     — used for M4A/AAC (iTunes atom or ---- freeform)
-//
-// multi: whether the format natively supports multiple values
-//   for this field (e.g. multiple ARTIST tags on one track)
-//
-// standard: whether this field is part of the format's formal
-//   spec vs. just de-facto convention
-//
-// gridDefault: shown as a column in the grid by default
-// placeholder: token used in path/filename templates
-// readOnly: computed by the tagger tool, not user-editable
+// the CLI backend all derive from this single file, and can be
+// hydrated at runtime from /api/tags/schema.
 // =============================================================
+
+import { useEffect, useState } from 'react'
 
 export const TAGS = [
 
@@ -347,7 +335,7 @@ export const TAGS = [
 
   // ── MusicBrainz IDs ───────────────────────────────────────
   {
-    key: "mb_recordingid",
+    key: "musicbrainz_recordingid",
     label: "MB Recording ID",
     group: "musicbrainz",
     gridDefault: false,
@@ -357,7 +345,7 @@ export const TAGS = [
     nativeKey: { vorbis: "MUSICBRAINZ_RECORDINGID", id3: "TXXX:MUSICBRAINZ_RECORDINGID", mp4: "----:com.apple.iTunes:MUSICBRAINZ_RECORDINGID" },
   },
   {
-    key: "mb_releaseid",
+    key: "musicbrainz_releaseid",
     label: "MB Release ID",
     group: "musicbrainz",
     gridDefault: false,
@@ -367,7 +355,7 @@ export const TAGS = [
     nativeKey: { vorbis: "MUSICBRAINZ_RELEASEID", id3: "TXXX:MUSICBRAINZ_RELEASEID", mp4: "----:com.apple.iTunes:MUSICBRAINZ_RELEASEID" },
   },
   {
-    key: "mb_artistid",
+    key: "musicbrainz_artistid",
     label: "MB Artist ID",
     group: "musicbrainz",
     gridDefault: false,
@@ -378,7 +366,7 @@ export const TAGS = [
     nativeKey: { vorbis: "MUSICBRAINZ_ARTISTID", id3: "TXXX:MUSICBRAINZ_ARTISTID", mp4: "----:com.apple.iTunes:MUSICBRAINZ_ARTISTID" },
   },
   {
-    key: "mb_releasegroupid",
+    key: "musicbrainz_releasegroupid",
     label: "MB Release Group ID",
     group: "musicbrainz",
     gridDefault: false,
@@ -388,7 +376,7 @@ export const TAGS = [
     nativeKey: { vorbis: "MUSICBRAINZ_RELEASEGROUPID", id3: "TXXX:MUSICBRAINZ_RELEASEGROUPID", mp4: "----:com.apple.iTunes:MUSICBRAINZ_RELEASEGROUPID" },
   },
   {
-    key: "mb_trackid",
+    key: "musicbrainz_trackid",
     label: "MB Track ID",
     group: "musicbrainz",
     gridDefault: false,
@@ -439,21 +427,11 @@ export const TAGS = [
 
 // ── Convenience lookups ──────────────────────────────────────
 
-export const TAG_BY_KEY = Object.fromEntries(TAGS.map(t => [t.key, t]))
-
-export const TAGS_BY_GROUP = TAGS.reduce((acc, t) => {
-  ;(acc[t.group] ??= []).push(t)
-  return acc
-}, {})
-
-// Tags that appear as placeholders in path/filename templates
-export const PATH_PLACEHOLDER_TAGS = TAGS.filter(t => t.placeholder)
-
-// Tags shown by default as grid columns
-export const DEFAULT_GRID_TAGS = TAGS.filter(t => t.gridDefault)
-
-// The universal core set shown in forms and grid by default
-export const CORE_FIELD_TAGS = TAGS.filter(t => t.coreField)
+export const TAG_BY_KEY = {}
+export const TAGS_BY_GROUP = {}
+export const PATH_PLACEHOLDER_TAGS = []
+export const DEFAULT_GRID_TAGS = []
+export const CORE_FIELD_TAGS = []
 
 // Groups in display order
 export const TAG_GROUPS = [
@@ -466,3 +444,61 @@ export const TAG_GROUPS = [
   { key: "acoustid",    label: "AcoustID" },
   { key: "technical",   label: "Technical" },
 ]
+
+function rebuildDerivedLookups() {
+  for (const k of Object.keys(TAG_BY_KEY)) delete TAG_BY_KEY[k]
+  for (const k of Object.keys(TAGS_BY_GROUP)) delete TAGS_BY_GROUP[k]
+  PATH_PLACEHOLDER_TAGS.length = 0
+  DEFAULT_GRID_TAGS.length = 0
+  CORE_FIELD_TAGS.length = 0
+
+  for (const t of TAGS) {
+    TAG_BY_KEY[t.key] = t
+    ;(TAGS_BY_GROUP[t.group] ??= []).push(t)
+    if (t.placeholder) PATH_PLACEHOLDER_TAGS.push(t)
+    if (t.gridDefault) DEFAULT_GRID_TAGS.push(t)
+    if (t.coreField) CORE_FIELD_TAGS.push(t)
+  }
+}
+
+rebuildDerivedLookups()
+
+const schemaListeners = new Set()
+let schemaVersion = 0
+
+export function subscribeTagSchema(listener) {
+  schemaListeners.add(listener)
+  return () => schemaListeners.delete(listener)
+}
+
+export function useTagSchemaVersion() {
+  const [ver, setVer] = useState(schemaVersion)
+  useEffect(() => subscribeTagSchema(() => setVer(schemaVersion)), [])
+  return ver
+}
+
+export function hydrateTagSchema(schema) {
+  if (!schema || typeof schema !== 'object') return
+  if (Array.isArray(schema.tags) && schema.tags.length > 0) {
+    TAGS.splice(0, TAGS.length, ...schema.tags.map(t => ({ ...t })))
+  }
+  if (Array.isArray(schema.groups) && schema.groups.length > 0) {
+    TAG_GROUPS.splice(
+      0,
+      TAG_GROUPS.length,
+      ...schema.groups.map(g => ({ key: g.key, label: g.label }))
+    )
+  }
+  rebuildDerivedLookups()
+  schemaVersion += 1
+  for (const fn of schemaListeners) fn(schemaVersion)
+}
+
+// Re-fetch the schema from the API and hydrate. Used after runtime mutations.
+export async function refreshTagSchema() {
+  if (typeof fetch !== 'function') return
+  try {
+    const r = await fetch('/api/tags/schema')
+    if (r.ok) hydrateTagSchema(await r.json())
+  } catch { /* keep existing schema */ }
+}
