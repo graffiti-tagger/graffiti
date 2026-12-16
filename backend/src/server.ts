@@ -1380,18 +1380,26 @@ async function start() {
   app.get<{ Querystring: {
     limit?: string; offset?: string
     sortKey?: string; sortDir?: string
-    filters?: string; empty?: string
+    filters?: string; exact?: string; empty?: string
   } }>('/api/library/tracks', async (req) => {
     const config = await readConfig()
     const db = getDb()
     // Pagination is opt-in: when `limit` is omitted, return all (filtered) tracks
     // (backward compatible for dashboard / batch refetch / unhealthy panel).
-    const limit = req.query.limit ? Math.min(Math.max(Number(req.query.limit), 0), 1000) : null
-    const offset = Math.max(Number(req.query.offset ?? '0'), 0)
-    let filters: Record<string, string> = {}
-    if (req.query.filters) {
-      try { filters = JSON.parse(req.query.filters) as Record<string, string> } catch { filters = {} }
+    const limitNum = Number(req.query.limit)
+    const limit = req.query.limit && Number.isFinite(limitNum) ? Math.min(Math.max(Math.floor(limitNum), 0), 1000) : null
+    const offsetNum = Number(req.query.offset ?? '0')
+    const offset = Number.isFinite(offsetNum) ? Math.max(Math.floor(offsetNum), 0) : 0
+    const parseMap = (raw?: string): Record<string, string> => {
+      if (!raw) return {}
+      try {
+        const parsed: unknown = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+        return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v ?? '')]))
+      } catch { return {} }
     }
+    const filters = parseMap(req.query.filters)
+    const exact = parseMap(req.query.exact)
     const emptyOnly = req.query.empty
       ? req.query.empty.split(',').map(s => s.trim()).filter(Boolean)
       : []
@@ -1400,7 +1408,7 @@ async function start() {
     // Filter/sort across the full library so totals and page counts match the
     // filtered result set rather than a single page.
     const all = getAllTracks(db).map(trackToApiRow)
-    const { rows, total } = applyTrackQuery(all, { filters, emptyOnly, sortKey, sortDir, limit, offset })
+    const { rows, total } = applyTrackQuery(all, { filters, exact, emptyOnly, sortKey, sortDir, limit, offset })
     return { libraryPath: config.libraryPath, tracks: rows, total, limit, offset }
   })
 
