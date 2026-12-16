@@ -17,13 +17,13 @@ import { getVersion } from './version.js'
 import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
 import { initDrivers, driverFor } from './drivers/index.js'
 import { CliTagDriver } from './drivers/CliTagDriver.js'
-import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, removeTracksByPaths, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, getReadOnlyTagKeys, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
-import { scanLibrary, rebuildLibrary, rescanFile } from './scanner.js'
+import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, getReadOnlyTagKeys, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
+import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
 import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
-import { processFiles, hasEmbeddedArt, type ProcessEvent } from './pipeline/process.js'
+import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
 import { runReplayGain } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
@@ -1532,20 +1532,7 @@ async function start() {
       const config = await readConfig()
       await processFiles(paths, config, send)
 
-      // After pipeline, update has_cover_art and health_score in DB for each path
-      const db = getDb()
-      const ts = config.tagSettings ?? {}
-      for (const filePath of paths) {
-        try {
-          const hasCoverArt = await hasEmbeddedArt(filePath)
-          const driver = driverFor(filePath)
-          const tags = await driver.readTags(filePath)
-          const tagsJson = JSON.stringify(tags)
-          db.prepare(
-            'UPDATE tracks SET has_cover_art = ?, health_score = ? WHERE path = ?'
-          ).run(hasCoverArt ? 1 : 0, computeHealth(tagsJson, hasCoverArt, ts), filePath)
-        } catch { /* ignore individual file errors */ }
-      }
+      await refreshFixedTracks(paths)
     } catch (err: unknown) {
       send({ path: '', phase: 'error', error: (err as Error).message })
     } finally {
