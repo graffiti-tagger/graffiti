@@ -37,6 +37,10 @@ Add tests for new behaviour.
 
 Your commits keep your name, and that's where credit lives. Please don't add personal links, badges or credits to the code or docs.
 
+## Releases (maintainers)
+
+A release is a `vX.Y.Z` tag on `main`, for example made with GitHub's "Draft a new release". The tag is the only version: CD publishes the images as `X.Y.Z` and `X.Y`, and the UI shows `vX.Y.Z`. The `version` in `package.json` is a fixed `0.0.0` placeholder; don't bump it. Every push to `main` also publishes `latest`, shown in the UI as `main-<commit>`.
+
 ## Licence
 
 By contributing, you agree that your contributions are licensed under the project's licence, GPL-3.0 (see [LICENSE](LICENSE)).
