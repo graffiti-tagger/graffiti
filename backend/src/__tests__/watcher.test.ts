@@ -45,3 +45,50 @@ test('does nothing when disabled', async () => {
   vi.useRealTimers()
   expect(proc).not.toHaveBeenCalled()
 })
+
+async function watch(cfg: object, proc: (paths: string[]) => Promise<unknown>) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const stop = startInboxWatcher(async () => cfg as never, proc as never, () => {})
+  const step = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms)
+    for (let i = 0; i < 50; i++) await new Promise(r => setImmediate(r))
+  }
+  await step(0)
+  return { step, stop: () => { stop(); vi.useRealTimers() } }
+}
+
+test('a file is not processed again because processing changed it', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-inbox-'))
+  const file = path.join(dir, 't.flac')
+  await fs.writeFile(file, 'x')
+  // Processing writes tags, which changes size and mtime (left in the inbox: needs review).
+  const proc = vi.fn(async () => { await fs.appendFile(file, 'tags') })
+  const w = await watch({ watchFolders: true, inboxPath: dir, watchIntervalSec: 10 }, proc)
+  for (let i = 0; i < 6; i++) await w.step(10_000)
+  w.stop()
+  expect(proc).toHaveBeenCalledTimes(1)
+  await fs.rm(dir, { recursive: true })
+})
+
+test('an album folder is handed over only when none of its files is still changing', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-inbox-'))
+  const album = path.join(dir, 'Album')
+  await fs.mkdir(album)
+  const done = path.join(album, '01.flac')
+  const copying = path.join(album, '02.flac')
+  await fs.writeFile(done, 'x')
+  await fs.writeFile(copying, 'x')
+  const proc = vi.fn(async () => {})
+  const w = await watch({ watchFolders: true, inboxPath: dir, watchIntervalSec: 10 }, proc)
+  for (let i = 0; i < 3; i++) {
+    await fs.appendFile(copying, 'more') // still being copied
+    await w.step(10_000)
+  }
+  expect(proc).not.toHaveBeenCalled()
+  await w.step(10_000)
+  await w.step(10_000)
+  w.stop()
+  expect(proc).toHaveBeenCalledTimes(1)
+  expect(((proc.mock.calls[0] as unknown[])[0] as string[]).sort()).toEqual([done, copying])
+  await fs.rm(dir, { recursive: true })
+})
