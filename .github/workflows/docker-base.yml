@@ -2,14 +2,67 @@ name: Docker base images
 
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if no package updates are pending
+        type: boolean
+        default: false
+  # Weekly check for Ubuntu package updates. Scheduled and manual runs only
+  # rebuild and push the bases when the published images have pending updates.
+  schedule:
+    - cron: "23 4 * * 1"
   push:
     branches: [main]
     paths:
       - Dockerfile.base
-      - .github/workflows/docker-base.yml
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      rebuild: ${{ steps.decide.outputs.rebuild }}
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check published bases for package updates
+        id: decide
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/graffiti-base
+          FORCE: ${{ inputs.force }}
+        run: |
+          # Changes to Dockerfile.base, and manual runs with "force", always rebuild.
+          if [ "$GITHUB_EVENT_NAME" = "push" ] || [ "$FORCE" = "true" ]; then
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rebuild=false
+          for target in build runtime; do
+            if ! docker pull -q "$IMAGE:$target"; then
+              echo "$IMAGE:$target could not be pulled; rebuilding."
+              rebuild=true
+              continue
+            fi
+            updates=$(docker run --rm "$IMAGE:$target" sh -c \
+              'apt-get update -qq >/dev/null && apt list --upgradable 2>/dev/null | grep -v "^Listing"' || true)
+            if [ -n "$updates" ]; then
+              echo "$IMAGE:$target has package updates:"
+              echo "$updates"
+              rebuild=true
+            else
+              echo "$IMAGE:$target is up to date."
+            fi
+          done
+          echo "rebuild=$rebuild" >> "$GITHUB_OUTPUT"
+
   base:
+    needs: check
+    if: needs.check.outputs.rebuild == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -32,6 +85,9 @@ jobs:
           file: Dockerfile.base
           target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
+          # Always start from the current ubuntu:noble and fresh apt layers.
+          pull: true
+          no-cache: true
           push: true
           provenance: false
           tags: ghcr.io/${{ github.repository_owner }}/graffiti-base:${{ matrix.target }}
