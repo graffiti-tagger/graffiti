@@ -3,6 +3,7 @@ import path from 'path'
 import { ITagDriver, TagMap } from './drivers/ITagDriver.js'
 import { getDb, upsertTrack, getTrackByPath, removeOrphanedTracks, TrackRow } from './db.js'
 import { readConfig } from './config.js'
+import { driverFor } from './drivers/index.js'
 import { computeHealth } from './pipeline/health.js'
 import { hasEmbeddedArt } from './pipeline/process.js'
 
@@ -198,4 +199,17 @@ export async function scanLibrary(
 
   result.durationMs = Date.now() - start
   return result
+}
+
+/**
+ * After the Fix pipeline has rewritten files, bring their database rows up to
+ * date: tags, columns, cover art flag and health. Updating health alone left
+ * the stored tags stale, so Tag Audit "Repair" would write the old tags back.
+ */
+export async function refreshFixedTracks(paths: string[]): Promise<void> {
+  for (const filePath of paths) {
+    try {
+      await rescanFile(filePath, driverFor(filePath))
+    } catch { /* ignore individual file errors */ }
+  }
 }

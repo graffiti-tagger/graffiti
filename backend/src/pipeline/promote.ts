@@ -1,4 +1,5 @@
 import fs from 'fs/promises'
+import { constants } from 'fs'
 import path from 'path'
 import type { Config } from '../config.js'
 import { driverFor } from '../drivers/index.js'
@@ -42,6 +43,34 @@ export function libraryDestination(filePath: string, tags: Record<string, string
   ))
 }
 
+const HARD_LINK_UNSUPPORTED = new Set(['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOSYS'])
+
+/**
+ * Move a file to a destination that must not exist yet. Never replaces an
+ * existing file: a hard link (same filesystem) or an exclusive copy (across
+ * filesystems, e.g. separate inbox and library mounts) is created first, and
+ * the source is removed only once the destination is complete.
+ */
+export async function moveWithoutOverwrite(source: string, destination: string): Promise<void> {
+  const taken = () => new Error(`A file already exists at ${destination}`)
+  try {
+    await fs.link(source, destination)
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'EEXIST') throw taken()
+    if (!code || !HARD_LINK_UNSUPPORTED.has(code)) throw err
+    try {
+      await fs.copyFile(source, destination, constants.COPYFILE_EXCL)
+    } catch (copyErr: unknown) {
+      if ((copyErr as NodeJS.ErrnoException).code === 'EEXIST') throw taken()
+      // COPYFILE_EXCL means any file at destination is our partial copy.
+      await fs.rm(destination, { force: true })
+      throw copyErr
+    }
+  }
+  await fs.unlink(source)
+}
+
 export async function promoteFiles(
   filePaths: string[],
   config: Config,
@@ -55,17 +84,7 @@ export async function promoteFiles(
       const tags = await driver.readTags(filePath)
       const destPath = libraryDestination(filePath, tags, config)
       const createdRoot = await fs.mkdir(path.dirname(destPath), { recursive: true })
-      try {
-        await fs.rename(filePath, destPath)
-      } catch (err: unknown) {
-        // Cross-device move: copy then delete
-        if ((err as NodeJS.ErrnoException).code === 'EXDEV') {
-          await fs.copyFile(filePath, destPath)
-          await fs.unlink(filePath)
-        } else {
-          throw err
-        }
-      }
+      await moveWithoutOverwrite(filePath, destPath)
       fixOwnership(destPath, createdRoot)
       await rescanFile(destPath, driver)
       removeTracksByPaths(getDb(), [filePath])

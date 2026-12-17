@@ -13,6 +13,7 @@ process.env.GT_DATA_DIR = dbDir
 
 import { getDb } from '../../db.js'
 import { processFiles } from '../process.js'
+import { initDrivers } from '../../drivers/index.js'
 import type { ProcessEvent, FileResult } from '../process.js'
 
 // Prime the DB singleton
@@ -23,6 +24,8 @@ let originalFetch: typeof globalThis.fetch
 const fetchLog: string[] = []
 
 before(() => {
+  // processFiles reads tags through the driver registry, as the server sets up at startup.
+  initDrivers({ metaflac: BINS.metaflac })
   originalFetch = globalThis.fetch
   globalThis.fetch = async (url: RequestInfo) => {
     const u = String(url)

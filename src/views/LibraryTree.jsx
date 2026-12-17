@@ -4,6 +4,7 @@ import { TopNav, StatusBar, Pill } from '../components/shell.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { TAGS, TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
 import { ID3_GENRES_SORTED, useId3GenresVersion } from '../data/id3genres.js'
+import { genreOptions } from '../components/genreOptions.js'
 import FixDialog from '../components/FixDialog.jsx'
 import { albumsBelowFullHealth, avgHealth } from './libraryHealth.js'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
@@ -863,7 +864,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
                       style={isDirty ? { borderColor: "var(--pink)", boxShadow: "inset 3px 0 0 var(--pink)" } : null}
                     >
                       <option value="">—</option>
-                      {ID3_GENRES_SORTED.map(g => <option key={g} value={g}>{g}</option>)}
+                      {genreOptions(vals[f.key], ID3_GENRES_SORTED).map(g => <option key={g} value={g}>{g}</option>)}
                     </select>
                   : <input
                       className="field"

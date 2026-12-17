@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom'
 import { TopNav, StatusBar, Pill } from '../components/shell.jsx'
 import { TAGS, CORE_FIELD_TAGS, useTagSchemaVersion } from '../data/tags.js'
 import { ID3_GENRES_SORTED, useId3GenresVersion } from '../data/id3genres.js'
+import { genreOptions } from '../components/genreOptions.js'
 import FixDialog from '../components/FixDialog.jsx'
 import UnhealthyAlbumsPanel from '../components/UnhealthyAlbumsPanel.jsx'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
@@ -566,7 +567,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                             style={bulkInputStyle}
                           >
                             <option value="">—</option>
-                            {ID3_GENRES_SORTED.map(g => <option key={g} value={g}>{g}</option>)}
+                            {genreOptions(value, ID3_GENRES_SORTED).map(g => <option key={g} value={g}>{g}</option>)}
                           </select>
                         ) : (
                           <input
@@ -633,7 +634,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                               onKeyDown={e => e.key === "Escape" && setEditing(null)}
                             >
                               <option value="">—</option>
-                              {ID3_GENRES_SORTED.map(g => <option key={g} value={g}>{g}</option>)}
+                              {genreOptions(v, ID3_GENRES_SORTED).map(g => <option key={g} value={g}>{g}</option>)}
                             </select>
                           : <input
                               autoFocus

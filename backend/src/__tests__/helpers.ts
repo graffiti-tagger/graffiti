@@ -2,20 +2,33 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { access } from 'node:fs/promises'
+import { accessSync, constants } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import Database from 'better-sqlite3'
 
 export const execFileP = promisify(execFile)
 
-// Absolute paths to tools used in tests. Tests skip themselves when the
-// required binary is absent rather than failing the suite.
+// Absolute paths to tools used in tests, found on PATH (Linux, CI) or in
+// Homebrew's prefix (macOS). Tests skip themselves when the required binary
+// is absent rather than failing the suite.
+function findBin(name: string): string {
+  const dirs = [...(process.env.PATH ?? '').split(delimiter), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
+  for (const dir of dirs) {
+    if (!dir) continue
+    const candidate = join(dir, name)
+    try { accessSync(candidate, constants.X_OK); return candidate } catch { /* keep looking */ }
+  }
+  return join('/opt/homebrew/bin', name)
+}
+
 export const BINS = {
-  metaflac:  '/opt/homebrew/bin/metaflac',
-  ffmpeg:    '/opt/homebrew/bin/ffmpeg',
-  ffprobe:   '/opt/homebrew/bin/ffprobe',
-  fpcalc:    '/opt/homebrew/bin/fpcalc',
-  rsgain:    '/opt/homebrew/bin/rsgain',
-  vorbiscomment: '/opt/homebrew/bin/vorbiscomment',
-  AtomicParsley: '/opt/homebrew/bin/AtomicParsley',
+  metaflac:  findBin('metaflac'),
+  ffmpeg:    findBin('ffmpeg'),
+  ffprobe:   findBin('ffprobe'),
+  fpcalc:    findBin('fpcalc'),
+  rsgain:    findBin('rsgain'),
+  vorbiscomment: findBin('vorbiscomment'),
+  AtomicParsley: process.env.TEST_ATOMIC_PARSLEY ?? findBin('AtomicParsley'),
 }
 
 export async function hasBin(p: string): Promise<boolean> {
