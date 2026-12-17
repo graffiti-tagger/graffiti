@@ -123,11 +123,33 @@ export async function promoteFiles(
   const promoted: string[] = []
   const errors: Array<{ path: string; error: string }> = []
 
+  // Work out every destination first: files of one batch that would share a
+  // path (two discs' track 1 with the same title, say) are all left in the
+  // inbox with the reason, instead of moving whichever comes first.
+  const planned: Array<{ filePath: string; driver: ReturnType<typeof driverFor>; destPath: string }> = []
   for (const filePath of filePaths) {
     try {
       const driver = driverFor(filePath)
       const tags = await driver.readTags(filePath)
-      const destPath = libraryDestination(filePath, tags, config)
+      planned.push({ filePath, driver, destPath: libraryDestination(filePath, tags, config) })
+    } catch (err: unknown) {
+      errors.push({ path: filePath, error: (err as Error).message })
+    }
+  }
+  const sharing = new Map<string, number>()
+  for (const { destPath } of planned) sharing.set(path.resolve(destPath), (sharing.get(path.resolve(destPath)) ?? 0) + 1)
+
+  for (const { filePath, driver, destPath } of planned) {
+    const count = sharing.get(path.resolve(destPath)) ?? 0
+    if (count > 1) {
+      errors.push({
+        path: filePath,
+        error: `${count} files in this batch would be saved as ${destPath}. ` +
+          'Add %disc% (or another tag that tells them apart) to the path template, or correct their tags.',
+      })
+      continue
+    }
+    try {
       const createdRoot = await fs.mkdir(path.dirname(destPath), { recursive: true })
       await moveWithoutOverwrite(filePath, destPath)
       fixOwnership(destPath, createdRoot)
