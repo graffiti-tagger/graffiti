@@ -3,7 +3,7 @@ import { constants } from 'fs'
 import path from 'path'
 import type Database from 'better-sqlite3'
 import type { Config } from '../config.js'
-import { getAllTracks, getDb, getTrackByPath } from '../db.js'
+import { getAllTracks, getDb, getTrackByPath, moveTrackSideRows } from '../db.js'
 import { libraryDestination } from './promote.js'
 
 export interface PathReview {
@@ -88,8 +88,7 @@ export async function organizeLibrary(moves: Array<{ path: string; destination: 
         db.transaction(() => {
           const updated = db.prepare('UPDATE tracks SET path = ? WHERE path = ?').run(destination, file)
           if (updated.changes !== 1) throw new Error('Track changed during move')
-          db.prepare('UPDATE track_tag_prefs SET path = ? WHERE path = ?').run(destination, file)
-          db.prepare('UPDATE acoustid_submission_queue SET path = ? WHERE path = ?').run(destination, file)
+          moveTrackSideRows(db, file, destination)
         })()
       } catch (error) {
         try { await fs.unlink(destination) } catch (cleanup) {

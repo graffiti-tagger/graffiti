@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3'
+import { logicalTagKey } from './tagKeys.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -225,6 +226,12 @@ export function removeTracksByPaths(db: Database.Database, paths: string[]): num
   const placeholders = paths.map(() => '?').join(',')
   const result = db.prepare(`DELETE FROM tracks WHERE path IN (${placeholders})`).run(...paths)
   return result.changes
+}
+
+/** Moves a file's tag preferences and pending AcoustID submissions to its new path. */
+export function moveTrackSideRows(db: Database.Database, from: string, to: string): void {
+  db.prepare('UPDATE OR REPLACE track_tag_prefs SET path = ? WHERE path = ?').run(to, from)
+  db.prepare('UPDATE acoustid_submission_queue SET path = ? WHERE path = ?').run(to, from)
 }
 
 export function getTagPrefs(db: Database.Database, paths: string[]): Map<string, Set<string>> {
@@ -606,20 +613,50 @@ export interface TagDefinitionInput {
   coreField?: boolean
   gridDefault?: boolean
   readOnly?: boolean
-  placeholder: string | null
-  multi: { vorbis: boolean; id3: boolean; mp4: boolean }
-  standard: { vorbis: boolean; id3: boolean; mp4: boolean }
-  nativeKey: { vorbis: string; id3: string; mp4: string }
+  placeholder?: string | null
+  multi?: { vorbis: boolean; id3: boolean; mp4: boolean }
+  standard?: { vorbis: boolean; id3: boolean; mp4: boolean }
+  nativeKey?: { vorbis: string; id3: string; mp4: string }
   notes?: string
 }
+
+/** Raised for a tag schema change that isn't allowed; the API answers 400. */
+export class TagSchemaError extends Error {}
+
+const TAG_KEY_PATTERN = /^[a-z][a-z0-9_]*$/
 
 function nextTagSortOrder(db: Database.Database): number {
   const row = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM tag_definitions').get() as { m: number }
   return row.m + 1
 }
 
-export function upsertTagDefinition(db: Database.Database, tag: TagDefinitionInput): void {
+/**
+ * Add a tag, or update one. Fields left out keep their current value (the
+ * Settings form only edits label, group and placeholder), and a built-in
+ * read-only tag stays read-only.
+ */
+export function upsertTagDefinition(db: Database.Database, input: TagDefinitionInput): void {
+  if (!TAG_KEY_PATTERN.test(input.key)) {
+    throw new TagSchemaError('Tag key must start with a letter and use only a-z, 0-9 and _')
+  }
   seedTagSchema(db)
+  const existing = getTagSchema(db).tags.find(t => t.key === input.key)
+  const builtIn = DEFAULT_TAG_DEFS.find(t => t.key === input.key)
+  const upper = input.key.toUpperCase()
+  const tag = {
+    key: input.key,
+    label: input.label,
+    group: input.group,
+    sortOrder: input.sortOrder ?? existing?.sortOrder,
+    coreField: input.coreField ?? existing?.coreField ?? false,
+    gridDefault: input.gridDefault ?? existing?.gridDefault ?? false,
+    readOnly: !!builtIn?.readOnly || (input.readOnly ?? existing?.readOnly ?? false),
+    placeholder: input.placeholder ?? existing?.placeholder ?? null,
+    multi: input.multi ?? existing?.multi ?? { vorbis: true, id3: false, mp4: false },
+    standard: input.standard ?? existing?.standard ?? { vorbis: false, id3: false, mp4: false },
+    nativeKey: input.nativeKey ?? existing?.nativeKey ?? { vorbis: upper, id3: `TXXX:${upper}`, mp4: `----:com.apple.iTunes:${upper}` },
+    notes: input.notes ?? existing?.notes,
+  }
   db.prepare(
     `INSERT INTO tag_definitions (key, label, group_key, sort_order, core_field, grid_default, read_only, placeholder, multi_json, standard_json, native_json, notes)
      VALUES (@key, @label, @group, @sortOrder, @coreField, @gridDefault, @readOnly, @placeholder, @multiJson, @standardJson, @nativeJson, @notes)
@@ -645,6 +682,8 @@ export function upsertTagDefinition(db: Database.Database, tag: TagDefinitionInp
 }
 
 export function deleteTagDefinition(db: Database.Database, key: string): void {
+  // Built-ins are re-seeded on every schema read, so deleting one can't work.
+  if (DEFAULT_TAG_DEFS.some(t => t.key === key)) throw new TagSchemaError(`"${key}" is a built-in tag and can't be deleted`)
   db.prepare('DELETE FROM tag_definitions WHERE key = ?').run(key)
 }
 
@@ -657,6 +696,9 @@ export function upsertTagGroup(db: Database.Database, group: { key: string; labe
 }
 
 export function deleteTagGroup(db: Database.Database, key: string): void {
+  if (DEFAULT_TAG_GROUPS.some(g => g.key === key)) throw new TagSchemaError(`"${key}" is a built-in group and can't be deleted`)
+  const used = db.prepare('SELECT COUNT(*) AS n FROM tag_definitions WHERE group_key = ?').get(key) as { n: number }
+  if (used.n > 0) throw new TagSchemaError(`Group "${key}" is in use by ${used.n} tag(s); move them to another group first`)
   db.prepare('DELETE FROM tag_groups WHERE key = ?').run(key)
 }
 
@@ -678,6 +720,15 @@ export function getReadOnlyTagKeys(db: Database.Database): Set<string> {
   return new Set(rows.map(r => r.key))
 }
 
+/** The keys in a write request that would change a read-only tag. */
+export function blockedReadOnlyKeys(db: Database.Database, keys: string[]): string[] {
+  // Compare logical keys case-insensitively: "ACOUSTID_FINGERPRINT" or the
+  // file name "encoded_by" must not get past a read-only "acoustid_fingerprint"
+  // or "encoder".
+  const readOnly = getReadOnlyTagKeys(db)
+  return keys.filter(k => readOnly.has(logicalTagKey(k)))
+}
+
 export function getUnhealthyAlbums(db: Database.Database): UnhealthyAlbum[] {
   const rows = db.prepare(
     'SELECT * FROM v_albums_below_full_health'
@@ -687,31 +738,12 @@ export function getUnhealthyAlbums(db: Database.Database): UnhealthyAlbum[] {
 
 // Translate lowercase vorbis comment keys (as stored in tags_json) to the
 // logical keys used by the frontend TAGS schema (src/data/tags.js).
-const VORBIS_TO_LOGICAL: Record<string, string> = {
-  replaygain_track_gain:      'rg_track_gain',
-  replaygain_track_peak:      'rg_track_peak',
-  replaygain_album_gain:      'rg_album_gain',
-  replaygain_album_peak:      'rg_album_peak',
-  musicbrainz_recordingid:    'musicbrainz_recordingid',
-  musicbrainz_releaseid:      'musicbrainz_releaseid',
-  musicbrainz_albumid:        'musicbrainz_releaseid',       // Picard legacy alias
-  musicbrainz_artistid:       'musicbrainz_artistid',
-  musicbrainz_albumartistid:  'musicbrainz_artistid',        // Picard legacy alias
-  musicbrainz_releasegroupid: 'musicbrainz_releasegroupid',
-  musicbrainz_albumreleasegroupid: 'musicbrainz_releasegroupid',
-  musicbrainz_trackid:        'musicbrainz_trackid',
-  musicbrainz_releasetrackid: 'musicbrainz_trackid',         // Picard legacy alias
-  acoustid_id:                'acoustid_id',
-  acoustid_fingerprint:       'acoustid_fingerprint',
-  encoded_by:                 'encoder',
-  initialkey:                 'key',
-}
 
 export function trackToApiRow(row: TrackRow): Record<string, unknown> {
   const rawTags = JSON.parse(row.tags_json || '{}')
   const extraTags: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(rawTags)) {
-    extraTags[VORBIS_TO_LOGICAL[k] ?? k] = v
+    extraTags[logicalTagKey(k)] = v
   }
   return {
     ...extraTags,

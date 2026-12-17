@@ -29,4 +29,12 @@ describe('fetchCoverArt', () => {
     expect(await fetchCoverArt({ releaseId: '../x' })).toBeNull()
     expect(f).not.toHaveBeenCalled()
   })
+
+  test('gives up on a download that stalls', async () => {
+    // A request that never answers unless it is aborted
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal!.reason))
+    })))
+    await expect(fetchCoverArt({ releaseId: RID }, '-1200', 50)).rejects.toThrow()
+  }, 2000)
 })

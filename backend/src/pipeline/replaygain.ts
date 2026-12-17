@@ -1,3 +1,5 @@
+import fs from 'fs/promises'
+import path from 'path'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 
@@ -18,4 +20,51 @@ export async function runReplayGain(
   args.push(...filePaths)
 
   await execFileP(rsgainBin, args, { maxBuffer: 16 * 1024 * 1024 })
+}
+
+/**
+ * Library ReplayGain batch: which files to scan together, keyed by folder.
+ * Album gain depends on every track of the album, so with scope "missing" a
+ * folder with any track lacking ReplayGain is rescanned as a whole.
+ */
+export function libraryReplayGainGroups(
+  rows: Array<{ path: string; tags_json: string }>,
+  scope: 'missing' | 'all',
+): Map<string, string[]> {
+  const byDir = new Map<string, string[]>()
+  const needsScan = new Set<string>()
+  for (const r of rows) {
+    const dir = path.dirname(r.path)
+    if (!byDir.has(dir)) byDir.set(dir, [])
+    byDir.get(dir)!.push(r.path)
+    if (scope === 'all') { needsScan.add(dir); continue }
+    let tags: Record<string, unknown> = {}
+    try { tags = JSON.parse(r.tags_json || '{}') as Record<string, unknown> } catch { /* treat as missing */ }
+    if (tags.replaygain_track_gain == null || tags.replaygain_track_gain === '') needsScan.add(dir)
+  }
+  for (const dir of [...byDir.keys()]) if (!needsScan.has(dir)) byDir.delete(dir)
+  return byDir
+}
+
+const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a', '.aac', '.wav', '.aiff'])
+
+/**
+ * Batch jobs: which files to scan together for album gain, keyed by folder.
+ * Every audio file in the folder is included, not only the files processed
+ * now: tracks still under review, or that arrived in an earlier watcher poll,
+ * belong to the same album and must share its album gain.
+ */
+export async function albumGainGroups(paths: string[]): Promise<Map<string, string[]>> {
+  const byDir = new Map<string, string[]>()
+  for (const dir of new Set(paths.map(p => path.dirname(p)))) {
+    let names: string[] = []
+    try { names = await fs.readdir(dir) } catch { /* fall back to the given files */ }
+    const audio = names
+      .filter(n => !n.startsWith('.') && AUDIO_EXTS.has(path.extname(n).toLowerCase()))
+      .sort()
+      .map(n => path.join(dir, n))
+    const given = paths.filter(p => path.dirname(p) === dir)
+    byDir.set(dir, [...new Set([...audio, ...given])].sort())
+  }
+  return byDir
 }

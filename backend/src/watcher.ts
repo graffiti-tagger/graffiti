@@ -28,8 +28,11 @@ async function walkAudio(dir: string, out: Map<string, string> = new Map()): Pro
   return out
 }
 
-// Polls the inbox recursively. A file is handed to `process` once, after its
-// size/mtime is unchanged between two polls (i.e. the copy/download finished).
+// Polls the inbox recursively. A file is handed to `process` once while it
+// stays in the inbox, after its size/mtime is unchanged between two polls
+// (the copy/download finished) and nothing else in its folder is still
+// changing, so an album is handed over whole. Later changes to a handled file
+// (the app's own tag writes, edits during review) don't hand it over again.
 // Polling is used instead of fs.watch so nested folders and Docker/network mounts work.
 export function startInboxWatcher(
   getConfig: () => Promise<Config>,
@@ -37,7 +40,7 @@ export function startInboxWatcher(
   warn: (msg: string, err: string) => void,
 ): () => void {
   const pending = new Map<string, string>() // path -> signature last seen
-  const handled = new Map<string, string>()  // path -> signature already processed
+  const handled = new Set<string>()          // paths already handed over
 
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -50,17 +53,19 @@ export function startInboxWatcher(
       if (!cfg.watchFolders || !cfg.inboxPath) { pending.clear(); return }
       const current = await walkAudio(cfg.inboxPath)
 
-      for (const p of [...handled.keys()]) if (!current.has(p)) handled.delete(p)
+      for (const p of [...handled]) if (!current.has(p)) handled.delete(p)
       for (const p of [...pending.keys()]) if (!current.has(p)) pending.delete(p)
 
-      const ready: string[] = []
+      const stable: string[] = []
+      const changingDirs = new Set<string>()
       for (const [p, sig] of current) {
-        if (handled.get(p) === sig) continue
-        if (pending.get(p) === sig) ready.push(p)
-        else pending.set(p, sig)
+        if (handled.has(p)) continue
+        if (pending.get(p) === sig) stable.push(p)
+        else { pending.set(p, sig); changingDirs.add(path.dirname(p)) }
       }
+      const ready = stable.filter(p => !changingDirs.has(path.dirname(p)))
       if (ready.length === 0) return
-      for (const p of ready) { handled.set(p, current.get(p)!); pending.delete(p) }
+      for (const p of ready) { handled.add(p); pending.delete(p) }
       await process(ready, cfg)
     } catch (e) {
       warn('inbox-watch: processing failed', (e as Error).message)

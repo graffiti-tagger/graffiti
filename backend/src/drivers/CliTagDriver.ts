@@ -385,6 +385,14 @@ export class CliTagDriver extends BaseTagDriver {
         nodeTags['comment'] = { language: 'eng', shortText: '', text: val }
         continue
       }
+      if (key === 'date') {
+        // Reads prefer the recording time (TDRC, written by Picard and ID3v2.4
+        // taggers) over the year (TYER), so write both: otherwise an existing
+        // TDRC hides the new date and the write looks like it failed.
+        nodeTags['recordingTime'] = val
+        nodeTags['year'] = String(val).match(/\d{4}/)?.[0] ?? val
+        continue
+      }
       const nodeKey = KEY_TO_NODE_ID3[key]
       if (nodeKey) {
         nodeTags[nodeKey] = val

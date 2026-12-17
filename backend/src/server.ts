@@ -17,15 +17,16 @@ import { getVersion } from './version.js'
 import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
 import { initDrivers, driverFor } from './drivers/index.js'
 import { CliTagDriver } from './drivers/CliTagDriver.js'
-import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, getReadOnlyTagKeys, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
+import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
 import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
+import { toFileKeys, toLogicalTags } from './tagKeys.js'
 import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
-import { runReplayGain } from './pipeline/replaygain.js'
+import { runReplayGain, libraryReplayGainGroups } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
 import { auditTags } from './pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from './pipeline/organizeLibrary.js'
@@ -329,16 +330,25 @@ async function start() {
 
   // --- Runtime tag schema management ---
 
-  app.put<{ Body: { key: string; label: string; group: string; sortOrder?: number; coreField?: boolean; gridDefault?: boolean; readOnly?: boolean; placeholder?: string | null; multi: { vorbis: boolean; id3: boolean; mp4: boolean }; standard: { vorbis: boolean; id3: boolean; mp4: boolean }; nativeKey: { vorbis: string; id3: string; mp4: string }; notes?: string } }>('/api/tags/schema/definitions', async (req, reply) => {
+  app.put<{ Body: { key: string; label: string; group: string; sortOrder?: number; coreField?: boolean; gridDefault?: boolean; readOnly?: boolean; placeholder?: string | null; multi?: { vorbis: boolean; id3: boolean; mp4: boolean }; standard?: { vorbis: boolean; id3: boolean; mp4: boolean }; nativeKey?: { vorbis: string; id3: string; mp4: string }; notes?: string } }>('/api/tags/schema/definitions', async (req, reply) => {
     const b = req.body
     if (!b?.key || !b?.label || !b?.group) return reply.code(400).send({ error: 'key, label, group required' })
-    upsertTagDefinition(getDb(), { key: b.key, label: b.label, group: b.group, sortOrder: b.sortOrder, coreField: b.coreField, gridDefault: b.gridDefault, readOnly: b.readOnly, placeholder: b.placeholder ?? null, multi: b.multi, standard: b.standard, nativeKey: b.nativeKey, notes: b.notes })
+    if (!getTagSchema(getDb()).groups.some(g => g.key === b.group)) return reply.code(400).send({ error: `unknown group "${b.group}"` })
+    try {
+      upsertTagDefinition(getDb(), { key: b.key, label: b.label, group: b.group, sortOrder: b.sortOrder, coreField: b.coreField, gridDefault: b.gridDefault, readOnly: b.readOnly, placeholder: b.placeholder, multi: b.multi, standard: b.standard, nativeKey: b.nativeKey, notes: b.notes })
+    } catch (e) {
+      if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
+      throw e
+    }
     reply.code(204).send()
   })
 
   app.delete<{ Body: { key: string } }>('/api/tags/schema/definitions', async (req, reply) => {
     if (!req.body?.key) return reply.code(400).send({ error: 'key required' })
-    deleteTagDefinition(getDb(), req.body.key)
+    try { deleteTagDefinition(getDb(), req.body.key) } catch (e) {
+      if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
+      throw e
+    }
     reply.code(204).send()
   })
 
@@ -351,7 +361,10 @@ async function start() {
 
   app.delete<{ Body: { key: string } }>('/api/tags/schema/groups', async (req, reply) => {
     if (!req.body?.key) return reply.code(400).send({ error: 'key required' })
-    deleteTagGroup(getDb(), req.body.key)
+    try { deleteTagGroup(getDb(), req.body.key) } catch (e) {
+      if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
+      throw e
+    }
     reply.code(204).send()
   })
 
@@ -377,7 +390,8 @@ async function start() {
       driver.readTags(filePath),
       driver.readFileInfo(filePath),
     ])
-    return { path: filePath, driver: driver.name, info, tags }
+    // logicalTags: the same values keyed by logical key, for editors
+    return { path: filePath, driver: driver.name, info, tags, logicalTags: toLogicalTags(tags) }
   })
 
   app.put<{ Querystring: { path: string }; Body: Record<string, string | string[]> }>(
@@ -385,13 +399,18 @@ async function start() {
     async (req, reply) => {
       const { path: filePath } = req.query
       if (!filePath) return reply.code(400).send({ error: 'path required' })
-      const readOnlyKeys = getReadOnlyTagKeys(getDb())
-      const blocked = Object.keys(req.body ?? {}).filter(k => readOnlyKeys.has(k))
+      const blocked = blockedReadOnlyKeys(getDb(), Object.keys(req.body ?? {}))
       if (blocked.length > 0) {
         return reply.code(400).send({ error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') })
       }
       const driver = driverFor(filePath)
-      await driver.writeTags(filePath, req.body)
+      // Vorbis comments (FLAC, OGG) are free-form names: write each edit to the
+      // name the file already uses for it, to avoid duplicate tags.
+      const ext = path.extname(filePath).toLowerCase()
+      const writes = ext === '.flac' || ext === '.ogg'
+        ? toFileKeys(req.body, await driver.readTags(filePath))
+        : req.body
+      await driver.writeTags(filePath, writes)
       await rescanFile(filePath, driver)
       reply.code(204).send()
     }
@@ -507,8 +526,7 @@ async function start() {
   app.post<{ Body: { path: string; tags: Record<string, string> } }>('/api/inbox/apply-tags', async (req, reply) => {
     const { path: filePath, tags } = req.body
     if (!filePath || !tags) { reply.code(400); return { error: 'path and tags required' } }
-    const ro = getReadOnlyTagKeys(getDb())
-    const blocked = Object.keys(tags ?? {}).filter(k => ro.has(k))
+    const blocked = blockedReadOnlyKeys(getDb(), Object.keys(tags ?? {}))
     if (blocked.length) { reply.code(400); return { error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') } }
     try {
       const driver = driverFor(filePath)
@@ -591,16 +609,7 @@ async function start() {
     const scope = req.body?.scope === 'all' ? 'all' : 'missing'
     const config = await readConfig()
     const rows = getDb().prepare('SELECT path, tags_json FROM tracks').all() as { path: string; tags_json: string }[]
-    const byDir = new Map<string, string[]>()
-    for (const r of rows) {
-      if (scope === 'missing') {
-        const tags = JSON.parse(r.tags_json || '{}') as Record<string, unknown>
-        if (tags.replaygain_track_gain != null && tags.replaygain_track_gain !== '') continue
-      }
-      const dir = path.dirname(r.path)
-      if (!byDir.has(dir)) byDir.set(dir, [])
-      byDir.get(dir)!.push(r.path)
-    }
+    const byDir = libraryReplayGainGroups(rows, scope)
     const total = [...byDir.values()].reduce((n, g) => n + g.length, 0)
     rgBatchStatus = { running: total > 0, total, done: 0, failed: 0, errors: [] }
     if (total === 0) return { ok: true, total }
@@ -1237,9 +1246,8 @@ async function start() {
     prefsToClear?: Array<{ path: string; tagKey: string }>
   } }>('/api/library/musicbrainz/apply-tags', async (req, reply) => {
     const { writes, prefsToSet, prefsToClear } = req.body
-    const ro = getReadOnlyTagKeys(getDb())
     for (const w of writes ?? []) {
-      const blocked = Object.keys(w.tags ?? {}).filter(k => ro.has(k))
+      const blocked = blockedReadOnlyKeys(getDb(), Object.keys(w.tags ?? {}))
       if (blocked.length) { reply.code(400); return { error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') } }
     }
     try {

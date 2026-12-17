@@ -29,9 +29,14 @@ describe('process — chooseReleaseForFile', () => {
     assert.equal(choice.release, undefined)
   })
 
-  test('takes the first release when the file has no album tag', () => {
+  test('an untagged file gets no release when the recording is on several (MusicBrainz order is arbitrary, often a compilation)', () => {
     const choice = chooseReleaseForFile(recording, '')
     assert.equal(choice.agrees, true)
-    assert.equal(choice.release?.id, 'us')
+    assert.equal(choice.release, undefined)
+  })
+
+  test('an untagged file gets the release when the recording is on only one', () => {
+    const choice = chooseReleaseForFile({ ...recording, releases: [recording.releases[1]] }, '')
+    assert.equal(choice.release?.id, 'uk')
   })
 })

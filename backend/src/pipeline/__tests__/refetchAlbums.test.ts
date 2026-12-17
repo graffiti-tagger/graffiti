@@ -33,14 +33,12 @@ describe('album refetch candidate selection', () => {
     ], 'Artist Name', 'Album Title'), undefined)
   })
 
-  test('selects the first highest-scoring exact match with the complete track count above the threshold', () => {
+  test('selects the single highest-scoring exact match with the complete track count above the threshold', () => {
     const find = (candidates: MBReleaseCandidate[]) => findConfidentReleaseCandidate(candidates, 'Artist Name', 'Album Title', 10, 90)
     assert.equal(find([candidate({ score: 90 })]), undefined)
     assert.equal(find([candidate({ totalTracks: 11 })]), undefined)
     assert.equal(find([candidate({ artist: 'Other' })]), undefined)
-    assert.equal(find([candidate({ id: 'a' }), candidate({ id: 'b' })])?.id, 'a')
     assert.equal(find([candidate({ id: 'a' }), candidate({ id: 'b', score: 95 })])?.id, 'a')
-    assert.equal(find([candidate({ id: 'a', score: 95 }), candidate({ id: 'b' }), candidate({ id: 'c' })])?.id, 'b')
     assert.equal(find([candidate({ id: 'wrong', totalTracks: 11 }), candidate({ id: 'right', score: 95 })])?.id, 'right')
   })
 
@@ -139,5 +137,28 @@ describe('album refetch grouping', () => {
     assert.equal(groups.length, 2)
     assert.equal(groups[0].album, 'Album 1')
     assert.equal(groups[1].album, 'Album 2')
+  })
+})
+
+describe('automatic refetch never guesses between equally good releases', () => {
+  const find = (candidates: MBReleaseCandidate[]) => findConfidentReleaseCandidate(candidates, 'Artist Name', 'Album Title', 10, 90)
+
+  test('a tie at the top score selects nothing', () => {
+    // e.g. the CD, remaster and vinyl pressings all scoring 100
+    assert.equal(find([candidate({ id: 'cd' }), candidate({ id: 'vinyl' })]), undefined)
+    assert.equal(find([candidate({ id: 'a', score: 95 }), candidate({ id: 'b' }), candidate({ id: 'c' })]), undefined)
+  })
+
+  test('the skip reason says the releases were tied', () => {
+    const why = explainReleaseRejection([candidate({ id: 'cd' }), candidate({ id: 'vinyl' })], 'Artist Name', 'Album Title', 10, 90)
+    assert.match(why, /2 equally good releases/)
+  })
+})
+
+describe('groupByAlbum keeps separate folders apart', () => {
+  test('two copies of an album in different folders are different groups', () => {
+    const row = (path: string) => ({ path, albumartist: 'Weezer', artist: 'Weezer', album: 'Weezer', tags_json: '{}' }) as never
+    const groups = groupByAlbum([row('/music/Weezer/Weezer (1994)/01.flac'), row('/music/Weezer/Weezer (2001)/01.flac'), row('/music/Weezer/Weezer (1994)/02.flac')])
+    assert.deepEqual(groups.map(g => g.paths.length).sort(), [1, 2])
   })
 })

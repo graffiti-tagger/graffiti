@@ -1,43 +1,14 @@
 import React from 'react'
 import { useLocation } from 'react-router-dom'
 import { TopNav, StatusBar, Pill } from '../components/shell.jsx'
-import { TAGS, CORE_FIELD_TAGS, useTagSchemaVersion } from '../data/tags.js'
+import { useTagSchemaVersion } from '../data/tags.js'
+import { gridColumns, defaultGridColumns } from './gridColumns.js'
 import { ID3_GENRES_SORTED, useId3GenresVersion } from '../data/id3genres.js'
 import { genreOptions } from '../components/genreOptions.js'
 import FixDialog from '../components/FixDialog.jsx'
 import UnhealthyAlbumsPanel from '../components/UnhealthyAlbumsPanel.jsx'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
 import { toast } from '../components/Toast.jsx'
-
-// Column widths for tags that need specific sizing in the grid
-const COL_WIDTHS = {
-  title: 220, artist: 160, album: 180, albumartist: 160,
-  tracknumber: 60, date: 70, genre: 110, discnumber: 60,
-  bpm: 60, composer: 140, isrc: 130, label: 140, comment: 180,
-}
-const COL_ALIGN_RIGHT = new Set(["tracknumber", "date", "discnumber", "bpm"])
-
-// File-level read-only columns not in the tag schema
-const FILE_COLS = [
-  { key: "health", label: "Health",    w: 80,  readOnly: true },
-  { key: "fmt",    label: "Format",    w: 70,  readOnly: true },
-  { key: "dur",    label: "Duration",  w: 80,  align: "right", readOnly: true },
-  { key: "path",   label: "File Path", w: 340, readOnly: true },
-]
-
-const ALL_COLUMNS = [
-  ...TAGS.filter(t => !t.readOnly && t.key !== "acoustid_fingerprint" && t.key !== "lyrics").map(t => ({
-    key: t.key,
-    label: t.label,
-    w: COL_WIDTHS[t.key] ?? 120,
-    align: COL_ALIGN_RIGHT.has(t.key) ? "right" : "left",
-  })),
-  ...FILE_COLS,
-]
-
-// Default visible columns derived from core field tags, in a sensible display order, plus read-only file cols
-const CORE_ORDER = ["albumartist", "artist", "album", "tracknumber", "discnumber", "title", "date", "genre"]
-const DEFAULT_COLS = [...CORE_ORDER.filter(k => CORE_FIELD_TAGS.some(t => t.key === k)), "health", "dur", "fmt"]
 
 const CHECKBOX_COL_W = 36
 const MIN_COL_W = 40
@@ -48,10 +19,10 @@ const initWidths = () => {
     if (saved) {
       const parsed = JSON.parse(saved)
       // Merge saved widths over defaults so new columns get their default width
-      return { ...Object.fromEntries(ALL_COLUMNS.map(c => [c.key, c.w])), ...parsed }
+      return { ...Object.fromEntries(gridColumns().map(c => [c.key, c.w])), ...parsed }
     }
   } catch {}
-  return Object.fromEntries(ALL_COLUMNS.map(c => [c.key, c.w]))
+  return Object.fromEntries(gridColumns().map(c => [c.key, c.w]))
 }
 
 const initVisible = () => {
@@ -59,12 +30,12 @@ const initVisible = () => {
     const saved = localStorage.getItem('gt:grid:visible')
     if (saved) {
       const parsed = JSON.parse(saved)
-      // Only keep keys that still exist in ALL_COLUMNS
-      const valid = parsed.filter(k => ALL_COLUMNS.some(c => c.key === k))
+      // Only keep keys that still exist as columns
+      const valid = parsed.filter(k => gridColumns().some(c => c.key === k))
       if (valid.length > 0) return valid
     }
   } catch {}
-  return DEFAULT_COLS
+  return defaultGridColumns()
 }
 
 const initFilters = () => {
@@ -129,6 +100,8 @@ const LibraryGrid = ({ onAddMusic }) => {
 
   useTagSchemaVersion()
   useId3GenresVersion()
+  // Built on every render: tags added in Settings become columns straight away
+  const allColumns = gridColumns()
   const location = useLocation()
   React.useEffect(() => {
     const params = new URLSearchParams(location.search)
@@ -138,7 +111,7 @@ const LibraryGrid = ({ onAddMusic }) => {
       setEmptyOnly(new Set(cols))
       // ensure those columns are visible (only if not ignored)
       setVisible(v => {
-        const missing = cols.filter(c => !v.includes(c) && ALL_COLUMNS.some(col => col.key === c) && (tagSettings[c] ?? 'optional') !== 'ignored')
+        const missing = cols.filter(c => !v.includes(c) && allColumns.some(col => col.key === c) && (tagSettings[c] ?? 'optional') !== 'ignored')
         return missing.length ? [...v, ...missing] : v
       })
     }
@@ -236,7 +209,7 @@ const LibraryGrid = ({ onAddMusic }) => {
   }, [hasMore, loading, loadingMore, tracks.length])
 
   // Filter out ignored tags — they can't be shown or chosen
-  const availableColumns = ALL_COLUMNS.filter(c => (tagSettings[c.key] ?? 'optional') !== 'ignored')
+  const availableColumns = allColumns.filter(c => (tagSettings[c.key] ?? 'optional') !== 'ignored')
   const cols = visible.map(k => availableColumns.find(c => c.key === k)).filter(Boolean)
 
   // Filtering and sorting are applied server-side; rows are the chunks loaded so far.
@@ -266,7 +239,7 @@ const LibraryGrid = ({ onAddMusic }) => {
   const onResizeMouseDown = (e, key) => {
     e.preventDefault()
     e.stopPropagation()
-    dragState.current = { key, startX: e.clientX, startW: colWidths[key] }
+    dragState.current = { key, startX: e.clientX, startW: colWidths[key] ?? allColumns.find(c => c.key === key)?.w ?? 120 }
 
     const onMove = ev => {
       if (!dragState.current) return
@@ -413,7 +386,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                 <div style={{ display: "flex", gap: 8 }}>
                   <span onClick={() => setVisible(availableColumns.map(c => c.key))} style={{ fontSize: 11, color: "var(--cyan)", cursor: "pointer" }}>All</span>
                   <span style={{ color: "var(--ink-4)" }}>·</span>
-                  <span onClick={() => setVisible(DEFAULT_COLS)} style={{ fontSize: 11, color: "var(--cyan)", cursor: "pointer" }}>Reset</span>
+                  <span onClick={() => setVisible(defaultGridColumns())} style={{ fontSize: 11, color: "var(--cyan)", cursor: "pointer" }}>Reset</span>
                 </div>
               </div>
               <div style={{ maxHeight: 280, overflow: "auto" }}>

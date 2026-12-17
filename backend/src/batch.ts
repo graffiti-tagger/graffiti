@@ -1,8 +1,7 @@
-import path from 'path'
 import { randomUUID } from 'crypto'
 import type { Config } from './config.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
-import { runReplayGain } from './pipeline/replaygain.js'
+import { albumGainGroups, runReplayGain } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
 
 export type BatchStage = 'queued' | 'processing' | 'replaygain' | 'promoting' | 'done' | 'error'
@@ -15,6 +14,8 @@ export interface BatchJob {
   ready: number
   needsReview: string[]
   failed: Array<{ path: string; error: string }>
+  /** Files left out because another running job already has them. */
+  skipped: string[]
   replaygainDone: number
   promoted: number
   startedAt: number
@@ -24,12 +25,16 @@ export interface BatchJob {
 
 const jobs = new Map<string, BatchJob>()
 const running = new Map<string, Promise<void>>()
+// Files held by a running job. The watcher and manual batches can be handed
+// the same files; processing one file in two jobs at once races tag writes
+// and promotes.
+const busy = new Set<string>()
 
 export const waitForBatchJob = (id: string): Promise<void> => running.get(id) ?? Promise.resolve()
 
 export const listBatchJobs = () => [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt)
 export const getBatchJob = (id: string) => jobs.get(id)
-export const snapshotJob = (job: BatchJob): BatchJob => ({ ...job, needsReview: [...job.needsReview], failed: [...job.failed] })
+export const snapshotJob = (job: BatchJob): BatchJob => ({ ...job, needsReview: [...job.needsReview], failed: [...job.failed], skipped: [...job.skipped] })
 
 export function dismissBatchJob(id: string): boolean {
   const job = jobs.get(id)
@@ -44,12 +49,19 @@ export function startBatchJob(
   config: Config,
   opts: { replaygain: boolean; promote: boolean },
 ): BatchJob {
+  const unique = [...new Set(paths)]
+  const mine = unique.filter(p => !busy.has(p))
   const job: BatchJob = {
-    id: randomUUID(), stage: 'queued', total: paths.length, processed: 0, ready: 0,
-    needsReview: [], failed: [], replaygainDone: 0, promoted: 0, startedAt: Date.now(), finishedAt: null,
+    id: randomUUID(), stage: 'queued', total: mine.length, processed: 0, ready: 0,
+    needsReview: [], failed: [], skipped: unique.filter(p => busy.has(p)),
+    replaygainDone: 0, promoted: 0, startedAt: Date.now(), finishedAt: null,
   }
+  for (const p of mine) busy.add(p)
   jobs.set(job.id, job)
-  const p = run(job, paths, config, opts).finally(() => running.delete(job.id))
+  const p = run(job, mine, config, opts).finally(() => {
+    for (const path of mine) busy.delete(path)
+    running.delete(job.id)
+  })
   running.set(job.id, p)
   return job
 }
@@ -70,19 +82,19 @@ async function run(job: BatchJob, paths: string[], config: Config, opts: { repla
     if (opts.replaygain && ready.length) {
       job.stage = 'replaygain'
       // Scan per album folder so album gain is computed over the whole album
-      const byDir = new Map<string, string[]>()
-      for (const p of ready) {
-        const dir = path.dirname(p)
-        byDir.set(dir, [...(byDir.get(dir) ?? []), p])
-      }
+      // Album gain over each whole album folder; only this job's ready files
+      // are promoted afterwards (others may still be under review).
+      const byDir = await albumGainGroups(ready)
+      const readySet = new Set(ready)
       toPromote = []
       for (const group of byDir.values()) {
+        const mineInGroup = group.filter(p => readySet.has(p))
         try {
           await runReplayGain(group, config.bins.rsgain, config.replaygainStandard)
-          job.replaygainDone += group.length
-          toPromote.push(...group)
+          job.replaygainDone += mineInGroup.length
+          toPromote.push(...mineInGroup)
         } catch (err) {
-          for (const p of group) job.failed.push({ path: p, error: `ReplayGain: ${(err as Error).message}` })
+          for (const p of mineInGroup) job.failed.push({ path: p, error: `ReplayGain: ${(err as Error).message}` })
         }
       }
     }

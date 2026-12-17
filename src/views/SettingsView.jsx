@@ -3,6 +3,7 @@ import { TopNav, StatusBar } from '../components/shell.jsx'
 import { FileBrowser } from '../components/FileBrowser.jsx'
 import { PATH_PLACEHOLDER_TAGS, TAG_GROUPS, TAGS_BY_GROUP, useTagSchemaVersion, refreshTagSchema } from '../data/tags.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
+import { previewPath } from './pathPreview.js'
 
 const SettingRow = ({ label, hint, children, style }) => {
   const isMobile = useIsMobile()
@@ -152,11 +153,10 @@ const TagManagerPanel = () => {
             </select>
             <input className="field" placeholder="placeholder (optional, e.g. %mood%)" value={newPlaceholder} onChange={e => setNewPlaceholder(e.target.value)} />
             <button className="btn primary sm" disabled={busy || !newKey || !newLabel} onClick={() => call('PUT', '/api/tags/schema/definitions', {
+              // Only what this form edits: the server keeps an existing tag's
+              // other settings and fills defaults for a new one.
               key: newKey, label: newLabel, group: newGroup,
-              placeholder: newPlaceholder || null,
-              multi: { vorbis: true, id3: false, mp4: false },
-              standard: { vorbis: false, id3: false, mp4: false },
-              nativeKey: { vorbis: newKey.toUpperCase(), id3: 'TXXX:' + newKey.toUpperCase(), mp4: '----:com.apple.iTunes:' + newKey.toUpperCase() },
+              ...(newPlaceholder ? { placeholder: newPlaceholder } : {}),
             })}>Save tag</button>
           </div>
 
@@ -353,7 +353,7 @@ const SettingsView = ({ onAddMusic }) => {
     { id: "appearance", label: "Appearance" },
   ]
 
-  const placeholders = [...PATH_PLACEHOLDER_TAGS.map(t => t.placeholder), "%extension%"]
+  const placeholders = [...PATH_PLACEHOLDER_TAGS.map(t => t.placeholder), "%disc%", "%extension%"]
 
   const statusRight = saveState === "saving" ? "Saving…"
     : saveState === "saved"  ? "Saved ✓"
@@ -372,10 +372,9 @@ const SettingsView = ({ onAddMusic }) => {
     </div>
   )
 
-  const examplePath = placeholders.reduce(
-    (s, p) => s.replaceAll(p, p === "%tracknumber%" && !config.padTrackNumber ? "3" : (EXAMPLE_VALUES[p] ?? p.slice(1, -1))),
-    config.pathTemplate
-  )
+  const exampleValues = { ...EXAMPLE_VALUES, ...(config.padTrackNumber ? {} : { "%tracknumber%": "3" }) }
+  const examplePath = previewPath(config.pathTemplate, exampleValues)
+  const exampleMultiDiscPath = previewPath(config.pathTemplate, { ...exampleValues, "%disc%": "2" })
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", background: "var(--bg-0)" }}>
@@ -495,6 +494,16 @@ const SettingsView = ({ onAddMusic }) => {
                 <div className="path-text" style={{ color: "var(--ink-2)", marginTop: 6 }}>
                   {config.libraryPath}/<span style={{ color: "var(--green)" }}>{examplePath}</span>
                 </div>
+                {exampleMultiDiscPath !== examplePath && (
+                  <div className="path-text" style={{ color: "var(--ink-2)", marginTop: 4 }}>
+                    {config.libraryPath}/<span style={{ color: "var(--green)" }}>{exampleMultiDiscPath}</span>
+                    <span style={{ color: "var(--ink-4)" }}> (disc 2 of a multi-disc release)</span>
+                  </div>
+                )}
+              </div>
+              <div style={{ marginTop: 8, fontSize: 12, color: "var(--ink-3)" }}>
+                Square brackets mark an optional part, left out when any placeholder in it is empty: <code>[%disc%-]</code> adds
+                {" "}<code>2-</code> only on multi-disc releases. Write <code>\[</code> or <code>\]</code> for a literal bracket.
               </div>
 
               <div style={{ marginTop: 22 }}>

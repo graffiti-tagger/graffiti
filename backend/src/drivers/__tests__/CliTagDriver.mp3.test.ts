@@ -94,3 +94,18 @@ describe('CliTagDriver — MP3 TXXX frames (custom tags via node-id3)', () => {
     assert.equal(tags.acoustid_id, 'acid-uuid-mp3')
   })
 })
+
+describe('CliTagDriver — MP3 date written by other taggers', () => {
+  test('a new date replaces a recording time (TDRC) set by Picard or similar', async t => {
+    if (!(await hasBin(BINS.ffmpeg))) return t.skip('needs ffmpeg')
+    const { default: NodeID3 } = await import('node-id3')
+    const file = await newMp3()
+    await driver.writeTags(file, { title: 'Song' })
+    NodeID3.update({ recordingTime: '1975' } as Parameters<typeof NodeID3.update>[0], file)
+    assert.equal((await driver.readTags(file)).date, '1975')
+
+    await driver.writeTags(file, { date: '1975-11-21' })
+    assert.equal((await driver.readTags(file)).date, '1975-11-21',
+      'the date written must be the date read back, or refetch reports it as not persisted')
+  })
+})

@@ -8,6 +8,7 @@
 // =============================================================
 
 import { useEffect, useState } from 'react'
+import { hydrateId3Genres } from './id3genres.js'
 
 export const TAGS = [
 
@@ -499,6 +500,11 @@ export async function refreshTagSchema() {
   if (typeof fetch !== 'function') return
   try {
     const r = await fetch('/api/tags/schema')
-    if (r.ok) hydrateTagSchema(await r.json())
+    if (!r.ok) return
+    const data = await r.json()
+    hydrateTagSchema(data)
+    // The genre list is part of the schema's vocabularies: a genre added in
+    // the tag manager must reach the genre dropdowns without a page reload.
+    hydrateId3Genres(data?.vocabularies?.id3_genre)
   } catch { /* keep existing schema */ }
 }

@@ -42,6 +42,10 @@ export function findConfidentReleaseCandidate(
     normalizeMusicBrainzText(candidate.title) === normalizeMusicBrainzText(album) &&
     normalizeMusicBrainzText(candidate.artist) === normalizeMusicBrainzText(artist)
   ).sort((a, b) => b.score - a.score)
+  // Equally good matches are usually different pressings of the same album
+  // (CD, remaster, vinyl). Picking one would write the wrong release's IDs,
+  // date, label and cover, so leave the album for review instead.
+  if (matches.length > 1 && matches[1].score === matches[0].score) return undefined
   return matches[0]
 }
 
@@ -56,7 +60,11 @@ export function explainReleaseRejection(
     normalizeMusicBrainzText(c.artist) === normalizeMusicBrainzText(artist)
   )
   if (!named.length) return 'No exact artist and album match above the search score threshold'
-  return `No exact match with ${trackCount} tracks`
+  const complete = named.filter(c => c.totalTracks === trackCount)
+  if (!complete.length) return `No exact match with ${trackCount} tracks`
+  const top = Math.max(...complete.map(c => c.score))
+  const tied = complete.filter(c => c.score === top).length
+  return `${tied} equally good releases; choose the release manually`
 }
 
 export function preserveMorePreciseDate(existing: string | undefined, proposed: string): string {
@@ -101,7 +109,9 @@ export function groupByAlbum(tracks: TrackRow[]): AlbumGroup[] {
     const albumartist = t.albumartist || t.artist || 'Unknown Artist'
     const album = t.album || 'Unknown Album'
 
-    const key = `${albumartist}\u0000${album}`
+    // Same names in different folders are different copies (or different
+    // albums, like Weezer's self-titled ones): keep them apart.
+    const key = `${path.dirname(t.path)}\u0000${albumartist}\u0000${album}`
     let group = byName.get(key)
     if (!group) {
       group = {
@@ -234,7 +244,9 @@ export async function refetchAlbums(
 
       // Try every release ID seen in this album group (tracks from different
       // pressings of the same album may carry different MusicBrainz release IDs).
-      for (const rid of minScore === undefined ? group.releaseIds : []) {
+      // A release ID already in the tags (e.g. from Picard) beats any search,
+      // in automatic mode too.
+      for (const rid of group.releaseIds) {
         try {
           release = await fetchReleaseDetails(rid, creds, acquireMB)
           if (release) break
@@ -245,6 +257,7 @@ export async function refetchAlbums(
 
       // Fall back to a text search when no stored release ID resolved.
       if (!release && (minScore !== undefined || group.releaseIds.length === 0)) {
+        // (automatic mode still searches when stored IDs don't resolve)
         try {
           const candidates = await lookupReleasesForRefetch(group.albumartist, group.album, creds, minScore === undefined ? 10 : 100, acquireMB)
           const best = minScore === undefined

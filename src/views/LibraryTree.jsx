@@ -200,6 +200,15 @@ const LibraryTree = ({ onAddMusic }) => {
     } catch (e) { setBatchError(e.message) }
   }
 
+  // Pick up a ReplayGain batch that is already running (started before a
+  // reload or in another tab), so its progress shows and the buttons are disabled
+  React.useEffect(() => {
+    fetch('/api/library/replaygain/batch')
+      .then(r => r.json())
+      .then(s => { if (s?.running) setRg(s) })
+      .catch(() => {})
+  }, [])
+
   React.useEffect(() => {
     if (!rg?.running) return
     const id = setInterval(async () => {
@@ -532,7 +541,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
       fetch(`/api/tags?path=${encodeURIComponent(track.path)}`)
         .then(r => r.json())
         .then(data => {
-          const v = Object.fromEntries(fieldDefs.map(f => [f.key, data.tags?.[f.key] ?? '']))
+          const v = Object.fromEntries(fieldDefs.map(f => [f.key, (data.logicalTags ?? data.tags)?.[f.key] ?? '']))
           setVals(v)
           setOrigVals(v)
         })
@@ -646,8 +655,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
     const allTracks = sel.kind === 'album'
       ? (albumObj?.tracks ?? [])
       : (artistObj?.albums.flatMap(al => al.tracks) ?? [])
-    const checked = allTracks.filter(t => t.health !== null && t.health !== undefined)
-    return checked.length > 0 ? Math.round(checked.reduce((s, t) => s + t.health, 0) / checked.length) : null
+    return avgHealth(allTracks)
   }, [sel, artistObj, albumObj])
 
   const openDiff = async (releaseId) => {

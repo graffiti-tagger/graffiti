@@ -37,16 +37,91 @@ export interface FileResult {
  * A file with an album tag must match one of the recording's releases by
  * title; otherwise the match disagrees with the file (for example a recording
  * reused across a reissue or compilation) and nothing should be written
- * before review. A file without an album tag takes the first release.
+ * before review. A file without an album tag only gets a release when the
+ * recording is on exactly one: MusicBrainz lists releases in no useful order,
+ * so the first is often a compilation.
  */
 export function chooseReleaseForFile(
   recording: MBRecording,
   existingAlbum: string,
 ): { release: MBRelease | undefined; agrees: boolean } {
   const album = normalizeMusicBrainzText(existingAlbum)
-  if (!album) return { release: recording.releases[0], agrees: true }
+  if (!album) return { release: recording.releases.length === 1 ? recording.releases[0] : undefined, agrees: true }
   const release = recording.releases.find(r => normalizeMusicBrainzText(r.title) === album)
   return release ? { release, agrees: true } : { release: undefined, agrees: false }
+}
+
+/**
+ * Tags written to a file whose fingerprint match is confident (step 6b), for
+ * inbox imports and library "Fix" alike, without review. Identifier tags are
+ * always written. Descriptive tags only fill gaps: a value already in the file
+ * (curated title, full date, track numbers) is never overwritten, because the
+ * match may be another pressing of the same recording.
+ */
+export function confidentMatchTags(
+  existing: Record<string, unknown>,
+  match: MBRecording,
+  rel: MBRelease | undefined,
+  acoustidId: string | undefined,
+): Record<string, string> {
+  const ident: Record<string, string> = {
+    musicbrainz_recordingid: match.id,
+  }
+  if (acoustidId) ident.acoustid_id = acoustidId
+  if (match.artistId) ident.musicbrainz_artistid = match.artistId
+  if (rel?.id) ident.musicbrainz_releaseid = rel.id
+  if (rel?.releaseGroupId) ident.musicbrainz_releasegroupid = rel.releaseGroupId
+  if (rel?.releaseTrackId) ident.musicbrainz_releasetrackid = rel.releaseTrackId
+  const isEmpty = (k: string) => {
+    const v = existing[k]
+    return !String(Array.isArray(v) ? (v[0] ?? '') : (v ?? '')).trim()
+  }
+  const main: Record<string, string> = {}
+  const fill = (k: string, v: string | undefined | null) => { if (v && isEmpty(k)) main[k] = v }
+  fill('title', match.title)
+  fill('artist', match.artist)
+  fill('albumartist', rel?.albumArtist || match.artist)
+  fill('album', rel?.title)
+  fill('date', rel?.date)
+  fill('tracknumber', rel?.trackNumber)
+  if (rel?.trackCount) fill('tracktotal', String(rel.trackCount))
+  if (rel?.discCount && rel.discCount > 1) { fill('discnumber', rel.discNumber); fill('disctotal', String(rel.discCount)) }
+  if (match.genres.length) fill('genre', match.genres.join('; '))
+  return { ...main, ...ident }
+}
+
+/**
+ * Whether to fetch and embed cover art for this file's match: only when the
+ * match is one that would be written without review (as in step 6b). A wrong
+ * low-confidence match would otherwise leave permanent wrong art in the file.
+ */
+export function shouldFetchCoverArt(
+  result: { bestMatch: MBRecording | null; albumMismatch?: boolean; confidence: number; isDuplicate: boolean },
+  threshold: number,
+): boolean {
+  return !!result.bestMatch && !result.albumMismatch && result.confidence >= threshold && !result.isDuplicate
+}
+
+/**
+ * Shares one release search per artist/album between the tracks of an album.
+ * A search that fails is dropped, so a later track searches again.
+ */
+export function sharedSearch<T>(
+  search: (artist: string, album: string) => Promise<T>,
+): (artist: string, album: string) => Promise<T> {
+  const cache = new Map<string, Promise<T>>()
+  return (artist, album) => {
+    const key = `${normalizeMusicBrainzText(artist)}\u0000${normalizeMusicBrainzText(album)}`
+    let pending = cache.get(key)
+    if (!pending) {
+      const started = search(artist, album)
+      cache.set(key, started)
+      // A failed search is not kept: the next track of the album tries again
+      started.catch(() => { if (cache.get(key) === started) cache.delete(key) })
+      pending = started
+    }
+    return pending
+  }
 }
 
 const REQUIRED_TAGS = ['title', 'artist', 'album', 'albumartist', 'tracknumber', 'date']
@@ -104,16 +179,8 @@ export async function processFiles(
 
   // One MusicBrainz release search per artist/album in this run, shared by
   // every track of the album, instead of one search per track.
-  const searchCache = new Map<string, Promise<MBReleaseCandidate[]>>()
-  function searchReleases(artist: string, album: string): Promise<MBReleaseCandidate[]> {
-    const key = `${normalizeMusicBrainzText(artist)}\u0000${normalizeMusicBrainzText(album)}`
-    let search = searchCache.get(key)
-    if (!search) {
-      search = lookupReleasesTextWithRetry(artist, album, mbCreds, 10, acquireMB)
-      searchCache.set(key, search)
-    }
-    return search
-  }
+  const searchReleases = sharedSearch((artist: string, album: string) =>
+    lookupReleasesTextWithRetry(artist, album, mbCreds, 10, acquireMB))
 
   async function processOne(filePath: string): Promise<void> {
     const result: FileResult = {
@@ -301,31 +368,10 @@ export async function processFiles(
       if (result.bestMatch && !result.albumMismatch && result.confidence >= config.acoustidConfidenceThreshold && !result.isDuplicate) {
         try {
           const rel = chosenRelease
-          const ident: Record<string, string> = {
-            musicbrainz_recordingid: result.bestMatch.id,
-          }
-          const acoustidId = result.acoustidMatches[0]?.acoustidId
-          if (acoustidId) ident.acoustid_id = acoustidId
-          if (result.bestMatch.artistId) ident.musicbrainz_artistid = result.bestMatch.artistId
-          if (rel?.id) ident.musicbrainz_releaseid = rel.id
-          if (rel?.releaseGroupId) ident.musicbrainz_releasegroupid = rel.releaseGroupId
-          if (rel?.releaseTrackId) ident.musicbrainz_releasetrackid = rel.releaseTrackId
           const driver = driverFor(filePath)
           const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
-          const main: Record<string, string> = {}
-          const setMain = (k: string, v: string | undefined | null) => { if (v) main[k] = v }
-          setMain('title', result.bestMatch.title)
-          setMain('artist', result.bestMatch.artist)
-          setMain('albumartist', rel?.albumArtist || result.bestMatch.artist)
-          setMain('album', rel?.title)
-          setMain('date', rel?.date?.slice(0, 4))
-          setMain('tracknumber', rel?.trackNumber)
-          if (rel?.trackCount) main.tracktotal = String(rel.trackCount)
-          if (rel?.discCount && rel.discCount > 1) { main.discnumber = rel.discNumber; main.disctotal = String(rel.discCount) }
-          if (!String((existing as Record<string, unknown>).genre ?? '').trim() && result.bestMatch.genres.length) {
-            main.genre = result.bestMatch.genres.join('; ')
-          }
-          await driver.writeTags(filePath, { ...existing as Record<string, string>, ...main, ...ident })
+          const acoustidId = result.acoustidMatches[0]?.acoustidId
+          await driver.writeTags(filePath, { ...existing as Record<string, string>, ...confidentMatchTags(existing, result.bestMatch, rel, acoustidId) })
         } catch (e: unknown) {
           emit({ path: filePath, step: 'musicbrainz', status: 'warn', message: `Could not write MB tags: ${(e as Error).message}` })
         }
@@ -359,7 +405,7 @@ export async function processFiles(
       emit({ path: filePath, step: 'art', status: 'running' })
       try {
         let hasArt = await hasEmbeddedArt(filePath)
-        if (!hasArt && chosenRelease) {
+        if (!hasArt && chosenRelease && shouldFetchCoverArt(result, config.acoustidConfidenceThreshold)) {
           const rel = chosenRelease
           try {
             const cover = await fetchCoverArt({ releaseId: rel.id, releaseGroupId: rel.releaseGroupId })

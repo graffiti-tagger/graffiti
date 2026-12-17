@@ -2,6 +2,8 @@
 const CAA_BASE = 'https://coverartarchive.org'
 const UA = 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )'
 const MAX_BYTES = 20 * 1024 * 1024
+// A stalled download must not hold up an import or refetch indefinitely
+const TIMEOUT_MS = 30_000
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface FetchedCover {
@@ -10,10 +12,11 @@ export interface FetchedCover {
   source: 'release' | 'release-group'
 }
 
-async function fetchFront(kind: 'release' | 'release-group', id: string, size: string): Promise<FetchedCover | null> {
+async function fetchFront(kind: 'release' | 'release-group', id: string, size: string, timeoutMs: number): Promise<FetchedCover | null> {
   const res = await fetch(`${CAA_BASE}/${kind}/${id}/front${size}`, {
     headers: { 'User-Agent': UA },
     redirect: 'follow',
+    signal: AbortSignal.timeout(timeoutMs),
   })
   if (res.status === 404) return null
   if (!res.ok) throw new Error(`Cover Art Archive returned ${res.status}`)
@@ -28,14 +31,15 @@ async function fetchFront(kind: 'release' | 'release-group', id: string, size: s
 // size: '' (original), '-500', '-250' or '-1200'
 export async function fetchCoverArt(
   ids: { releaseId?: string | null; releaseGroupId?: string | null },
-  size: '' | '-250' | '-500' | '-1200' = '-1200'
+  size: '' | '-250' | '-500' | '-1200' = '-1200',
+  timeoutMs = TIMEOUT_MS,
 ): Promise<FetchedCover | null> {
   if (ids.releaseId && ID_RE.test(ids.releaseId)) {
-    const hit = await fetchFront('release', ids.releaseId, size)
+    const hit = await fetchFront('release', ids.releaseId, size, timeoutMs)
     if (hit) return hit
   }
   if (ids.releaseGroupId && ID_RE.test(ids.releaseGroupId)) {
-    return fetchFront('release-group', ids.releaseGroupId, size)
+    return fetchFront('release-group', ids.releaseGroupId, size, timeoutMs)
   }
   return null
 }

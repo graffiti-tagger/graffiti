@@ -15,10 +15,12 @@ test('filters albums by their displayed average health and retains their tracks'
   assert.equal(library[0].albums.length, 3)
 })
 
-test('uses the rounded displayed average and excludes unscored albums', () => {
-  assert.equal(avgHealth([{ health: 99 }, { health: 100 }]), 100)
+test('an album with any track below 100% is listed and never displays as 100%', () => {
+  // 99 and 100 average to 99.5. Rounded, the album showed 100% and was left
+  // out of the "below 100%" filter although one track needs fixing.
+  assert.equal(avgHealth([{ health: 99 }, { health: 100 }]), 99)
+  assert.equal(avgHealth([{ health: 100 }, { health: 100 }]), 100)
   assert.equal(avgHealth([{ health: null }, {}]), null)
-  assert.deepEqual(albumsBelowFullHealth([
-    { artist: 'Rounded', albums: [{ tracks: [{ health: 99 }, { health: 100 }] }] },
-  ]), [])
+  const album = { tracks: [{ health: 99 }, { health: 100 }] }
+  assert.deepEqual(albumsBelowFullHealth([{ artist: 'Almost', albums: [album] }]), [{ artist: 'Almost', albums: [album] }])
 })

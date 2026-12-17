@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar } from '../components/shell.jsx'
 import FixDialog from '../components/FixDialog.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
+import { unhealthyAlbums as unhealthyAlbumsOf } from './dashboardHealth.js'
 
 function splitArtists(albumartist) {
   if (!albumartist) return [albumartist]
@@ -191,19 +192,8 @@ export default function DashboardView({ onAddMusic }) {
       .sort((a, b) => (b._birthtime || 0) - (a._birthtime || 0))
       .slice(0, 6)
 
-    // Per-album health from track health_score
-    const albumHealthMap = {}
-    tracks.forEach(t => {
-      const key = `${t.albumartist || t.artist}__${t.album}`
-      if (!albumHealthMap[key]) albumHealthMap[key] = { albumartist: t.albumartist || t.artist, album: t.album, path: t.path, healths: [] }
-      if (t.health !== null && t.health !== undefined) albumHealthMap[key].healths.push(t.health)
-    })
-    const unhealthyAlbums = Object.values(albumHealthMap)
-      .filter(a => a.healths.length > 0)
-      .map(a => ({ ...a, avgHealth: Math.round(a.healths.reduce((s, h) => s + h, 0) / a.healths.length) }))
-      .filter(a => a.avgHealth < 100)
-      .sort((a, b) => a.avgHealth - b.avgHealth)
-      .slice(0, 10)
+    // Every album below 100%; the panel lists the worst ten, "Fix all" covers all of them
+    const unhealthyAlbums = unhealthyAlbumsOf(tracks)
 
     return { artists: artists.size, albums: albums.size, totalSecs, totalBytes, byFmt, topArtists, topGenres, otherGenreTracks, dMap, recentAlbums, unhealthyAlbums }
   }, [tracks])
@@ -486,7 +476,7 @@ export default function DashboardView({ onAddMusic }) {
                   </div>
                 ) : (
                   <div>
-                    {stats.unhealthyAlbums.map((a, i) => {
+                    {stats.unhealthyAlbums.slice(0, 10).map((a, i) => {
                       const color = a.avgHealth >= 90 ? 'var(--green)' : a.avgHealth >= 60 ? 'var(--yellow)' : 'var(--pink)'
                       const albumTracks = tracks.filter(t => (t.albumartist || t.artist) === a.albumartist && t.album === a.album)
                       const albumPaths = albumTracks.map(t => t.path).filter(Boolean)
@@ -497,7 +487,7 @@ export default function DashboardView({ onAddMusic }) {
                           style={{
                             display: 'flex', alignItems: 'center', gap: 10,
                             padding: '8px 14px',
-                            borderBottom: i < stats.unhealthyAlbums.length - 1 ? '1px solid var(--line-soft)' : 'none',
+                            borderBottom: i < Math.min(stats.unhealthyAlbums.length, 10) - 1 ? '1px solid var(--line-soft)' : 'none',
                             cursor: 'pointer',
                           }}
                         >
