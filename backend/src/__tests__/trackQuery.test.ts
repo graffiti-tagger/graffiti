@@ -14,32 +14,15 @@ describe('matchesExpr', () => {
     assert.equal(matchesExpr('Bad Brains', 'zzz'), false)
   })
 
-  test('negation !term excludes substring', () => {
+  test('search text is matched literally, never split or parsed', () => {
+    assert.equal(matchesExpr('Crosby, Stills, Nash & Young', 'Crosby, Stills'), true)
+    assert.equal(matchesExpr('Neil Young', 'Crosby, Stills, Nash & Young'), false)
+    assert.equal(matchesExpr('!!!', '!!!'), true)
     assert.equal(matchesExpr('Rock', '!rock'), false)
-    assert.equal(matchesExpr('Jazz', '!rock'), true)
-  })
-
-  test('exact =term', () => {
-    assert.equal(matchesExpr('Rock', '=Rock'), true)
     assert.equal(matchesExpr('Rock & Roll', '=Rock'), false)
-  })
-
-  test('prefix term*', () => {
-    assert.equal(matchesExpr('Hardcore', 'hard*'), true)
-    assert.equal(matchesExpr('Hardcore', 'core*'), false)
-  })
-
-  test('numeric comparisons', () => {
-    assert.equal(matchesExpr('3/11', '>2'), true)
-    assert.equal(matchesExpr('3/11', '>=3'), true)
-    assert.equal(matchesExpr('3/11', '<3'), false)
-    assert.equal(matchesExpr('-7.23 dB', '<-7'), true)
-    assert.equal(matchesExpr('90', '<100'), true)
-  })
-
-  test('multi-value OR', () => {
-    assert.equal(matchesExpr('Rock', 'jazz, rock, funk'), true)
-    assert.equal(matchesExpr('Blues', 'jazz, rock, funk'), false)
+    assert.equal(matchesExpr('Hardcore', 'hard*'), false)
+    assert.equal(matchesExpr('3/11', '>2'), false)
+    assert.equal(matchesExpr('a > b', '> b'), true)
   })
 })
 
@@ -91,5 +74,23 @@ describe('applyTrackQuery', () => {
     const r = applyTrackQuery(rows, { filters: { genre: 'rock' }, limit: 1, offset: 0 })
     assert.equal(r.total, 1)
     assert.equal(r.rows.length, 1)
+  })
+
+  test('exact filters match the whole value, case-sensitively', () => {
+    const rows = [
+      { id: 1, album: 'Elgin Avenue Breakdown' },
+      { id: 2, album: 'Elgin Avenue Breakdown Revisited' },
+      { id: 3, album: 'elgin avenue breakdown' },
+    ]
+    const r = applyTrackQuery(rows, { exact: { album: 'Elgin Avenue Breakdown' } })
+    assert.deepEqual(r.rows.map(x => x.id), [1])
+  })
+
+  test('equal sort values keep a stable id order, so consecutive pages do not overlap', () => {
+    const rows = [5, 3, 9, 1, 7].map(id => ({ id, album: 'Same' }))
+    const page1 = applyTrackQuery(rows, { sortKey: 'album', limit: 2, offset: 0 }).rows.map(x => x.id)
+    const page2 = applyTrackQuery(rows, { sortKey: 'album', limit: 2, offset: 2 }).rows.map(x => x.id)
+    const page3 = applyTrackQuery(rows, { sortKey: 'album', limit: 2, offset: 4 }).rows.map(x => x.id)
+    assert.deepEqual([...page1, ...page2, ...page3], [1, 3, 5, 7, 9])
   })
 })

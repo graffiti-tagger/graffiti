@@ -5,6 +5,8 @@
 
 export interface TrackQuery {
   filters?: Record<string, string>
+  /** Columns that must equal the given value exactly (e.g. one album's tracks). */
+  exact?: Record<string, string>
   emptyOnly?: string[]
   sortKey?: string
   sortDir?: 'asc' | 'desc'
@@ -17,7 +19,7 @@ export interface TrackQueryResult {
   total: number
 }
 
-// Columns whose values are compared numerically for >, <, >=, <= expressions.
+// Columns sorted numerically rather than as text.
 const NUMERIC_KEYS = new Set(['tracknumber', 'discnumber', 'bpm', 'health', 'dur', 'date'])
 
 function toText(value: unknown): string {
@@ -41,51 +43,13 @@ function durationSeconds(value: unknown): number {
   return nums.length === 2 ? nums[0] * 60 + nums[1] : nums[0] * 3600 + nums[1] * 60 + nums[2]
 }
 
-// A single filter expression against one cell value.
+// A column filter: case-insensitive substring match on the cell's text. The
+// filter text is used as typed, with no special characters, so values such as
+// "Crosby, Stills, Nash & Young" or "!!!" match literally.
 export function matchesExpr(value: unknown, expr: string): boolean {
-  const raw = expr.trim()
-  if (!raw) return true
-  const text = toText(value)
-  const lower = text.toLowerCase()
-
-  // Negation: !term (substring, case-insensitive)
-  if (raw.startsWith('!') && raw.length > 1) {
-    return !lower.includes(raw.slice(1).trim().toLowerCase())
-  }
-
-  // Numeric / date comparisons: >=, <=, >, <, = followed by a number
-  const cmp = raw.match(/^(>=|<=|>|<|=)\s*(-?\d+(?:\.\d+)?)$/)
-  if (cmp) {
-    const target = parseFloat(cmp[2])
-    const n = leadingNumber(value)
-    if (Number.isNaN(n)) return false
-    switch (cmp[1]) {
-      case '>': return n > target
-      case '<': return n < target
-      case '>=': return n >= target
-      case '<=': return n <= target
-      case '=': return n === target
-    }
-  }
-
-  // Exact match: =value (text)
-  if (raw.startsWith('=') && raw.length > 1) {
-    return lower === raw.slice(1).trim().toLowerCase()
-  }
-
-  // Prefix match: value*
-  if (raw.endsWith('*') && raw.length > 1) {
-    return lower.startsWith(raw.slice(0, -1).trim().toLowerCase())
-  }
-
-  // Multi-value OR: a, b, c (any substring)
-  if (raw.includes(',')) {
-    const terms = raw.split(',').map(t => t.trim().toLowerCase()).filter(Boolean)
-    return terms.some(t => lower.includes(t))
-  }
-
-  // Default: substring, case-insensitive
-  return lower.includes(raw.toLowerCase())
+  const needle = expr.trim().toLowerCase()
+  if (!needle) return true
+  return toText(value).toLowerCase().includes(needle)
 }
 
 function compareValues(a: unknown, b: unknown, sortKey: string): number {
@@ -108,17 +72,21 @@ export function applyTrackQuery(
   query: TrackQuery
 ): TrackQueryResult {
   const filters = query.filters ?? {}
+  const exact = query.exact ?? {}
   const emptyOnly = query.emptyOnly ?? []
 
   let filtered = rows.filter(row =>
     Object.entries(filters).every(([key, expr]) => matchesExpr(row[key], expr)) &&
+    Object.entries(exact).every(([key, want]) => toText(row[key]) === want) &&
     emptyOnly.every(key => toText(row[key]).trim() === '')
   )
 
   const sortKey = query.sortKey
   if (sortKey) {
     const dir = query.sortDir === 'desc' ? -1 : 1
-    filtered = [...filtered].sort((a, b) => dir * compareValues(a[sortKey], b[sortKey], sortKey))
+    // Ties fall back to the row id so page boundaries are stable between requests.
+    filtered = [...filtered].sort((a, b) =>
+      dir * compareValues(a[sortKey], b[sortKey], sortKey) || Number(a.id ?? 0) - Number(b.id ?? 0))
   }
 
   const total = filtered.length

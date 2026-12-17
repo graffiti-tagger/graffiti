@@ -85,9 +85,10 @@ const initEmptyOnly = () => {
 const initSortKey = () => localStorage.getItem('gt:grid:sortKey') ?? 'albumartist'
 const initSortDir = () => localStorage.getItem('gt:grid:sortDir') ?? 'asc'
 
-const initPageSize = () => {
-  try { const v = Number(localStorage.getItem('gt:grid:pageSize')); return [25,50,100,1000].includes(v) ? v : 25 } catch { return 25 }
-}
+// Rows are loaded in chunks as the user scrolls towards the end of the grid.
+const CHUNK = 200
+// Wait this long after the last keystroke in a filter box before searching.
+const FILTER_DEBOUNCE_MS = 250
 
 const LibraryGrid = ({ onAddMusic }) => {
   const [tracks, setTracks] = React.useState([])
@@ -96,10 +97,10 @@ const LibraryGrid = ({ onAddMusic }) => {
   const [visible, setVisible] = React.useState(initVisible)
   const [sortKey, setSortKey] = React.useState(initSortKey)
   const [sortDir, setSortDir] = React.useState(initSortDir)
-  const [pageSize, setPageSize] = React.useState(initPageSize)
-  const [page, setPage] = React.useState(0)
   const [total, setTotal] = React.useState(0)
+  const [loadingMore, setLoadingMore] = React.useState(false)
   const [filters, setFilters] = React.useState(initFilters)
+  const [queryFilters, setQueryFilters] = React.useState(filters)
   const [emptyOnly, setEmptyOnly] = React.useState(initEmptyOnly)
   const [filterFocus, setFilterFocus] = React.useState(null)
   const [editing, setEditing] = React.useState(null)
@@ -124,7 +125,6 @@ const LibraryGrid = ({ onAddMusic }) => {
   React.useEffect(() => { localStorage.setItem('gt:grid:emptyOnly', JSON.stringify([...emptyOnly])) }, [emptyOnly])
   React.useEffect(() => { localStorage.setItem('gt:grid:sortKey',   sortKey) }, [sortKey])
   React.useEffect(() => { localStorage.setItem('gt:grid:sortDir',   sortDir) }, [sortDir])
-  React.useEffect(() => { localStorage.setItem('gt:grid:pageSize',  String(pageSize)) }, [pageSize])
 
   useTagSchemaVersion()
   useId3GenresVersion()
@@ -144,12 +144,23 @@ const LibraryGrid = ({ onAddMusic }) => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search])
 
-  const fetchTracks = () => {
-    setLoading(true)
-    const offset = page * pageSize
-    const params = new URLSearchParams({ limit: String(pageSize), offset: String(offset) })
+  // Each load gets a sequence number; only the newest load may update the grid,
+  // so a slow response for an older search can't overwrite a newer one.
+  const loadSeq = React.useRef(0)
+  const scrollRef = React.useRef(null)
+  const sentinelRef = React.useRef(null)
+
+  // keep: reload as many rows as are loaded now (after edits), instead of the first chunk.
+  // append: load the next chunk after the rows already loaded.
+  const loadTracks = ({ append = false, keep = false } = {}) => {
+    const seq = ++loadSeq.current
+    const offset = append ? tracks.length : 0
+    const limit = keep ? Math.max(CHUNK, tracks.length) : CHUNK
+    if (append) setLoadingMore(true)
+    else setLoading(true)
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
     if (sortKey) { params.set('sortKey', sortKey); params.set('sortDir', sortDir) }
-    const activeFilters = Object.fromEntries(Object.entries(filters).filter(([, v]) => v))
+    const activeFilters = Object.fromEntries(Object.entries(queryFilters).filter(([, v]) => v && v.trim()))
     if (Object.keys(activeFilters).length) params.set('filters', JSON.stringify(activeFilters))
     if (emptyOnly.size) params.set('empty', [...emptyOnly].join(','))
     fetch(`/api/library/tracks?${params.toString()}`)
@@ -159,29 +170,75 @@ const LibraryGrid = ({ onAddMusic }) => {
         return JSON.parse(text)
       })
       .then(data => {
-        setTracks(data.tracks ?? [])
+        if (seq !== loadSeq.current) return
+        const page = data.tracks ?? []
+        if (append) {
+          setTracks(prev => {
+            const seen = new Set(prev.map(t => t.id))
+            return [...prev, ...page.filter(t => !seen.has(t.id))]
+          })
+        } else {
+          setTracks(page)
+          // Selection only covers rows in the grid, so bulk actions never reach hidden tracks.
+          const ids = new Set(page.map(t => t.id))
+          setSelected(sel => {
+            const kept = [...sel].filter(id => ids.has(id))
+            return kept.length === sel.size ? sel : new Set(kept)
+          })
+        }
         setLibraryPath(data.libraryPath ?? "")
         setTotal(Number(data.total ?? 0))
       })
       .catch(console.error)
-      .finally(() => setLoading(false))
+      .finally(() => {
+        if (seq !== loadSeq.current) return
+        setLoading(false)
+        setLoadingMore(false)
+      })
   }
-
-  React.useEffect(() => { setPage(0) }, [pageSize, filters, emptyOnly])
-
-  React.useEffect(() => { fetchTracks() }, [page, pageSize, sortKey, sortDir, filters, emptyOnly])
+  const reload = () => loadTracks({ keep: true })
 
   React.useEffect(() => {
-    const handler = () => fetchTracks()
+    const t = setTimeout(() => setQueryFilters(filters), FILTER_DEBOUNCE_MS)
+    return () => clearTimeout(t)
+  }, [filters])
+
+  React.useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+    loadTracks()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sortKey, sortDir, queryFilters, emptyOnly])
+
+  // The refresh event can fire at any time, so call the latest reload, which sees the current filters.
+  const reloadRef = React.useRef(reload)
+  reloadRef.current = reload
+  React.useEffect(() => {
+    const handler = () => reloadRef.current()
     window.addEventListener('gt:library-refresh', handler)
     return () => window.removeEventListener('gt:library-refresh', handler)
   }, [])
+
+  // Load the next chunk when the end of the grid scrolls into view.
+  const hasMore = tracks.length < total
+  React.useEffect(() => {
+    const el = sentinelRef.current
+    if (!el || !hasMore || loading || loadingMore) return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) {
+        observer.disconnect()
+        loadTracks({ append: true })
+      }
+    }, { root: scrollRef.current, rootMargin: '600px 0px' })
+    observer.observe(el)
+    return () => observer.disconnect()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasMore, loading, loadingMore, tracks.length])
 
   // Filter out ignored tags — they can't be shown or chosen
   const availableColumns = ALL_COLUMNS.filter(c => (tagSettings[c.key] ?? 'optional') !== 'ignored')
   const cols = visible.map(k => availableColumns.find(c => c.key === k)).filter(Boolean)
 
-  // Filtering, sorting, and pagination are applied server-side; rows are the page.
+  // Filtering and sorting are applied server-side; rows are the chunks loaded so far.
   const rows = tracks
 
   const rowIds = rows.map(r => r.id)
@@ -271,7 +328,7 @@ const LibraryGrid = ({ onAddMusic }) => {
     const failed = results.filter(r => r.status === 'rejected').length
     if (failed === 0) {
       setEdits({})
-      fetchTracks()
+      reload()
     } else {
       toast(`${failed} track(s) failed to save. Check the console for details.`, { tone: 'error' })
       results.forEach((r) => r.status === 'rejected' && console.error(`Track write failed:`, r.reason))
@@ -310,22 +367,9 @@ const LibraryGrid = ({ onAddMusic }) => {
       <div style={{ height: 44, padding: "0 18px", display: "flex", alignItems: "center", gap: 10, background: "var(--bg-1)", borderBottom: "1.5px solid var(--line)", flex: "0 0 auto" }}>
         <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>{unhealthyOnly ? "UNHEALTHY ALBUMS" : "GRID"}</span>
         <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
-          {loading ? "Loading…" : `${tracks.length} of ${total} tracks`}
+          {loading ? "Loading…" : hasMore ? `${total} tracks · ${tracks.length} loaded` : `${total} tracks`}
           {selectedCount > 0 && <span style={{ color: "var(--cyan)", marginLeft: 8 }}>· {selectedCount} selected</span>}
         </span>
-        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
-          Page size
-          <select value={pageSize} onChange={e => setPageSize(Number(e.target.value))} style={{ fontSize: 12, padding: "2px 6px", background: "var(--bg-0)", color: "var(--ink)", border: "1px solid var(--line)", borderRadius: 4 }}>
-            {[25, 50, 100, 1000].map(n => <option key={n} value={n}>{n}</option>)}
-          </select>
-        </label>
-        <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
-          Page {page + 1} of {Math.max(1, Math.ceil(total / pageSize))}
-        </span>
-        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          <button className="btn sm" disabled={page === 0 || loading} onClick={() => setPage(p => Math.max(0, p - 1))}>← Prev</button>
-          <button className="btn sm" disabled={(page + 1) * pageSize >= total || loading} onClick={() => setPage(p => p + 1)}>Next →</button>
-        </div>
         <span style={{ flex: 1 }} />
         <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
           <input type="checkbox" checked={unhealthyOnly} onChange={e => setUnhealthyOnly(e.target.checked)} style={{ accentColor: "var(--green)" }} />
@@ -342,7 +386,7 @@ const LibraryGrid = ({ onAddMusic }) => {
             const data = await res.json().catch(() => ({}))
             if (!res.ok) throw new Error(data.error || 'ReplayGain failed')
             toast(`ReplayGain written for ${selectedCount} track(s)`)
-            fetchTracks()
+            reload()
           } catch (e) { toast(e.message, { tone: 'error' }) }
           finally { setRgRunning(false) }
         }}>{rgRunning ? 'Scanning…' : '♪ ReplayGain (selected)'}</button>}
@@ -391,7 +435,7 @@ const LibraryGrid = ({ onAddMusic }) => {
       </div>
 
       {/* Grid */}
-      <div style={{ flex: 1, overflow: "auto", background: "var(--bg-0)" }} onClick={() => colMenu && setColMenu(false)}>
+      <div ref={scrollRef} style={{ flex: 1, overflow: "auto", background: "var(--bg-0)" }} onClick={() => colMenu && setColMenu(false)}>
         {unhealthyOnly ? <UnhealthyAlbumsPanel /> : <table style={{ borderCollapse: "collapse", fontSize: 13, tableLayout: "fixed", minWidth: "100%" }}>
           <colgroup>
             <col style={{ width: CHECKBOX_COL_W }} />
@@ -609,9 +653,15 @@ const LibraryGrid = ({ onAddMusic }) => {
                       if (score === null) return <td key={c.key} style={cellStyle}><span style={{ color: "var(--ink-4)" }}>—</span></td>
                       const hColor = score >= 90 ? 'var(--green)' : score >= 60 ? 'var(--yellow)' : 'var(--pink)'
                       return (
-                        <td key={c.key} style={{ ...cellStyle, cursor: 'pointer' }} onClick={() => {
-                          const albumPaths = tracks.filter(t => t.albumartist === r.albumartist && t.album === r.album).map(t => t.path).filter(Boolean)
-                          setFixState({ paths: albumPaths, scope: 'album', albumName: r.album })
+                        <td key={c.key} style={{ ...cellStyle, cursor: 'pointer' }} onClick={async () => {
+                          // Fetch the whole album: it may run past the loaded rows or be partly hidden by filters.
+                          try {
+                            const exact = JSON.stringify({ albumartist: r.albumartist ?? '', album: r.album ?? '' })
+                            const res = await fetch(`/api/library/tracks?${new URLSearchParams({ exact })}`)
+                            if (!res.ok) throw new Error('Unable to load the album\'s tracks')
+                            const albumPaths = ((await res.json()).tracks ?? []).map(t => t.path).filter(Boolean)
+                            setFixState({ paths: albumPaths, scope: 'album', albumName: r.album })
+                          } catch (e) { console.error(e); toast(e.message, { tone: 'error' }) }
                         }}>
                           <span style={{
                             fontSize: 11, fontFamily: 'var(--f-mono)',
@@ -642,6 +692,11 @@ const LibraryGrid = ({ onAddMusic }) => {
             })}
           </tbody>
          </table>}
+        {!unhealthyOnly && hasMore && (
+          <div ref={sentinelRef} style={{ padding: "14px 18px", fontSize: 12, color: "var(--ink-3)" }}>
+            {loadingMore ? "Loading more…" : `${total - tracks.length} more`}
+          </div>
+        )}
       </div>
 
       {/* Pending operations bar */}
@@ -672,7 +727,7 @@ const LibraryGrid = ({ onAddMusic }) => {
         <BatchRefetchDialog
           paths={batchPaths}
           onClose={() => setBatchPaths(null)}
-          onComplete={() => { fetchTracks(); window.dispatchEvent(new CustomEvent('gt:library-refresh')) }}
+          onComplete={() => { reload(); window.dispatchEvent(new CustomEvent('gt:library-refresh')) }}
         />
       )}
 
