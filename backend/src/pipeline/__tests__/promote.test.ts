@@ -91,19 +91,26 @@ test('promote refuses to replace a file already in the library', async t => {
   assert.ok(await exists(incoming), 'inbox file must stay in the inbox')
 })
 
-test('promote of two inbox files with the same destination keeps both', async t => {
+test('promote moves none of the files that would share a path, and says why', async t => {
   if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
   const { library, config, inboxFlac } = await promoteFixture(t)
   const first = await inboxFlac('first.flac', 'Song')
   const second = await inboxFlac('second.flac', 'Song')
+  const other = await inboxFlac('other.flac', 'Other')
 
-  const result = await promoteFiles([first, second], config)
+  const result = await promoteFiles([first, second, other], config)
 
-  assert.deepEqual(result.promoted, [join(library, 'Artist', 'Song.flac')])
-  assert.equal(result.errors.length, 1)
-  assert.equal(result.errors[0].path, second)
-  assert.ok(await exists(second), 'the second file must stay in the inbox')
-  assert.ok(!(await exists(first)), 'the first file was moved')
+  // Before: the first file was moved and the second failed, leaving the
+  // album half-promoted with nothing to say which tracks collided.
+  assert.deepEqual(result.promoted, [join(library, 'Artist', 'Other.flac')], 'files with a path of their own still move')
+  assert.deepEqual(result.errors.map(e => e.path).sort(), [first, second].sort())
+  for (const e of result.errors) {
+    assert.match(e.error, /2 files in this batch would be saved as .*Song\.flac/)
+    assert.match(e.error, /%disc%/, 'the message points at the fix')
+  }
+  assert.ok(await exists(first), 'both stay in the inbox')
+  assert.ok(await exists(second), 'both stay in the inbox')
+  assert.ok(!(await exists(join(library, 'Artist', 'Song.flac'))))
 })
 
 test('moving across filesystems never replaces an existing file', async t => {

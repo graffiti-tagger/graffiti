@@ -43,7 +43,7 @@ const DEFAULTS: Config = {
   backupPath: process.env.GT_BACKUP_PATH || path.join(os.homedir(), 'Music', '.gt-trash'),
   watchFolders: false,
   watchIntervalSec: 15,
-  pathTemplate: '%albumartist%/%album% (%date%)/%tracknumber% - %title%.%extension%',
+  pathTemplate: '%albumartist%/%album% (%date%)/[%disc%-]%tracknumber% - %title%.%extension%',
   sanitizeChars: true,
   lowercaseExtension: true,
   padTrackNumber: true,
@@ -128,6 +128,14 @@ const LEGACY_TAG_SETTING_KEYS: Record<string, string> = {
   mb_trackid:        'musicbrainz_trackid',
 }
 
+// The default before %disc% existed: tracks from different discs of a release
+// could get the same path. A config still on it moves to the new default.
+const OLD_DEFAULT_PATH_TEMPLATE = '%albumartist%/%album% (%date%)/%tracknumber% - %title%.%extension%'
+
+function migratePathTemplate(saved: Record<string, unknown>): void {
+  if (saved.pathTemplate === OLD_DEFAULT_PATH_TEMPLATE) saved.pathTemplate = DEFAULTS.pathTemplate
+}
+
 function migrateTagSettings(saved: Record<string, unknown>): void {
   const tagSettings = saved.tagSettings
   if (!tagSettings || typeof tagSettings !== 'object') return
@@ -143,7 +151,7 @@ export async function readConfig(options: { strict?: boolean } = {}): Promise<Co
   try {
     const raw = await fs.readFile(configPath(), 'utf-8')
     const saved = JSON.parse(raw)
-    if (saved && typeof saved === 'object') migrateTagSettings(saved)
+    if (saved && typeof saved === 'object') { migrateTagSettings(saved); migratePathTemplate(saved) }
     return { ...DEFAULTS, ...saved }
   } catch (error) {
     if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
