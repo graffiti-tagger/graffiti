@@ -11,6 +11,9 @@ import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
 import TagAuditDialog from '../components/TagAuditDialog.jsx'
 import PathReviewDialog from '../components/PathReviewDialog.jsx'
 import { findSelectedTrack, isMultiDisc, trackLabel } from '../components/libraryTracks.js'
+import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
+import { deleteOutcome } from './deleteOutcome.js'
+import { toast } from '../components/Toast.jsx'
 
 const MIN_PANEL = 220
 const MAX_PANEL = 600
@@ -26,6 +29,7 @@ const LibraryTree = ({ onAddMusic }) => {
   const isMobile = useIsMobile()
   const [library, setLibrary] = React.useState([])
   const [loading, setLoading] = React.useState(true)
+  const [treeError, setTreeError] = React.useState(null)
   const [scanning, setScanning] = React.useState(false)
   const [scanResult, setScanResult] = React.useState(null)
   const [batchPaths, setBatchPaths] = React.useState(null)
@@ -74,14 +78,13 @@ const LibraryTree = ({ onAddMusic }) => {
 
   const fetchTree = () => {
     setLoading(true)
-    fetch('/api/library/tree')
-      .then(async r => {
-        const text = await r.text()
-        if (!text) throw new Error('No response from server')
-        return JSON.parse(text)
+    getJSON('/api/library/tree')
+      .then(data => {
+        if (!Array.isArray(data)) throw new Error('Unexpected response from /api/library/tree')
+        setLibrary(data)
+        setTreeError(null)
       })
-      .then(data => setLibrary(data))
-      .catch(console.error)
+      .catch(e => setTreeError(errorMessage(e)))
       .finally(() => setLoading(false))
   }
 
@@ -160,8 +163,7 @@ const LibraryTree = ({ onAddMusic }) => {
     setScanning(true)
     setScanResult(null)
     try {
-      const r = await fetch('/api/library/scan', { method: 'POST' })
-      const result = await r.json()
+      const result = await sendJSON('/api/library/scan', 'POST')
       setScanResult(result)
       fetchTree()
     } catch (e) {
@@ -351,7 +353,13 @@ const LibraryTree = ({ onAddMusic }) => {
             {loading && (
               <div style={{ padding: 16, color: "var(--ink-3)", fontSize: 12 }}>Loading…</div>
             )}
-            {!loading && library.length === 0 && (
+            {!loading && treeError && (
+              <div role="alert" style={{ padding: 16, color: "var(--pink)", fontSize: 12 }}>
+                Could not load the library: {treeError}
+                <div style={{ marginTop: 8 }}><button className="btn sm" onClick={fetchTree}>Retry</button></div>
+              </div>
+            )}
+            {!loading && !treeError && library.length === 0 && (
               <div style={{ padding: 16, color: "var(--ink-3)", fontSize: 12 }}>
                 No tracks. Click ↻ to scan your library folder.
               </div>
@@ -478,6 +486,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
   const [loading, setLoading] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [saveError, setSaveError] = React.useState(null)
+  const [tagsError, setTagsError] = React.useState(null)
   const [artOpen, setArtOpen] = React.useState(false)
   const [artHover, setArtHover] = React.useState(false)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
@@ -527,19 +536,20 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
     setVals({})
     setOrigVals({})
     setSaveError(null)
+    setTagsError(null)
 
     if (sel.kind === "track") {
       const track = findSelectedTrack(albumObj?.tracks, sel)
       if (!track?.path) return
       setLoading(true)
-      fetch(`/api/tags?path=${encodeURIComponent(track.path)}`)
-        .then(r => r.json())
+      getJSON(`/api/tags?path=${encodeURIComponent(track.path)}`)
         .then(data => {
+          if (!data || typeof data !== 'object') throw new Error('Unexpected response from /api/tags')
           const v = Object.fromEntries(fieldDefs.map(f => [f.key, (data.logicalTags ?? data.tags)?.[f.key] ?? '']))
           setVals(v)
           setOrigVals(v)
         })
-        .catch(console.error)
+        .catch(e => setTagsError(errorMessage(e)))
         .finally(() => setLoading(false))
     } else {
       const v = {
@@ -720,12 +730,8 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
       }
       const submitPaths = Object.keys(recordingIds)
       if (submitPaths.length > 0) {
-        fetch('/api/library/acoustid-submit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ paths: submitPaths, recordingIds }),
-        })
-          .catch(() => {})
+        sendJSON('/api/library/acoustid-submit', 'POST', { paths: submitPaths, recordingIds })
+          .catch(e => toast(`Tags saved, but the AcoustID submit failed: ${errorMessage(e)}`, { tone: 'warn', timeout: 8000 }))
       }
     } catch (e) {
       setMbState({ running: false, error: e.message })
@@ -816,6 +822,12 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
           <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
             {loading ? "Loading tags…" : dirty ? `${Object.keys(changedTags).length} field(s) changed` : "No pending changes"}
           </span>
+          {tagsError && (
+            <span role="alert" style={{ fontSize: 12, color: "var(--pink)" }}>
+              Could not load tags: {tagsError}{' '}
+              <button className="btn sm" onClick={() => setTagsRevision(r => r + 1)}>Retry</button>
+            </span>
+          )}
           <span style={{ flex: 1 }} />
           <div style={{ position: "relative" }}>
             <button className="btn sm" onClick={() => setFieldMenu(m => !m)}>▦ Fields ({fieldDefs.length})</button>
@@ -979,6 +991,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
           sel={sel}
           paths={affectedPaths}
           onDeleted={onDeleted}
+          onPartlyDeleted={onRefreshTree}
           onClose={() => setDeleteOpen(false)}
         />
       )}
@@ -988,10 +1001,11 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
 
 export default LibraryTree
 
-const DeleteConfirmDialog = ({ sel, paths, onDeleted, onClose }) => {
+const DeleteConfirmDialog = ({ sel, paths, onDeleted, onPartlyDeleted, onClose }) => {
   const [confirmed, setConfirmed] = React.useState(false)
   const [deleting, setDeleting] = React.useState(false)
   const [error, setError] = React.useState(null)
+  const [partial, setPartial] = React.useState(null)
 
   const scopeLabel =
     sel.kind === "artist" ? `all tracks by ${sel.artist}` :
@@ -1002,18 +1016,15 @@ const DeleteConfirmDialog = ({ sel, paths, onDeleted, onClose }) => {
     setDeleting(true)
     setError(null)
     try {
-      const res = await fetch('/api/library/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok && (!data.deleted || data.deleted.length === 0)) {
-        throw new Error(data.error ?? `HTTP ${res.status}`)
-      }
-      onDeleted()
+      const data = await sendJSON('/api/library/delete', 'POST', { paths })
+      const outcome = deleteOutcome(data, paths)
+      if (outcome.allDeleted) { onDeleted(); return }
+      // Some files are gone: refresh the tree, keep the dialog open with what failed.
+      setPartial(outcome)
+      setDeleting(false)
+      onPartlyDeleted?.()
     } catch (e) {
-      setError(e.message)
+      setError(errorMessage(e))
       setDeleting(false)
     }
   }
@@ -1060,19 +1071,31 @@ const DeleteConfirmDialog = ({ sel, paths, onDeleted, onClose }) => {
             Yes, I understand this will permanently delete {paths.length} file{paths.length !== 1 ? 's' : ''} from disk
           </label>
 
-          {error && <div style={{ fontSize: 12, color: 'var(--pink)' }}>{error}</div>}
+          {error && <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>{error}</div>}
+          {partial && (
+            <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>
+              <div style={{ marginBottom: 6 }}>{partial.message}:</div>
+              <div style={{ maxHeight: 160, overflow: 'auto', background: 'var(--bg-0)', border: '1px solid var(--pink)', padding: '8px 10px' }}>
+                {partial.failed.map(f => (
+                  <div key={f.path} style={{ fontSize: 11, fontFamily: 'var(--f-mono)', padding: '2px 0', wordBreak: 'break-all' }}>
+                    {f.path}: {f.error}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div style={{ padding: '12px 18px', borderTop: '1.5px solid var(--line)', display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <button className="btn ghost" onClick={onClose} disabled={deleting}>Cancel</button>
-          <button
+          <button className="btn ghost" onClick={onClose} disabled={deleting}>{partial ? 'Close' : 'Cancel'}</button>
+          {!partial && <button
             className="btn danger"
             style={confirmed && !deleting ? { background: 'var(--pink)', color: 'oklch(0.15 0 0)' } : { opacity: 0.5 }}
             onClick={doDelete}
             disabled={!confirmed || deleting}
           >
             {deleting ? 'Deleting…' : `Delete ${paths.length} file${paths.length !== 1 ? 's' : ''}`}
-          </button>
+          </button>}
         </div>
       </div>
     </div>
@@ -1528,6 +1551,7 @@ const Lightbox = ({ url, label, sublabel, actions, onClose }) => (
 
 const ArtDialog = ({ albumObj, onClose }) => {
   const [arts, setArts] = React.useState(null)
+  const [loadError, setLoadError] = React.useState(null)
   const [error, setError] = React.useState(null)
   const [op, setOp] = React.useState(null)
   const [uploadPreview, setUploadPreview] = React.useState(null)
@@ -1542,11 +1566,13 @@ const ArtDialog = ({ albumObj, onClose }) => {
   const load = React.useCallback(() => {
     if (!folderPath || !firstTrackPath) return
     setArts(null)
-    setError(null)
-    fetch(`/api/art/list?folder=${encodeURIComponent(folderPath)}&sampleTrack=${encodeURIComponent(firstTrackPath)}`)
-      .then(r => r.json())
-      .then(setArts)
-      .catch(e => setError(e.message))
+    setLoadError(null)
+    getJSON(`/api/art/list?folder=${encodeURIComponent(folderPath)}&sampleTrack=${encodeURIComponent(firstTrackPath)}`)
+      .then(data => {
+        if (!Array.isArray(data?.embedded) || !Array.isArray(data?.folderFiles)) throw new Error('Unexpected response from /api/art/list')
+        setArts(data)
+      })
+      .catch(e => setLoadError(errorMessage(e)))
   }, [folderPath, firstTrackPath])
 
   React.useEffect(() => { load() }, [load])
@@ -1556,12 +1582,7 @@ const ArtDialog = ({ albumObj, onClose }) => {
     setOp('remove-embed')
     setError(null)
     try {
-      const r = await fetch('/api/art/embed', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trackPaths }),
-      })
-      if (!r.ok) { const d = await r.json(); throw new Error(d.error) }
+      await sendJSON('/api/art/embed', 'DELETE', { trackPaths })
       load()
     } catch (e) { setError(e.message) }
     finally { setOp(null) }
@@ -1572,12 +1593,7 @@ const ArtDialog = ({ albumObj, onClose }) => {
     setOp(`embed-${filePath}`)
     setError(null)
     try {
-      const r = await fetch('/api/art/embed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trackPaths, fromFilePath: filePath, mimeType, pictureType: 3 }),
-      })
-      if (!r.ok) { const d = await r.json(); throw new Error(d.error) }
+      await sendJSON('/api/art/embed', 'POST', { trackPaths, fromFilePath: filePath, mimeType, pictureType: 3 })
       load()
     } catch (e) { setError(e.message) }
     finally { setOp(null) }
@@ -1588,12 +1604,7 @@ const ArtDialog = ({ albumObj, onClose }) => {
     setOp(`del-${filePath}`)
     setError(null)
     try {
-      const r = await fetch('/api/art/file', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePath }),
-      })
-      if (!r.ok) throw new Error('Delete failed')
+      await sendJSON('/api/art/file', 'DELETE', { filePath })
       load()
     } catch (e) { setError(e.message) }
     finally { setOp(null) }
@@ -1651,12 +1662,7 @@ const ArtDialog = ({ albumObj, onClose }) => {
     setOp('upload')
     setError(null)
     try {
-      const r = await fetch('/api/art/file', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder: folderPath, filename: uploadFile.name, data: uploadPreview, mimeType: uploadFile.type }),
-      })
-      if (!r.ok) throw new Error('Save failed')
+      await sendJSON('/api/art/file', 'POST', { folder: folderPath, filename: uploadFile.name, data: uploadPreview, mimeType: uploadFile.type })
       setUploadFile(null); setUploadPreview(null)
       load()
     } catch (e) { setError(e.message) }
@@ -1668,12 +1674,7 @@ const ArtDialog = ({ albumObj, onClose }) => {
     setOp('upload')
     setError(null)
     try {
-      const r = await fetch('/api/art/embed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trackPaths, data: uploadPreview, mimeType: uploadFile.type, pictureType: 3 }),
-      })
-      if (!r.ok) { const d = await r.json(); throw new Error(d.error) }
+      await sendJSON('/api/art/embed', 'POST', { trackPaths, data: uploadPreview, mimeType: uploadFile.type, pictureType: 3 })
       setUploadFile(null); setUploadPreview(null)
       load()
     } catch (e) { setError(e.message) }
@@ -1698,8 +1699,13 @@ const ArtDialog = ({ albumObj, onClose }) => {
 
         {/* Body */}
         <div style={{ flex: 1, overflow: 'auto', padding: 20 }}>
-          {!arts && !error && <div style={{ color: 'var(--ink-3)', fontSize: 12 }}>Loading…</div>}
-          {error && <div style={{ color: 'var(--pink)', fontSize: 12, marginBottom: 12 }}>Error: {error}</div>}
+          {!arts && !loadError && <div style={{ color: 'var(--ink-3)', fontSize: 12 }}>Loading…</div>}
+          {loadError && (
+            <div role="alert" style={{ color: 'var(--pink)', fontSize: 12, marginBottom: 12 }}>
+              Could not load cover art: {loadError}{' '}
+              <button className="btn sm" onClick={load}>Retry</button>
+            </div>
+          )}
 
           {arts && (<>
             <div className="label" style={{ marginBottom: 10 }}>EMBEDDED ART</div>
@@ -1791,7 +1797,7 @@ const ArtDialog = ({ albumObj, onClose }) => {
 
         {/* Footer */}
         <div style={{ padding: '10px 20px', borderTop: '1.5px solid var(--line)', background: 'var(--bg-2)', display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 auto' }}>
-          {error && <span style={{ fontSize: 11, color: 'var(--pink)' }}>{error}</span>}
+          {error && <span role="alert" style={{ fontSize: 11, color: 'var(--pink)' }}>{error}</span>}
           <span style={{ flex: 1 }} />
           <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileSelect} />
           <button className="btn" onClick={fetchOnline} disabled={!!op} title="Download cover art from MusicBrainz / Cover Art Archive">
