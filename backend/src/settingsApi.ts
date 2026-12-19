@@ -1,0 +1,61 @@
+import type { Config } from './config.js'
+
+/** A PUT /api/settings body that can't be saved (400). */
+export class SettingsError extends Error {}
+
+/** Secrets that GET /api/settings never returns. Each gets a `<key>Set` flag instead. */
+const SECRET_KEYS = ['password', 'acoustidUserKey'] as const
+
+export type RedactedMusicbrainz = Config['musicbrainz'] & { passwordSet: boolean; acoustidUserKeySet: boolean }
+export type RedactedConfig = Omit<Config, 'musicbrainz'> & { musicbrainz: RedactedMusicbrainz }
+
+/** The config for GET /api/settings: secrets are "" and `<key>Set` says whether one is stored. */
+export function redactSettings(config: Config): RedactedConfig {
+  const mb = { ...(config.musicbrainz ?? {}) } as RedactedMusicbrainz
+  for (const key of SECRET_KEYS) {
+    mb[`${key}Set`] = typeof mb[key] === 'string' && mb[key] !== ''
+    mb[key] = ''
+  }
+  return { ...config, musicbrainz: mb }
+}
+
+const BARE_COMMAND = /^[A-Za-z0-9_][A-Za-z0-9._+-]*$/
+
+/** Why `bins` can't be saved, or null. Each value must be a bare command name or an absolute path. */
+export function binsProblem(bins: unknown): string | null {
+  if (!bins || typeof bins !== 'object' || Array.isArray(bins)) return 'bins must be an object'
+  for (const [key, value] of Object.entries(bins)) {
+    if (typeof value !== 'string') return `bins.${key} must be a string`
+    if (/[\r\n\0]/.test(value)) return `bins.${key} must not contain newlines or NUL`
+    if (!BARE_COMMAND.test(value) && !value.startsWith('/')) {
+      return `bins.${key} must be a command name (like "ffmpeg") or an absolute path`
+    }
+  }
+  return null
+}
+
+/**
+ * The config to save for a PUT /api/settings body. A secret sent as "" keeps
+ * the stored value, unless its `<key>Set` flag is false, which clears it.
+ */
+export function settingsFromUpdate(body: unknown, stored: Config): Config {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new SettingsError('settings must be a JSON object')
+  const update = body as Partial<Config> & { musicbrainz?: Partial<RedactedMusicbrainz> }
+
+  if (update.bins !== undefined) {
+    const problem = binsProblem(update.bins)
+    if (problem) throw new SettingsError(problem)
+  }
+
+  const sent: Partial<RedactedMusicbrainz> = update.musicbrainz && typeof update.musicbrainz === 'object' ? update.musicbrainz : {}
+  const mb: Record<string, unknown> = { ...stored.musicbrainz, ...sent }
+  for (const key of SECRET_KEYS) {
+    const value = sent[key]
+    if (typeof value === 'string' && value !== '') mb[key] = value
+    else if (sent[`${key}Set`] === false) mb[key] = ''
+    else mb[key] = stored.musicbrainz?.[key] ?? ''
+    delete mb[`${key}Set`]
+  }
+
+  return { ...stored, ...update, musicbrainz: mb as Config['musicbrainz'], bins: update.bins ?? stored.bins }
+}

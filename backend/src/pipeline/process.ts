@@ -12,6 +12,7 @@ import { getDb, getAllTracks } from '../db.js'
 import type { Config } from '../config.js'
 import { log } from '../eventLog.js'
 import { logicalTagKey } from '../tagKeys.js'
+import { configRoots, isSymlinkedOut, SYMLINK_COPY_ONLY } from '../pathGuard.js'
 
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
 export type FilePhase = 'running' | 'needs-review' | 'done' | 'error'
@@ -259,7 +260,15 @@ export async function processFiles(
   const searchReleases = sharedSearch((artist: string, album: string) =>
     lookupReleasesTextWithRetry(artist, album, mbCreds, 10, acquireMB))
 
+  const roots = configRoots(config)
+
   async function processOne(filePath: string): Promise<void> {
+    // Processing writes tags and cover art. A symlink in the inbox points at a
+    // file Graffiti must not change, so it is refused whole, not half-processed.
+    if (await isSymlinkedOut(filePath, roots)) {
+      emit({ path: filePath, phase: 'error', error: `Not processed: processing writes tags to the file, and ${SYMLINK_COPY_ONLY}. Promote it with Copy instead.` })
+      return
+    }
     const result: FileResult = {
       acoustidMatches: [],
       bestMatch: null,
