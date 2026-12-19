@@ -52,7 +52,7 @@ export default function UnhealthyAlbumsPanel() {
           <thead>
             <tr style={{ background: 'var(--bg-1)', position: 'sticky', top: 0 }}>
               {['Cover', 'Album', 'Artist', 'Year', 'Health', 'Tracks', 'Missing tags', ''].map(label =>
-                <th key={label} style={{ textAlign: label === 'Health' || label === 'Tracks' ? 'center' : 'left', padding: '8px 10px', borderBottom: '1.5px solid var(--line)', fontSize: 10, color: 'var(--ink-3)', textTransform: 'uppercase' }}>{label}</th>
+                <th key={label} style={{ textAlign: label === 'Health' || label === 'Tracks' ? 'center' : 'left', borderBottom: '1.5px solid var(--line)', fontSize: 10, color: 'var(--ink-3)', textTransform: 'uppercase' }}>{label}</th>
               )}
             </tr>
           </thead>
@@ -68,20 +68,20 @@ export default function UnhealthyAlbumsPanel() {
               ].filter(Boolean)
               return (
                 <tr key={albumKey(album)} style={{ background: i % 2 ? 'var(--bg-0)' : 'transparent' }}>
-                  <td style={{ padding: 6, borderBottom: '1px solid var(--line-soft)', width: 56 }}>
+                  <td style={{ borderBottom: '1px solid var(--line-soft)', width: 56 }}>
                     {paths[0] && album.missing_cover < album.n_tracks
                       ? <img src={`/api/art?path=${encodeURIComponent(paths[0])}`} alt="" style={{ width: 40, height: 40, objectFit: 'cover' }} />
                       : <span title="Cover art missing" style={{ color: 'var(--ink-4)', fontSize: 10 }}>No art</span>}
                   </td>
-                  <td style={{ padding: '6px 10px', borderBottom: '1px solid var(--line-soft)', fontWeight: 600 }}>{album.album || 'Unknown Album'}</td>
-                  <td style={{ padding: '6px 10px', borderBottom: '1px solid var(--line-soft)' }}>{album.albumartist || 'Unknown Artist'}</td>
-                  <td style={{ padding: '6px 10px', borderBottom: '1px solid var(--line-soft)', color: 'var(--ink-3)' }}>{album.date?.slice(0, 4) || '—'}</td>
-                  <td style={{ padding: '6px 10px', borderBottom: '1px solid var(--line-soft)', textAlign: 'center' }}>
+                  <td style={{ borderBottom: '1px solid var(--line-soft)', fontWeight: 600 }}>{album.album || 'Unknown Album'}</td>
+                  <td style={{ borderBottom: '1px solid var(--line-soft)' }}>{album.albumartist || 'Unknown Artist'}</td>
+                  <td style={{ borderBottom: '1px solid var(--line-soft)', color: 'var(--ink-3)' }}>{album.date?.slice(0, 4) || '—'}</td>
+                  <td style={{ borderBottom: '1px solid var(--line-soft)', textAlign: 'center' }}>
                     <span style={{ color: healthColor(album.health_score), border: `1px solid ${healthColor(album.health_score)}`, padding: '1px 6px', fontFamily: 'var(--f-mono)', fontSize: 11 }}>{album.health_score}%</span>
                   </td>
-                  <td style={{ padding: '6px 10px', borderBottom: '1px solid var(--line-soft)', textAlign: 'center', fontFamily: 'var(--f-mono)' }}>{album.n_tracks}</td>
-                  <td style={{ padding: '6px 10px', borderBottom: '1px solid var(--line-soft)', color: missing.length ? 'var(--yellow)' : 'var(--ink-3)', fontSize: 10 }}>{missing.length ? missing.join(' · ') : '—'}</td>
-                  <td style={{ padding: '6px 10px', borderBottom: '1px solid var(--line-soft)' }}>
+                  <td style={{ borderBottom: '1px solid var(--line-soft)', textAlign: 'center', fontFamily: 'var(--f-mono)' }}>{album.n_tracks}</td>
+                  <td style={{ borderBottom: '1px solid var(--line-soft)', color: missing.length ? 'var(--yellow)' : 'var(--ink-3)', fontSize: 10 }}>{missing.length ? missing.join(' · ') : '—'}</td>
+                  <td style={{ borderBottom: '1px solid var(--line-soft)' }}>
                     <button className="btn sm" disabled={!paths.length} onClick={() => setDialogPaths(paths)}>↻ Refetch</button>
                   </td>
                 </tr>

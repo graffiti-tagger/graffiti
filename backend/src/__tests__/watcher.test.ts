@@ -102,3 +102,24 @@ test('an album folder is handed over only when none of its files is still changi
   expect(((proc.mock.calls[0] as unknown[])[0] as string[]).sort()).toEqual([done, copying])
   await fs.rm(dir, { recursive: true })
 })
+
+test('a WAV file is not handed over, and is reported once', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-inbox-'))
+  const wav = path.join(dir, 't.wav')
+  await fs.writeFile(wav, 'x')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const proc = vi.fn(async () => {})
+  const unsupported = vi.fn()
+  const cfg = { watchFolders: true, inboxPath: dir, watchIntervalSec: 10 } as never
+  const stop = startInboxWatcher(async () => cfg, proc, () => {}, () => {}, unsupported)
+  for (const ms of [0, 10_000, 10_000, 10_000]) {
+    await vi.advanceTimersByTimeAsync(ms)
+    await settle()
+  }
+  stop()
+  vi.useRealTimers()
+  expect(proc).not.toHaveBeenCalled()
+  expect(unsupported).toHaveBeenCalledTimes(1)
+  expect(unsupported).toHaveBeenCalledWith([wav])
+  await fs.rm(dir, { recursive: true })
+})

@@ -132,7 +132,7 @@ const TagManagerPanel = () => {
 
   if (!open) return (
     <div style={{ marginBottom: 20 }}>
-      <button className="btn sm" onClick={() => setOpen(true)}>Manage tags, groups & vocabularies…</button>
+      <button className="btn sm" onClick={() => setOpen(true)}>Manage tags & vocabularies…</button>
     </div>
   )
 
@@ -357,7 +357,6 @@ const SettingsView = ({ onAddMusic }) => {
     { id: "logging",    label: "Logging" },
     // Opens the event log page (/events) rather than a section here
     { id: "events",     label: "Events", path: "/events", marker: eventMarker },
-    { id: "appearance", label: "Appearance" },
   ]
 
   const placeholders = [...PATH_PLACEHOLDER_TAGS.map(t => t.placeholder), "%disc%", "%extension%"]
@@ -445,7 +444,6 @@ const SettingsView = ({ onAddMusic }) => {
               {section === "processing" && <>PROCESS<span style={{ color: "var(--yellow)" }}>ING</span></>}
               {section === "tags"       && <>TAG <span style={{ color: "var(--yellow)" }}>SETTINGS</span></>}
               {section === "tools"      && <>BACKEND <span style={{ color: "var(--cyan)" }}>TOOLS</span></>}
-              {section === "appearance" && <>LOOK & <span style={{ color: "var(--green)" }}>FEEL</span></>}
               {section === "logging"    && <>EVENT <span style={{ color: "var(--pink)" }}>LOG</span></>}
             </h1>
           </div>
@@ -473,9 +471,6 @@ const SettingsView = ({ onAddMusic }) => {
               </SettingRow>
               <SettingRow label="Inbox folder" hint="Staging area for incoming, unverified files.">
                 <PathField value={config.inboxPath} onChange={set("inboxPath")} mode="dir" />
-              </SettingRow>
-              <SettingRow label="Backup folder" hint="Originals copied here before any tag write.">
-                <PathField value={config.backupPath} onChange={set("backupPath")} mode="dir" />
               </SettingRow>
               <SettingRow label="Watch folders" hint="Auto-process new files dropped in the inbox (including subfolders).">
                 <Toggle on={config.watchFolders} onChange={set("watchFolders")} />
@@ -547,10 +542,7 @@ const SettingsView = ({ onAddMusic }) => {
                 </div>
               </div>
 
-              <SettingRow label="Sanitize illegal characters" hint="Replace : / \\ ? * etc. with safe equivalents." style={{ marginTop: 22 }}>
-                <Toggle on={config.sanitizeChars} onChange={set("sanitizeChars")} />
-              </SettingRow>
-              <SettingRow label="Lowercase extension" hint="e.g. .FLAC → .flac; when off, preserves the existing case.">
+              <SettingRow label="Lowercase extension" style={{ marginTop: 22 }} hint="e.g. .FLAC → .flac; when off, preserves the existing case.">
                 <Toggle on={config.lowercaseExtension} onChange={set("lowercaseExtension")} />
               </SettingRow>
               <SettingRow label="Pad track number to 2 digits" hint="03 instead of 3">
@@ -568,13 +560,6 @@ const SettingsView = ({ onAddMusic }) => {
                 <div style={{ fontSize: 12, color: "var(--ink-3)" }}>Metadata database used for tag lookups and release enrichment.</div>
               </div>
 
-              <SettingRow label="Server address" hint="Default: musicbrainz.org">
-                <input className="field" value={config.musicbrainz.server} onChange={e => setMb("server")(e.target.value)} />
-              </SettingRow>
-              <SettingRow label="Port" hint="Default: 443 (HTTPS)">
-                <input className="field" value={config.musicbrainz.port} onChange={e => setMb("port")(Number(e.target.value))} style={{ width: 120 }} />
-              </SettingRow>
-
               <div style={{ marginTop: 18, marginBottom: 12 }}>
                 <div className="label">Account (optional)</div>
                 <div style={{ fontSize: 12, color: "var(--ink-3)" }}>Required for accessing your MusicBrainz collections.</div>
@@ -586,17 +571,6 @@ const SettingsView = ({ onAddMusic }) => {
               <SettingRow label="Password">
                 <input type="password" className="field" value={config.musicbrainz.password} onChange={e => setMb("password")(e.target.value)} />
               </SettingRow>
-
-              <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-                <button className="btn">Test connection</button>
-                <button className="btn">Authorize OAuth…</button>
-                {config.musicbrainz.username && (
-                  <>
-                    <span style={{ flex: 1 }} />
-                    <span style={{ fontSize: 12, color: "var(--green)", alignSelf: "center" }}>● connected as {config.musicbrainz.username}</span>
-                  </>
-                )}
-              </div>
 
               {/* ── AcoustID ── */}
               <div style={{ marginTop: 32, paddingTop: 24, borderTop: "1px dashed var(--line)", marginBottom: 14 }}>
@@ -622,7 +596,7 @@ const SettingsView = ({ onAddMusic }) => {
                 </div>
               </div>
 
-              <SettingRow label="Start processing on add" hint="Automatically run the pipeline when files are added to the Inbox. Acceptance is always threshold-based regardless of this setting.">
+              <SettingRow label="Auto-process after adding" hint="Whether the &quot;Auto-process after adding&quot; box in Add Music starts ticked. You can still change it there each time.">
                 <Toggle on={config.autoProcess} onChange={set("autoProcess")} />
               </SettingRow>
 
@@ -817,14 +791,6 @@ const SettingsView = ({ onAddMusic }) => {
                   </div>
                 )
               })}
-            </div>
-          )}
-
-          {section === "appearance" && (
-            <div style={{ maxWidth: isMobile ? '100%' : 600 }}>
-              <SettingRow label="Use Tweaks panel" hint="Toggle the live tweaks panel from the toolbar.">
-                <span style={{ fontSize: 12, color: "var(--ink-3)" }}>Available via the Tweaks toggle in the toolbar.</span>
-              </SettingRow>
             </div>
           )}
 

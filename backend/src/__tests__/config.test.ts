@@ -51,7 +51,6 @@ describe('config — automatic modes', () => {
     await rm(join(tmpDir, 'config.json'), { force: true })
     const cfg = await readConfig()
     assert.equal(cfg.watchFolders, false)
-    assert.equal(cfg.musicbrainz.submitFingerprints, false)
     assert.equal(cfg.autoProcess, false)
   })
 
@@ -59,12 +58,10 @@ describe('config — automatic modes', () => {
     await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
       watchFolders: true,
       autoProcess: true,
-      musicbrainz: { submitFingerprints: true, acoustidUserKey: 'k' },
     }))
     const cfg = await readConfig()
     assert.equal(cfg.watchFolders, true)
     assert.equal(cfg.autoProcess, true)
-    assert.equal(cfg.musicbrainz.submitFingerprints, true)
   })
 })
 
@@ -138,12 +135,17 @@ describe('config — writeConfig / round-trip', () => {
 })
 
 describe('config — removed settings', () => {
-  test('an old config with submitFingerprints still loads, without it', async () => {
+  test('an old config with removed keys still loads, without those keys', async () => {
     await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
-      musicbrainz: { username: 'u', password: 'p', acoustidUserKey: 'k', submitFingerprints: true },
+      libraryPath: '/old/music',
+      backupPath: '/old/backup',
+      sanitizeChars: false,
+      musicbrainz: { server: 'mb.local', port: 5000, username: 'u', password: 'p', acoustidUserKey: 'k', submitFingerprints: true },
     }))
-    const cfg = await readConfig()
-    assert.equal(cfg.musicbrainz.acoustidUserKey, 'k')
-    assert.ok(!('submitFingerprints' in cfg.musicbrainz))
+    const cfg = await readConfig() as unknown as Record<string, unknown>
+    assert.equal(cfg.libraryPath, '/old/music')
+    assert.ok(!('backupPath' in cfg))
+    assert.ok(!('sanitizeChars' in cfg))
+    assert.deepEqual(cfg.musicbrainz, { username: 'u', password: 'p', acoustidUserKey: 'k' })
   })
 })

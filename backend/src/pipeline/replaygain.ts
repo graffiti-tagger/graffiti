@@ -2,6 +2,7 @@ import fs from 'fs/promises'
 import path from 'path'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
+import { isSupportedAudio } from '../audioFormats.js'
 
 const execFileP = promisify(execFile)
 
@@ -46,8 +47,6 @@ export function libraryReplayGainGroups(
   return byDir
 }
 
-const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a', '.aac', '.wav', '.aiff'])
-
 /**
  * Batch jobs: which files to scan together for album gain, keyed by folder.
  * Every audio file in the folder is included, not only the files processed
@@ -60,7 +59,7 @@ export async function albumGainGroups(paths: string[]): Promise<Map<string, stri
     let names: string[] = []
     try { names = await fs.readdir(dir) } catch { /* fall back to the given files */ }
     const audio = names
-      .filter(n => !n.startsWith('.') && AUDIO_EXTS.has(path.extname(n).toLowerCase()))
+      .filter(n => !n.startsWith('.') && isSupportedAudio(n))
       .sort()
       .map(n => path.join(dir, n))
     const given = paths.filter(p => path.dirname(p) === dir)

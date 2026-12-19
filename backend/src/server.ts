@@ -16,12 +16,13 @@ import { getVersion } from './version.js'
 import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
 import { initDrivers, driverFor } from './drivers/index.js'
 import { CliTagDriver } from './drivers/CliTagDriver.js'
-import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
+import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagVocabularyValue } from './db.js'
 import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
 import { toFileKeys, toLogicalTags } from './tagKeys.js'
 import { generateFingerprint } from './fingerprint.js'
+import { isSupportedAudio, SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
@@ -55,7 +56,7 @@ async function start() {
   setLogLevel(config.logLevel)
   log.info('system', `Graffiti ${getVersion()} started`, { details: {
     uid: process.getuid?.(), gid: process.getgid?.(), groups: process.getgroups?.(),
-    library: config.libraryPath, inbox: config.inboxPath, backup: config.backupPath, logLevel: getLogLevel(),
+    library: config.libraryPath, inbox: config.inboxPath, logLevel: getLogLevel(),
   } })
   for (const p of await folderProblems(config)) log.error('system', p.problem, { path: p.path })
 
@@ -134,8 +135,8 @@ async function start() {
     initDrivers(req.body.bins)
     setLogLevel(req.body.logLevel)
     if (before.logLevel !== req.body.logLevel && isLogLevel(req.body.logLevel)) log.info('settings', `Log level set to ${req.body.logLevel}`)
-    if (['libraryPath', 'inboxPath', 'backupPath'].some(k => before[k as keyof Config] !== req.body[k as keyof Config])) {
-      log.info('settings', 'Folders changed', { details: { library: req.body.libraryPath, inbox: req.body.inboxPath, backup: req.body.backupPath } })
+    if (['libraryPath', 'inboxPath'].some(k => before[k as keyof Config] !== req.body[k as keyof Config])) {
+      log.info('settings', 'Folders changed', { details: { library: req.body.libraryPath, inbox: req.body.inboxPath } })
       for (const p of await folderProblems(req.body)) log.error('settings', p.problem, { path: p.path })
     }
     reply.code(204).send()
@@ -372,12 +373,12 @@ async function start() {
 
   // --- Runtime tag schema management ---
 
-  app.put<{ Body: { key: string; label: string; group: string; sortOrder?: number; coreField?: boolean; gridDefault?: boolean; readOnly?: boolean; placeholder?: string | null; multi?: { vorbis: boolean; id3: boolean; mp4: boolean }; standard?: { vorbis: boolean; id3: boolean; mp4: boolean }; nativeKey?: { vorbis: string; id3: string; mp4: string }; notes?: string } }>('/api/tags/schema/definitions', async (req, reply) => {
+  app.put<{ Body: { key: string; label: string; group: string; sortOrder?: number; coreField?: boolean; gridDefault?: boolean; readOnly?: boolean; placeholder?: string | null; notes?: string } }>('/api/tags/schema/definitions', async (req, reply) => {
     const b = req.body
     if (!b?.key || !b?.label || !b?.group) return reply.code(400).send({ error: 'key, label, group required' })
     if (!getTagSchema(getDb()).groups.some(g => g.key === b.group)) return reply.code(400).send({ error: `unknown group "${b.group}"` })
     try {
-      upsertTagDefinition(getDb(), { key: b.key, label: b.label, group: b.group, sortOrder: b.sortOrder, coreField: b.coreField, gridDefault: b.gridDefault, readOnly: b.readOnly, placeholder: b.placeholder, multi: b.multi, standard: b.standard, nativeKey: b.nativeKey, notes: b.notes })
+      upsertTagDefinition(getDb(), { key: b.key, label: b.label, group: b.group, sortOrder: b.sortOrder, coreField: b.coreField, gridDefault: b.gridDefault, readOnly: b.readOnly, placeholder: b.placeholder, notes: b.notes })
     } catch (e) {
       if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
       throw e
@@ -394,33 +395,10 @@ async function start() {
     reply.code(204).send()
   })
 
-  app.put<{ Body: { key: string; label: string; sortOrder?: number } }>('/api/tags/schema/groups', async (req, reply) => {
-    const b = req.body
-    if (!b?.key || !b?.label) return reply.code(400).send({ error: 'key, label required' })
-    upsertTagGroup(getDb(), { key: b.key, label: b.label, sortOrder: b.sortOrder })
-    reply.code(204).send()
-  })
-
-  app.delete<{ Body: { key: string } }>('/api/tags/schema/groups', async (req, reply) => {
-    if (!req.body?.key) return reply.code(400).send({ error: 'key required' })
-    try { deleteTagGroup(getDb(), req.body.key) } catch (e) {
-      if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
-      throw e
-    }
-    reply.code(204).send()
-  })
-
   app.put<{ Body: { vocabKey: string; value: string } }>('/api/tags/schema/vocabularies', async (req, reply) => {
     const b = req.body
     if (!b?.vocabKey || !b?.value) return reply.code(400).send({ error: 'vocabKey, value required' })
     upsertTagVocabularyValue(getDb(), b.vocabKey, b.value)
-    reply.code(204).send()
-  })
-
-  app.delete<{ Body: { vocabKey: string; value: string } }>('/api/tags/schema/vocabularies', async (req, reply) => {
-    const b = req.body
-    if (!b?.vocabKey || !b?.value) return reply.code(400).send({ error: 'vocabKey, value required' })
-    deleteTagVocabularyValue(getDb(), b.vocabKey, b.value)
     reply.code(204).send()
   })
 
@@ -464,8 +442,6 @@ async function start() {
     const config = await readConfig()
     if (!config.inboxPath) return reply.code(400).send({ error: 'inboxPath not configured' })
 
-    const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a', '.aac', '.wav', '.aiff'])
-
     interface InboxEntry {
       name: string; path: string; type: 'file' | 'dir'; ext?: string; children?: InboxEntry[]
     }
@@ -482,9 +458,8 @@ async function start() {
           const children = await walk(fullPath)
           if (children.length) result.push({ name: e.name, path: fullPath, type: 'dir', children })
         } else {
-          const ext = path.extname(e.name).toLowerCase()
-          if (AUDIO_EXTS.has(ext))
-            result.push({ name: e.name, path: fullPath, type: 'file', ext: ext.slice(1) })
+          if (isSupportedAudio(e.name))
+            result.push({ name: e.name, path: fullPath, type: 'file', ext: path.extname(e.name).toLowerCase().slice(1) })
         }
       }
       return result.sort((a, b) => {
@@ -494,20 +469,6 @@ async function start() {
     }
 
     return { inboxPath: config.inboxPath, entries: await walk(config.inboxPath) }
-  })
-
-  app.post<{ Body: { paths: string[]; folderName: string } }>('/api/inbox/cluster', async (req, reply) => {
-    const { paths: filePaths, folderName } = req.body
-    if (!filePaths?.length || !folderName?.trim()) return reply.code(400).send({ error: 'paths and folderName required' })
-    const config = await readConfig()
-    const destDir = path.join(config.inboxPath, folderName.trim())
-    await fs.mkdir(destDir, { recursive: true })
-    const results = await Promise.allSettled(
-      filePaths.map(p => fs.rename(p, path.join(destDir, path.basename(p))))
-    )
-    const failed = results.filter(r => r.status === 'rejected') as PromiseRejectedResult[]
-    if (failed.length) return reply.code(500).send({ error: `Failed to move ${failed.length} file(s): ${failed[0].reason?.message}` })
-    reply.code(204).send()
   })
 
   // --- Inbox ingest ---
@@ -530,6 +491,7 @@ async function start() {
 
     const sendAndLog = (event: IngestEvent) => {
       if (event.phase === 'done') log.info('ingest', `Downloaded ${event.files.length} file(s) to the inbox`, { details: { url, files: event.files } })
+      if (event.phase === 'warning') log.warn('ingest', event.message, { details: { url } })
       if (event.phase === 'error') log.error('ingest', `Download failed: ${event.message}`, { details: { url } })
       send(event)
     }
@@ -538,7 +500,10 @@ async function start() {
       log.info('ingest', 'Downloading to the inbox', { details: { url } })
       await downloadUrlToInbox(url, config.inboxPath, sendAndLog)
     } catch (err: unknown) {
-      sendAndLog({ phase: 'error', message: (err as Error).message })
+      if (err instanceof UnsupportedFormatError) {
+        log.warn('ingest', `Download refused: ${err.message}`, { details: { url } })
+        send({ phase: 'error', message: err.message })
+      } else sendAndLog({ phase: 'error', message: (err as Error).message })
     } finally {
       if (!raw.writableEnded) raw.end()
     }
@@ -548,27 +513,33 @@ async function start() {
     const config = await readConfig()
     const files: string[] = []
     const errors: string[] = []
+    // Files left out on purpose (unsupported formats, zip limits); the rest went in
+    const warnings: string[] = []
 
     for await (const part of req.parts()) {
       if (part.type !== 'file') continue
       const ext = path.extname(part.filename).toLowerCase()
       try {
         if (ext === '.zip') {
-          const extracted = await saveUploadedZip(part.file, config.inboxPath, () => {})
+          const extracted = await saveUploadedZip(part.file, config.inboxPath, e => {
+            if (e.phase === 'warning') warnings.push(`${part.filename}: ${e.message}`)
+          })
           files.push(...extracted)
         } else {
           const saved = await saveUploadedFile(part.file, part.filename, config.inboxPath)
           if (saved) files.push(saved)
-          else { await part.file.resume(); errors.push(`${part.filename}: unsupported type`) }
+          else { await part.file.resume(); warnings.push(unsupportedFormatMessage(part.filename)) }
         }
       } catch (e: unknown) {
-        errors.push(`${part.filename}: ${(e as Error).message}`)
+        if (e instanceof UnsupportedFormatError) warnings.push(`${part.filename}: ${e.message}`)
+        else errors.push(`${part.filename}: ${(e as Error).message}`)
       }
     }
 
     if (files.length) log.info('ingest', `Uploaded ${files.length} file(s) to the inbox`, { details: { files } })
+    for (const w of warnings) log.warn('ingest', `Upload: ${w}`)
     for (const e of errors) log.error('ingest', `Upload failed: ${e}`)
-    return { files, errors }
+    return { files, errors, warnings }
   })
 
   // --- Inbox tag application ---
@@ -597,8 +568,8 @@ async function start() {
 
   // --- Inbox processing pipeline ---
 
-  app.post<{ Body: { paths: string[]; autoProcess?: boolean } }>('/api/inbox/process', async (req, reply) => {
-    const { paths, autoProcess } = req.body
+  app.post<{ Body: { paths: string[] } }>('/api/inbox/process', async (req, reply) => {
+    const { paths } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
 
     reply.hijack()
@@ -614,10 +585,7 @@ async function start() {
     }
 
     try {
-      const config = await readConfig()
-      // Per-session autoProcess override
-      const effectiveConfig = autoProcess !== undefined ? { ...config, autoProcess } : config
-      await processFiles(paths, effectiveConfig, send)
+      await processFiles(paths, await readConfig(), send)
     } catch (err: unknown) {
       send({ path: '', phase: 'error', error: (err as Error).message })
     } finally {
@@ -1528,6 +1496,7 @@ async function start() {
     },
     (msg, err) => log.error('watcher', `${msg}: ${err}`),
     paths => log.info('watcher', `${paths.length} new file(s) in the inbox; starting a job`, { path: paths.length ? path.dirname(paths[0]) : null, details: { files: paths } }),
+    paths => log.warn('watcher', `${paths.length} file(s) in the inbox can't be tagged and were left alone. Graffiti tags ${SUPPORTED_FORMATS_TEXT}`, { path: path.dirname(paths[0]), details: { files: paths } }),
   )
 
   await app.listen({ port: PORT, host: '0.0.0.0' })

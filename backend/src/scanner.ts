@@ -7,8 +7,8 @@ import { driverFor } from './drivers/index.js'
 import { computeHealth } from './pipeline/health.js'
 import { hasEmbeddedArt } from './pipeline/process.js'
 import { errorDetails, log } from './eventLog.js'
+import { isSupportedAudio } from './audioFormats.js'
 
-const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a'])
 
 export interface ScanResult {
   scanned: number
@@ -35,7 +35,7 @@ async function walkAudioFiles(dir: string): Promise<string[]> {
       const full = path.resolve(current, entry.name)
       if (entry.isDirectory()) {
         await walk(full)
-      } else if (AUDIO_EXTS.has(path.extname(entry.name).toLowerCase())) {
+      } else if (isSupportedAudio(entry.name)) {
         results.push(full)
       }
     }

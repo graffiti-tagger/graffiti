@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { makeTestDb } from './helpers.js'
 import {
   getTagSchema, getReadOnlyTagKeys, blockedReadOnlyKeys, upsertTagDefinition, deleteTagDefinition,
-  upsertTagGroup, deleteTagGroup,
 } from '../db.js'
 
 let db: ReturnType<typeof makeTestDb>
@@ -26,7 +25,7 @@ describe('saving a tag from Settings only changes what the form edits', () => {
   })
 })
 
-describe('built-in tags and groups', () => {
+describe('built-in tags', () => {
   test('a built-in tag cannot be deleted (it would come straight back)', () => {
     assert.throws(() => deleteTagDefinition(db, 'title'), /built-in/i)
     assert.ok(tag('title'))
@@ -36,15 +35,6 @@ describe('built-in tags and groups', () => {
     upsertTagDefinition(db, { key: 'mood_custom', label: 'Mood', group: tag('title')!.group, placeholder: null })
     deleteTagDefinition(db, 'mood_custom')
     assert.equal(tag('mood_custom'), undefined)
-  })
-
-  test('a group still used by tags cannot be deleted', () => {
-    upsertTagGroup(db, { key: 'mine', label: 'Mine' })
-    upsertTagDefinition(db, { key: 'foo', label: 'Foo', group: 'mine', placeholder: null })
-    assert.throws(() => deleteTagGroup(db, 'mine'), /in use/i)
-    deleteTagDefinition(db, 'foo')
-    deleteTagGroup(db, 'mine')
-    assert.ok(!getTagSchema(db).groups.some(g => g.key === 'mine'))
   })
 })
 
@@ -60,5 +50,18 @@ describe('read-only tags cannot be written under another name or case', () => {
   test('aliases and upper case are blocked', () => {
     assert.deepEqual(blockedReadOnlyKeys(db, ['ACOUSTID_FINGERPRINT', 'encoded_by', 'Encoder', 'title']),
       ['ACOUSTID_FINGERPRINT', 'encoded_by', 'Encoder'])
+  })
+})
+
+describe('per-format tag settings are not part of the schema', () => {
+  test('tags carry no nativeKey, multi or standard, even from rows that stored them', () => {
+    db.prepare(
+      "INSERT INTO tag_definitions (key, label, group_key, sort_order, placeholder, multi_json, standard_json, native_json) VALUES ('old_custom', 'Old', 'content', 999, NULL, ?, ?, ?)"
+    ).run('{"vorbis":true}', '{"vorbis":false}', '{"vorbis":"OLD_CUSTOM"}')
+    upsertTagDefinition(db, { key: 'new_custom', label: 'New', group: 'content', placeholder: null })
+    for (const t of getTagSchema(db).tags) {
+      for (const field of ['nativeKey', 'multi', 'standard']) assert.ok(!(field in t), `${t.key} has ${field}`)
+    }
+    assert.ok(tag('old_custom'))
   })
 })

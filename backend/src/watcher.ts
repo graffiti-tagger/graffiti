@@ -1,6 +1,7 @@
 import fs from 'fs/promises'
 import path from 'path'
 import type { Config } from './config.js'
+import { isSupportedAudio, isUnsupportedAudio } from './audioFormats.js'
 
 export const WATCH_INTERVAL_MS = 15_000
 
@@ -9,23 +10,24 @@ export function intervalMsFor(cfg: Pick<Config, 'watchIntervalSec'>): number {
   if (!Number.isFinite(sec) || sec <= 0) return WATCH_INTERVAL_MS
   return Math.min(3600, Math.max(5, sec)) * 1000
 }
-const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a', '.aac', '.wav', '.aiff'])
 
-async function walkAudio(dir: string, out: Map<string, string> = new Map()): Promise<Map<string, string>> {
+// Supported audio files (path -> size:mtime), and audio files Graffiti can't tag
+async function walkAudio(dir: string, out: Map<string, string> = new Map(), unsupported: string[] = []): Promise<{ audio: Map<string, string>; unsupported: string[] }> {
   let entries: import('fs').Dirent[]
-  try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return out }
+  try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return { audio: out, unsupported } }
   for (const e of entries) {
     if (e.name.startsWith('.')) continue
     const full = path.join(dir, e.name)
-    if (e.isDirectory()) await walkAudio(full, out)
-    else if (AUDIO_EXTS.has(path.extname(e.name).toLowerCase())) {
+    if (e.isDirectory()) await walkAudio(full, out, unsupported)
+    else if (isUnsupportedAudio(e.name)) unsupported.push(full)
+    else if (isSupportedAudio(e.name)) {
       try {
         const st = await fs.stat(full)
         out.set(full, `${st.size}:${st.mtimeMs}`)
       } catch { /* vanished */ }
     }
   }
-  return out
+  return { audio: out, unsupported }
 }
 
 // Polls the inbox recursively. A file is handed to `process` once while it
@@ -40,9 +42,12 @@ export function startInboxWatcher(
   warn: (msg: string, err: string) => void,
   /** Called with the files about to be handed to `process`. */
   onHandOver: (paths: string[]) => void = () => {},
+  /** Called once with audio files in the inbox that Graffiti can't tag. */
+  onUnsupported: (paths: string[]) => void = () => {},
 ): () => void {
   const pending = new Map<string, string>() // path -> signature last seen
   const handled = new Set<string>()          // paths already handed over
+  const reported = new Set<string>()         // unsupported paths already reported
 
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -53,7 +58,14 @@ export function startInboxWatcher(
       const cfg = await getConfig()
       delay = intervalMsFor(cfg)
       if (!cfg.watchFolders || !cfg.inboxPath) { pending.clear(); return }
-      const current = await walkAudio(cfg.inboxPath)
+      const { audio: current, unsupported } = await walkAudio(cfg.inboxPath)
+      const unsupportedNow = new Set(unsupported)
+      for (const p of [...reported]) if (!unsupportedNow.has(p)) reported.delete(p)
+      const newlyUnsupported = unsupported.filter(p => !reported.has(p))
+      if (newlyUnsupported.length) {
+        for (const p of newlyUnsupported) reported.add(p)
+        onUnsupported(newlyUnsupported)
+      }
 
       for (const p of [...handled]) if (!current.has(p)) handled.delete(p)
       for (const p of [...pending.keys()]) if (!current.has(p)) pending.delete(p)

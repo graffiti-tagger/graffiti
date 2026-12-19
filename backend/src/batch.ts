@@ -90,7 +90,7 @@ async function run(job: BatchJob, paths: string[], config: Config, opts: BatchOp
       else if (e.phase === 'needs-review') { job.processed++; job.needsReview.push(e.path) }
       else if (e.phase === 'error') { job.processed++; job.failed.push({ path: e.path, error: e.error ?? 'processing failed' }) }
     }
-    await processFiles(paths, { ...config, autoProcess: true }, onEvent)
+    await processFiles(paths, config, onEvent)
 
     let toPromote = ready
     if (opts.replaygain && ready.length) {
