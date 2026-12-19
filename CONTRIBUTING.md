@@ -11,7 +11,7 @@ Check your PR against these rules:
 - **The user's tags are the source of truth.** MusicBrainz and AcoustID are helpers that suggest tags. They are never the authority.
 - **Health means missing mandatory tags.** The user chooses which tags are mandatory (Settings → Tag policy). A tag that differs from MusicBrainz is not a health problem. If we ever show "differs from MusicBrainz" as a problem, it is behind a setting that is off by default.
 - **Show changes before writing them.** Nothing overwrites a tag the user already has without showing them the change first. Filling in a tag that is empty is fine; replacing one needs a preview or a review step.
-- **Automatic modes are opt-in.** Anything that writes tags or moves files without the user looking first is off by default: watch folder processing, background ReplayGain and promote, automatic refetch, submitting fingerprints to AcoustID, and anything like them. Changing such a default must not change a setting an existing user has already saved.
+- **Automatic modes are opt-in.** Anything that writes tags or moves files without the user looking first is off by default: processing files as soon as they are added, watch folder processing, background ReplayGain and promote, automatic refetch, submitting fingerprints to AcoustID, and anything like them. Changing such a default must not change a setting an existing user has already saved.
 - **No unfinished features in the UI.** If something isn't implemented, don't show a button, tab or setting for it. Write it up in [ROADMAP.md](ROADMAP.md) instead.
 - **One UI, no appearance knobs.** Don't add settings for themes, colours, density or other preferences about how the app looks. Make the one UI work well, on desktop and mobile.
 

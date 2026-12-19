@@ -27,7 +27,7 @@ describe('config — readConfig', () => {
     assert.ok(cfg.libraryPath, 'libraryPath should have a default')
     assert.ok(cfg.inboxPath, 'inboxPath should have a default')
     assert.ok(cfg.bins.metaflac, 'bins.metaflac should have a default')
-    assert.equal(cfg.autoProcess, true)
+    assert.equal(cfg.autoProcess, false)
     assert.equal(cfg.batchFlac, true)
     assert.equal(cfg.replaygainStandard, 'r128')
     assert.equal(cfg.acoustidConfidenceThreshold, 0.85)
@@ -40,7 +40,7 @@ describe('config — readConfig', () => {
     assert.equal(cfg.libraryPath, '/custom/music')
     assert.equal(cfg.batchFlac, false)
     // defaults for unset keys are preserved
-    assert.equal(cfg.autoProcess, true)
+    assert.equal(cfg.autoProcess, false)
   })
 })
 
@@ -52,15 +52,18 @@ describe('config — automatic modes', () => {
     const cfg = await readConfig()
     assert.equal(cfg.watchFolders, false)
     assert.equal(cfg.musicbrainz.submitFingerprints, false)
+    assert.equal(cfg.autoProcess, false)
   })
 
   test('stay on in a saved config that turned them on', async () => {
     await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
       watchFolders: true,
+      autoProcess: true,
       musicbrainz: { submitFingerprints: true, acoustidUserKey: 'k' },
     }))
     const cfg = await readConfig()
     assert.equal(cfg.watchFolders, true)
+    assert.equal(cfg.autoProcess, true)
     assert.equal(cfg.musicbrainz.submitFingerprints, true)
   })
 })
