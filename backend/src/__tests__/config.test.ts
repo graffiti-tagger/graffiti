@@ -192,6 +192,35 @@ describe('config — corrupt config.json', () => {
     assert.equal((await corruptCopies()).length, before + 1)
   })
 
+  test('does not block a library folder set by GT_LIBRARY_PATH', async () => {
+    const orig = process.env.GT_LIBRARY_PATH
+    process.env.GT_LIBRARY_PATH = '/env/music'
+    try {
+      const broken = '{"libraryPath": "/from/env/case", '
+      await writeFile(join(tmpDir, 'config.json'), broken)
+      const before = (await corruptCopies()).length
+      const cfg = await readConfig()
+      assert.equal(cfg.libraryPath, '/env/music')
+      assert.equal(configReadError(cfg), null)
+      // Still logged and copied aside
+      assert.equal((await corruptCopies()).length, before + 1)
+    } finally {
+      if (orig === undefined) delete process.env.GT_LIBRARY_PATH
+      else process.env.GT_LIBRARY_PATH = orig
+    }
+  })
+
+  test('blocks a library folder that is a built-in default', async () => {
+    const orig = process.env.GT_LIBRARY_PATH
+    delete process.env.GT_LIBRARY_PATH
+    try {
+      await writeFile(join(tmpDir, 'config.json'), '{"libraryPath": "/builtin/case", ')
+      assert.match(configReadError(await readConfig()) ?? '', /not valid JSON/)
+    } finally {
+      if (orig !== undefined) process.env.GT_LIBRARY_PATH = orig
+    }
+  })
+
   test('strict reads still throw', async () => {
     await writeFile(join(tmpDir, 'config.json'), '{not json')
     await assert.rejects(readConfig({ strict: true }), SyntaxError)

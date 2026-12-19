@@ -156,14 +156,25 @@ function migrateTagSettings(saved: Record<string, unknown>): void {
   }
 }
 
-// Configs that readConfig built from defaults because config.json exists but
-// could not be read or parsed, with the reason. Their folders are not the
-// user's, so scan, rebuild and organize must not run on them.
-const failedReads = new WeakMap<Config, string>()
+// Folders that environment variables can set. A value from one of these is
+// the user's choice, not a built-in default.
+const FOLDER_ENV = { libraryPath: 'GT_LIBRARY_PATH', inboxPath: 'GT_INBOX_PATH', backupPath: 'GT_BACKUP_PATH' } as const
+type Folder = keyof typeof FOLDER_ENV
 
-/** Why `config` holds defaults after a failed read of config.json, or null if it does not. */
-export function configReadError(config: Config): string | null {
-  return failedReads.get(config) ?? null
+// Configs that readConfig built from defaults because config.json exists but
+// could not be read or parsed: the reason, and the folders that hold built-in
+// defaults (not set by environment variables). Scan, rebuild and organize must
+// not run on those folders.
+const failedReads = new WeakMap<Config, { reason: string; builtIn: Set<Folder> }>()
+
+/**
+ * Why `folder` of `config` must not be used: config.json could not be read and
+ * the folder is a built-in default. Null when the read worked or the folder
+ * was set by its environment variable.
+ */
+export function configReadError(config: Config, folder: Folder = 'libraryPath'): string | null {
+  const failed = failedReads.get(config)
+  return failed?.builtIn.has(folder) ? failed.reason : null
 }
 
 // Contents of config.json already copied aside, so each bad version is
@@ -176,7 +187,7 @@ async function keepCorruptCopy(p: string, raw: string): Promise<void> {
   const dest = `${p}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
   await fs.writeFile(dest, raw, { flag: 'wx' })
   copiedAside.add(raw)
-  log.error('config', `config.json could not be parsed; a copy was saved as ${path.basename(dest)}. Default settings are in use until settings are saved; scan, rebuild and organize are disabled.`, { path: p })
+  log.error('config', `config.json could not be parsed; a copy was saved as ${path.basename(dest)}. Default settings are in use until settings are saved; scan, rebuild and organize are disabled unless GT_LIBRARY_PATH sets the library folder.`, { path: p })
 }
 
 export async function readConfig(options: { strict?: boolean } = {}): Promise<Config> {
@@ -208,7 +219,13 @@ export async function readConfig(options: { strict?: boolean } = {}): Promise<Co
 }
 
 function markFailed(config: Config, reason: string): Config {
-  failedReads.set(config, `${reason}. Fix the file or save Settings, then try again.`)
+  const builtIn = new Set<Folder>()
+  for (const [folder, env] of Object.entries(FOLDER_ENV) as [Folder, string][]) {
+    const fromEnv = process.env[env]
+    if (fromEnv) config[folder] = fromEnv
+    else builtIn.add(folder)
+  }
+  failedReads.set(config, { reason: `${reason}. Fix the file or save Settings, then try again.`, builtIn })
   return config
 }
 

@@ -1115,7 +1115,8 @@ async function start() {
   app.get('/api/library/rebuild/status', async () => rebuildStatus)
 
   // When config.json could not be read, readConfig returns defaults (such as
-  // ~/Music). Scan, rebuild and organize must not run against those folders.
+  // ~/Music). Scan, rebuild and organize only use the library folder, and must
+  // not run on it when it is a built-in default (GT_LIBRARY_PATH unset).
   function refuseOnConfigReadError(config: Config, action: string): string | null {
     const readError = configReadError(config)
     if (readError) log.error(action === 'Organize' ? 'organize' : 'scan', `${action} refused: settings could not be read`, { details: { error: readError } })
