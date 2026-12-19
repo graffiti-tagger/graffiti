@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3'
 import { logicalTagKey } from './tagKeys.js'
+import { ensureEventTable } from './eventLog.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -104,6 +105,7 @@ function migrate(db: Database.Database): void {
     ORDER BY health_score ASC;
   `)
   // Additive migrations for existing databases
+  ensureEventTable(db)
   try { db.exec(`ALTER TABLE tracks ADD COLUMN file_birthtime INTEGER`) } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE tracks ADD COLUMN health_score INTEGER`) } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE tracks ADD COLUMN has_cover_art INTEGER`) } catch { /* already exists */ }

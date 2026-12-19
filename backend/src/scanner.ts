@@ -6,6 +6,7 @@ import { readConfig } from './config.js'
 import { driverFor } from './drivers/index.js'
 import { computeHealth } from './pipeline/health.js'
 import { hasEmbeddedArt } from './pipeline/process.js'
+import { errorDetails, log } from './eventLog.js'
 
 const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a'])
 
@@ -148,7 +149,7 @@ export async function scanLibrary(
       durationMap = durations
       coverArtMap = new Map(artResults)
     } catch (err) {
-      console.error(`Scan error in ${path.dirname(toScan[0])}:`, err)
+      log.error('library', `Could not scan files in ${path.dirname(toScan[0])}`, { path: path.dirname(toScan[0]), details: errorDetails(err) })
       result.errors += toScan.length
       continue
     }

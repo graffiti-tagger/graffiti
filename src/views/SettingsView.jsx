@@ -350,6 +350,7 @@ const SettingsView = ({ onAddMusic }) => {
     { id: "processing", label: "Processing" },
     { id: "tags",       label: "Tags" },
     { id: "tools",      label: "Backend Tools" },
+    { id: "logging",    label: "Logging" },
     { id: "appearance", label: "Appearance" },
   ]
 
@@ -436,8 +437,25 @@ const SettingsView = ({ onAddMusic }) => {
               {section === "tags"       && <>TAG <span style={{ color: "var(--yellow)" }}>SETTINGS</span></>}
               {section === "tools"      && <>BACKEND <span style={{ color: "var(--cyan)" }}>TOOLS</span></>}
               {section === "appearance" && <>LOOK & <span style={{ color: "var(--green)" }}>FEEL</span></>}
+              {section === "logging"    && <>EVENT <span style={{ color: "var(--pink)" }}>LOG</span></>}
             </h1>
           </div>
+
+          {section === "logging" && (
+            <div style={{ maxWidth: isMobile ? '100%' : 720 }}>
+              <SettingRow label="Log level" hint="Lowest level kept in the event log (Events in the top bar). Info records imports, promotes and jobs; Debug adds every pipeline step and is meant for tracking down a problem.">
+                <select className="field" value={config.logLevel ?? "info"} onChange={e => set("logLevel")(e.target.value)}>
+                  <option value="debug">Debug</option>
+                  <option value="info">Info</option>
+                  <option value="warn">Warning</option>
+                  <option value="error">Error</option>
+                </select>
+              </SettingRow>
+              <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 12 }}>
+                Events are kept for 30 days, up to the newest 50,000. They are also written to the container log (<code>docker logs</code>).
+              </div>
+            </div>
+          )}
 
           {section === "folders" && (
             <div style={{ maxWidth: isMobile ? '100%' : 760 }}>

@@ -2,6 +2,29 @@ import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useAppVersion } from '../hooks/useAppVersion.js'
+import { lastSeenEventId, markerTone } from '../data/events.js'
+
+// Errors or warnings logged since the user last opened Events
+const useEventMarker = () => {
+  const [tone, setTone] = React.useState(null)
+  React.useEffect(() => {
+    let cancelled = false
+    const check = () => fetch(`/api/events/summary?after=${lastSeenEventId()}`)
+      .then(r => r.json()).then(s => { if (!cancelled) setTone(markerTone(s)) }).catch(() => {})
+    check()
+    const id = setInterval(check, 30_000)
+    window.addEventListener('gt:events-seen', check)
+    return () => { cancelled = true; clearInterval(id); window.removeEventListener('gt:events-seen', check) }
+  }, [])
+  return tone
+}
+
+const Marker = ({ tone }) => tone ? (
+  <span title={tone === 'error' ? 'New errors in the event log' : 'New warnings in the event log'} style={{
+    display: 'inline-block', width: 7, height: 7, borderRadius: '50%', marginLeft: 6, verticalAlign: 'middle',
+    background: tone === 'error' ? 'var(--pink)' : 'var(--yellow)',
+  }} />
+) : null
 
 export const Wordmark = ({ size = 22, tilt = -2 }) => (
   <span className="wordmark" style={{ fontSize: size, transform: `rotate(${tilt}deg)`, lineHeight: 1 }}>
@@ -74,7 +97,7 @@ const NavDrawer = ({ items, active, onClose, pendingCount, onCommit, onAddMusic,
               cursor: 'pointer',
               userSelect: 'none',
             }}
-          >{it.label}</div>
+          >{it.label}<Marker tone={it.marker} /></div>
         ))}
       </div>
 
@@ -98,11 +121,13 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const [drawerOpen, setDrawerOpen] = React.useState(false)
+  const eventMarker = useEventMarker()
 
   const items = [
     { id: "dashboard", label: "Dashboard", path: "/dashboard" },
     { id: "tree",      label: "Library",   path: "/tree" },
     { id: "grid",      label: "Grid",      path: "/grid" },
+    { id: "events",    label: "Events",    path: "/events", marker: active === "events" ? null : eventMarker },
     { id: "settings",  label: "Settings",  path: "/settings" },
   ]
 
@@ -177,7 +202,7 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
             border: it.id === active ? "1.5px solid var(--ink)" : "1.5px solid transparent",
             boxShadow: it.id === active ? "2px 2px 0 var(--pink)" : "none",
             cursor: "pointer",
-          }}>{it.label}</span>
+          }}>{it.label}<Marker tone={it.marker} /></span>
         ))}
       </div>
       <div style={{ flex: 1 }} />

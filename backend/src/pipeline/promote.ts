@@ -6,6 +6,7 @@ import { driverFor } from '../drivers/index.js'
 import { getDb, moveTrackSideRows, removeTracksByPaths } from '../db.js'
 import { rescanFile } from '../scanner.js'
 import { fixOwnership } from '../privileges.js'
+import { errorDetails, log } from '../eventLog.js'
 
 const tagText = (tags: Record<string, string | string[]>, k: string): string => {
   const v = tags[k]
@@ -167,6 +168,7 @@ export async function promoteFiles(
       planned.push({ filePath, driver, destPath: libraryDestination(filePath, tags, config) })
     } catch (err: unknown) {
       errors.push({ path: filePath, error: (err as Error).message })
+      log.error('promote', `Not moved to the library: could not read its tags: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
     }
   }
   const sharing = new Map<string, number>()
@@ -175,31 +177,36 @@ export async function promoteFiles(
   for (const { filePath, driver, destPath } of planned) {
     const count = sharing.get(path.resolve(destPath)) ?? 0
     if (count > 1) {
-      errors.push({
-        path: filePath,
-        error: `${count} files in this batch would be saved as ${destPath}. ` +
-          'Add %disc% (or another tag that tells them apart) to the path template, or correct their tags.',
-      })
+      const error = `${count} files in this batch would be saved as ${destPath}. ` +
+        'Add %disc% (or another tag that tells them apart) to the path template, or correct their tags.'
+      errors.push({ path: filePath, error })
+      log.error('promote', 'Not moved to the library: another file in this batch has the same library path', { path: filePath, details: { error, destination: destPath } })
       continue
     }
     try {
       const createdRoot = await fs.mkdir(path.dirname(destPath), { recursive: true })
       const { sourceNotRemoved } = await moveWithoutOverwrite(filePath, destPath, { copy: copy.has(filePath) })
       if (sourceNotRemoved) {
-        warnings.push({ path: filePath, warning: `Moved to ${destPath}, but the original could not be removed from the inbox: ${sourceNotRemoved}` })
+        const warning = `Moved to ${destPath}, but the original could not be removed from the inbox: ${sourceNotRemoved}`
+        warnings.push({ path: filePath, warning })
+        log.warn('promote', warning, { path: filePath, details: { destination: destPath, error: sourceNotRemoved } })
       }
       fixOwnership(destPath, createdRoot)
       await rescanFile(destPath, driver)
       removeTracksByPaths(getDb(), [filePath])
       moveTrackSideRows(getDb(), filePath, destPath)
       promoted.push(destPath)
+      log.info('promote', 'Moved to the library', { path: destPath, details: { from: filePath } })
     } catch (err: unknown) {
       errors.push({ path: filePath, error: (err as Error).message })
+      log.error('promote', `Not moved to the library: ${(err as Error).message}`, { path: filePath, details: { ...errorDetails(err), destination: destPath } })
     }
   }
 
-  if (promoted.length > 0 && errors.length > 0) {
-    console.warn(`promoteFiles: ${promoted.length} promoted, ${errors.length} failed`)
+  if (filePaths.length > 1 || errors.length) {
+    const summary = `${promoted.length} of ${filePaths.length} files promoted`
+    if (errors.length) log.warn('promote', `${summary}; ${errors.length} left in the inbox`, { details: { failed: errors.map(e => e.path) } })
+    else log.info('promote', summary)
   }
 
   // Remove empty inbox subdirectories left behind after promotion

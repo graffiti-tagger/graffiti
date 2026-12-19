@@ -215,6 +215,10 @@ test('promote indexes a file whose original could not be removed, with a warning
   assert.equal(result.warnings[0].path, incoming)
   assert.match(result.warnings[0].warning, /could not be removed.*EACCES/i)
   assert.ok(getDb().prepare('SELECT 1 FROM tracks WHERE path = ?').get(dest), 'the library copy is indexed')
+  const { queryEvents } = await import('../../eventLog.js')
+  const note = queryEvents(getDb(), { source: 'promote', limit: 50 }).events.find(e => e.path === incoming)
+  assert.equal(note?.level, 'warn', 'the original left behind is a warning in the event log')
+  assert.match(note?.message ?? '', /could not be removed from the inbox.*EACCES/)
 })
 
 test('promote can copy chosen files and leave their originals', async t => {
@@ -229,4 +233,29 @@ test('promote can copy chosen files and leave their originals', async t => {
   assert.deepEqual(result.warnings, [], 'a copy that keeps its original is not worth a warning')
   assert.ok(await exists(kept), 'the copied file stays in the inbox')
   assert.ok(!(await exists(moved)), 'the moved file left the inbox')
+})
+
+test('promote records each file it moved or left behind in the event log', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { queryEvents } = await import('../../eventLog.js')
+  const { library, config, inboxFlac } = await promoteFixture(t)
+  const existing = join(library, 'Artist', 'Taken.flac')
+  await mkdir(join(library, 'Artist'), { recursive: true })
+  await writeFile(existing, 'the library copy')
+  const moved = await inboxFlac('log-moved.flac', 'Logged')
+  const refused = await inboxFlac('log-refused.flac', 'Taken')
+  const before = queryEvents(getDb(), { limit: 1 }).events[0]?.id ?? 0
+
+  await promoteFiles([moved, refused], config)
+
+  const events = queryEvents(getDb(), { source: 'promote', limit: 50 }).events.filter(e => e.id > before)
+  const left = events.find(e => e.path === refused)
+  assert.ok(left, 'the file left in the inbox is in the log')
+  assert.equal(left.level, 'error')
+  assert.match(left.message, /not moved/i)
+  assert.match(String(left.details?.error), /already exists/)
+  const done = events.find(e => e.path === join(library, 'Artist', 'Logged.flac'))
+  assert.equal(done?.level, 'info')
+  assert.equal(done?.details?.from, moved)
+  assert.ok(events.some(e => e.level === 'warn' && /1 of 2 files promoted/.test(e.message)), 'a summary when some files failed')
 })

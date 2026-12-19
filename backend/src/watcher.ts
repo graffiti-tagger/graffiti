@@ -38,6 +38,8 @@ export function startInboxWatcher(
   getConfig: () => Promise<Config>,
   process: (paths: string[], cfg: Config) => Promise<unknown>,
   warn: (msg: string, err: string) => void,
+  /** Called with the files about to be handed to `process`. */
+  onHandOver: (paths: string[]) => void = () => {},
 ): () => void {
   const pending = new Map<string, string>() // path -> signature last seen
   const handled = new Set<string>()          // paths already handed over
@@ -66,6 +68,7 @@ export function startInboxWatcher(
       const ready = stable.filter(p => !changingDirs.has(path.dirname(p)))
       if (ready.length === 0) return
       for (const p of ready) { handled.add(p); pending.delete(p) }
+      onHandOver(ready)
       await process(ready, cfg)
     } catch (e) {
       warn('inbox-watch: processing failed', (e as Error).message)

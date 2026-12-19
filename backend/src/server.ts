@@ -38,6 +38,8 @@ import { fetchReleaseTracklist, lookupRecording, lookupReleasesText } from './pi
 import { fetchCoverArt } from './pipeline/coverart.js'
 import { startInboxWatcher } from './watcher.js'
 import { applyPuidPgid } from './privileges.js'
+import { log, setLogLevel, getLogLevel, errorDetails, isLogLevel, queryEvents, eventSources, clearEvents, errorsSince } from './eventLog.js'
+import { folderProblems } from './folderAccess.js'
 import multipart from '@fastify/multipart'
 
 const PORT = Number(process.env.PORT ?? 3001)
@@ -51,8 +53,18 @@ async function start() {
   applyPuidPgid()
   const config = await readConfig()
   initDrivers(config.bins)
+  setLogLevel(config.logLevel)
+  log.info('system', `Graffiti ${getVersion()} started`, { details: {
+    uid: process.getuid?.(), gid: process.getgid?.(), groups: process.getgroups?.(),
+    library: config.libraryPath, inbox: config.inboxPath, backup: config.backupPath, logLevel: getLogLevel(),
+  } })
+  for (const p of await folderProblems(config)) log.error('system', p.problem, { path: p.path })
 
   const app = Fastify({ logger: true })
+  // Any request that fails with an unexpected error is in the event log
+  app.addHook('onError', async (req, _reply, err) => {
+    log.error('api', `${req.method} ${req.url.split('?')[0]} failed: ${err.message}`, { details: errorDetails(err) })
+  })
   await app.register(cors, { origin: true })
   await app.register(multipart, { limits: { fileSize: 2 * 1024 * 1024 * 1024 } })
 
@@ -118,8 +130,39 @@ async function start() {
   app.get('/api/settings', async () => readConfig())
 
   app.put<{ Body: Config }>('/api/settings', async (req, reply) => {
+    const before = await readConfig()
     await writeConfig(req.body)
     initDrivers(req.body.bins)
+    setLogLevel(req.body.logLevel)
+    if (before.logLevel !== req.body.logLevel && isLogLevel(req.body.logLevel)) log.info('settings', `Log level set to ${req.body.logLevel}`)
+    if (['libraryPath', 'inboxPath', 'backupPath'].some(k => before[k as keyof Config] !== req.body[k as keyof Config])) {
+      log.info('settings', 'Folders changed', { details: { library: req.body.libraryPath, inbox: req.body.inboxPath, backup: req.body.backupPath } })
+      for (const p of await folderProblems(req.body)) log.error('settings', p.problem, { path: p.path })
+    }
+    reply.code(204).send()
+  })
+
+  // --- Event log ---
+
+  app.get<{ Querystring: { level?: string; source?: string; q?: string; before?: string; limit?: string } }>('/api/events', async req => {
+    const { level, source, q, before, limit } = req.query
+    return queryEvents(getDb(), {
+      minLevel: isLogLevel(level) ? level : undefined,
+      source: source || undefined,
+      q: q || undefined,
+      before: before ? Number(before) : undefined,
+      limit: limit ? Number(limit) : undefined,
+    })
+  })
+
+  app.get('/api/events/sources', async () => ({ sources: eventSources(getDb()) }))
+
+  // New errors/warnings since the user last looked at the log (for the nav marker)
+  app.get<{ Querystring: { after?: string } }>('/api/events/summary', async req => errorsSince(getDb(), Number(req.query.after) || 0))
+
+  app.delete('/api/events', async (_req, reply) => {
+    clearEvents(getDb())
+    log.info('system', 'Event log cleared')
     reply.code(204).send()
   })
 
@@ -486,11 +529,17 @@ async function start() {
       if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(event)}\n\n`)
     }
 
+    const sendAndLog = (event: IngestEvent) => {
+      if (event.phase === 'done') log.info('ingest', `Downloaded ${event.files.length} file(s) to the inbox`, { details: { url, files: event.files } })
+      if (event.phase === 'error') log.error('ingest', `Download failed: ${event.message}`, { details: { url } })
+      send(event)
+    }
     try {
       const config = await readConfig()
-      await downloadUrlToInbox(url, config.inboxPath, send)
+      log.info('ingest', 'Downloading to the inbox', { details: { url } })
+      await downloadUrlToInbox(url, config.inboxPath, sendAndLog)
     } catch (err: unknown) {
-      send({ phase: 'error', message: (err as Error).message })
+      sendAndLog({ phase: 'error', message: (err as Error).message })
     } finally {
       if (!raw.writableEnded) raw.end()
     }
@@ -518,6 +567,8 @@ async function start() {
       }
     }
 
+    if (files.length) log.info('ingest', `Uploaded ${files.length} file(s) to the inbox`, { details: { files } })
+    for (const e of errors) log.error('ingest', `Upload failed: ${e}`)
     return { files, errors }
   })
 
@@ -613,6 +664,7 @@ async function start() {
     const total = [...byDir.values()].reduce((n, g) => n + g.length, 0)
     rgBatchStatus = { running: total > 0, total, done: 0, failed: 0, errors: [] }
     if (total === 0) return { ok: true, total }
+    log.info('replaygain', `Library ReplayGain started (${scope}): ${total} files`)
     void (async () => {
       for (const group of byDir.values()) {
         try {
@@ -623,9 +675,13 @@ async function start() {
         } catch (err: unknown) {
           rgBatchStatus.failed += group.length
           if (rgBatchStatus.errors.length < 20) rgBatchStatus.errors.push(`${path.dirname(group[0])}: ${(err as Error).message}`)
+          log.error('replaygain', `ReplayGain failed: ${(err as Error).message}`, { path: path.dirname(group[0]), details: errorDetails(err) })
         }
       }
       rgBatchStatus.running = false
+      const rgSummary = `Library ReplayGain finished: ${rgBatchStatus.done} done, ${rgBatchStatus.failed} failed`
+      if (rgBatchStatus.failed) log.warn('replaygain', rgSummary)
+      else log.info('replaygain', rgSummary)
     })()
     return { ok: true, total }
   })
@@ -676,7 +732,7 @@ async function start() {
           matchedPaths.push(filePath)
         } else if (canSubmit) {
           await submitAcoustID(fp.fingerprint, fp.duration, ACOUSTID_APP_KEY, userKey).catch(e =>
-            console.warn(`AcoustID submit failed for ${filePath}: ${e.message}`)
+            log.warn('acoustid', `AcoustID submission failed: ${e.message}`, { path: filePath })
           )
           submittedPaths.push(filePath)
         } else {
@@ -1273,8 +1329,10 @@ async function start() {
     try {
       const config = await readConfig()
       await runReplayGain(filePaths, config.bins.rsgain, config.replaygainStandard)
+      log.info('replaygain', `ReplayGain written to ${filePaths.length} file(s)`, { path: path.dirname(filePaths[0]) })
       return { ok: true }
     } catch (err: unknown) {
+      log.error('replaygain', `ReplayGain failed: ${(err as Error).message}`, { path: path.dirname(filePaths[0]), details: errorDetails(err) })
       reply.code(500)
       return { error: (err as Error).message }
     }
@@ -1366,9 +1424,16 @@ async function start() {
     rebuildStatus = { running: true, result: null }
     reply.code(202).send({ running: true })
     const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
+    log.info('library', 'Full library rebuild started', { path: config.libraryPath })
     rebuildLibrary(config.libraryPath, driver)
-      .then(result => { rebuildStatus = { running: false, result } })
-      .catch(err => { rebuildStatus = { running: false, result: { error: (err as Error).message } } })
+      .then(result => {
+        rebuildStatus = { running: false, result }
+        log.info('library', `Library rebuild finished: ${result.added} tracks indexed`, { details: { ...result } })
+      })
+      .catch(err => {
+        rebuildStatus = { running: false, result: { error: (err as Error).message } }
+        log.error('library', 'Library rebuild failed', { details: errorDetails(err) })
+      })
   })
 
   app.post('/api/library/scan', async (req, reply) => {
@@ -1380,8 +1445,10 @@ async function start() {
     try {
       const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
       const result = await scanLibrary(config.libraryPath, driver)
+      log.info('library', 'Library scan finished', { details: { ...result } })
       return result
     } catch (err: unknown) {
+      log.error('library', 'Library scan failed', { details: errorDetails(err) })
       reply.code(500)
       return { error: (err as Error).message }
     }
@@ -1482,7 +1549,12 @@ async function start() {
         new Set(moves.map(m => m.path)).size !== moves.length) {
       reply.code(400); return { error: 'moves must contain unique paths and reviewed destinations' }
     }
-    return { results: await organizeLibrary(moves, await readConfig()) }
+    const results = await organizeLibrary(moves, await readConfig())
+    for (const r of results) {
+      if (r.error) log.error('organize', `Not renamed: ${r.error}`, { path: r.path, details: { destination: moves.find(m => m.path === r.path)?.destination } })
+      else log.info('organize', 'Renamed', { path: r.destination ?? r.path, details: { from: r.path } })
+    }
+    return { results }
   })
 
   // Compare the database snapshot with the tags on disk; repair is explicit.
@@ -1517,11 +1589,19 @@ async function start() {
       if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(event)}\n\n`)
     }
 
+    const sendAndLog = (event: RefetchEvent) => {
+      if ('phase' in event && event.phase === 'album' && (event.status === 'skipped' || event.status === 'error')) {
+        log[event.status === 'error' ? 'error' : 'warn']('refetch', `${event.album || 'Album'} ${event.status === 'error' ? 'failed' : 'skipped'}${event.message ? `: ${event.message}` : ''}`, { path: event.path || null })
+      } else if ('phase' in event && event.phase === 'done' && !dryRun) {
+        log.info('refetch', `${event.albumartist} - ${event.album}: ${event.nWritten} written, ${event.nSkipped} skipped`, { path: path.dirname(event.paths[0] ?? event.path) })
+      }
+      send(event)
+    }
     try {
       const config = await readConfig()
-      await refetchAlbums(paths, config, send, dryRun, minScore)
+      await refetchAlbums(paths, config, sendAndLog, dryRun, minScore)
     } catch (err: unknown) {
-      send({ path: '', phase: 'album', album: '', status: 'error', message: (err as Error).message })
+      sendAndLog({ path: '', phase: 'album', album: '', status: 'error', message: (err as Error).message })
     } finally {
       if (!raw.writableEnded) raw.end()
     }
@@ -1667,6 +1747,8 @@ async function start() {
 
     const config = await readConfig()
     const { deleted, errors } = await deleteLibraryFiles(filePaths, config, getDb())
+    if (deleted.length) log.info('library', `Deleted ${deleted.length} file(s)`, { details: { files: deleted } })
+    for (const e of errors) log.error('library', `Not deleted: ${e.error}`, { path: e.path })
 
     if (errors.length > 0 && deleted.length === 0) {
       reply.code(500)
@@ -1706,19 +1788,19 @@ async function start() {
               const tags = await driver.readTags(row.path).catch(() => ({}) as Record<string, string>)
               await driver.writeTags(row.path, { ...(tags as Record<string, string>), acoustid_id: status.acoustidId })
               await rescanFile(row.path, driver)
-              app.log.info({ file: path.basename(row.path), acoustidId: status.acoustidId }, 'acoustid-queue: acoustid_id written')
+              log.info('acoustid', 'AcoustID ID written', { path: row.path, details: { acoustidId: status.acoustidId } })
             } catch (err) {
-              app.log.warn({ file: path.basename(row.path), err: (err as Error).message }, 'acoustid-queue: tag write failed')
+              log.warn('acoustid', `Could not write the AcoustID tag: ${(err as Error).message}`, { path: row.path })
             }
             resolved.push(status.id)
           } else if (status.status === 'error') {
-            app.log.warn({ id: status.id, file: path.basename(row.path) }, 'acoustid-queue: submission error, removing from queue')
+            log.warn('acoustid', 'AcoustID rejected the fingerprint submission; removed from the queue', { path: row.path, details: { submission: status.id } })
             resolved.push(status.id)
           }
         }
         if (resolved.length > 0) resolveSubmissions(db, resolved)
       } catch (err) {
-        app.log.warn({ err: (err as Error).message }, 'acoustid-queue: status check failed')
+        log.warn('acoustid', `AcoustID submission status check failed: ${(err as Error).message}`)
       }
     }
   }
@@ -1739,7 +1821,8 @@ async function start() {
       const job = startBatchJob(paths, cfg, { replaygain: true, promote: !!cfg.libraryPath })
       await waitForBatchJob(job.id)
     },
-    (msg, err) => app.log.warn({ err }, msg),
+    (msg, err) => log.error('watcher', `${msg}: ${err}`),
+    paths => log.info('watcher', `${paths.length} new file(s) in the inbox; starting a job`, { path: paths.length ? path.dirname(paths[0]) : null, details: { files: paths } }),
   )
 
   await app.listen({ port: PORT, host: '0.0.0.0' })

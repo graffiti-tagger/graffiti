@@ -10,6 +10,7 @@ import AddMusicDialog from './components/AddMusicDialog.jsx'
 import { ToastHost } from './components/Toast.jsx'
 import { hydrateTagSchema } from './data/tags.js'
 import { hydrateId3Genres } from './data/id3genres.js'
+import EventsView from './views/EventsView.jsx'
 
 const TWEAK_DEFAULTS = {
   graffitiIntensity: 'medium',
@@ -55,6 +56,7 @@ export default function App() {
         <Route path="/tree" element={<LibraryTree onAddMusic={openAddMusic} />} />
         <Route path="/grid" element={<LibraryGrid onAddMusic={openAddMusic} />} />
         <Route path="/art" element={<ArtView onAddMusic={openAddMusic} />} />
+        <Route path="/events" element={<EventsView onAddMusic={openAddMusic} />} />
         <Route path="/settings" element={<SettingsView onAddMusic={openAddMusic} />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>

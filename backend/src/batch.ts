@@ -3,6 +3,7 @@ import type { Config } from './config.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { albumGainGroups, runReplayGain } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
+import { errorDetails, log } from './eventLog.js'
 
 export type BatchStage = 'queued' | 'processing' | 'replaygain' | 'promoting' | 'done' | 'error'
 
@@ -69,6 +70,8 @@ export function startBatchJob(
   }
   for (const p of mine) busy.add(p)
   jobs.set(job.id, job)
+  log.info('batch', `Job started: ${mine.length} file${mine.length === 1 ? '' : 's'}`, { details: { job: job.id, replaygain: opts.replaygain, promote: opts.promote } })
+  if (job.skipped.length) log.warn('batch', `${job.skipped.length} file(s) skipped: already in another running job`, { details: { job: job.id, skipped: job.skipped } })
   const p = run(job, mine, config, opts).finally(() => {
     for (const path of mine) busy.delete(path)
     running.delete(job.id)
@@ -106,6 +109,7 @@ async function run(job: BatchJob, paths: string[], config: Config, opts: BatchOp
           toPromote.push(...mineInGroup)
         } catch (err) {
           for (const p of mineInGroup) job.failed.push({ path: p, error: `ReplayGain: ${(err as Error).message}` })
+          log.error('replaygain', `ReplayGain failed, so the album was not promoted: ${(err as Error).message}`, { path: group[0] ? group[0].replace(/\/[^/]*$/, '') : null, details: errorDetails(err) })
         }
       }
     }
@@ -121,7 +125,16 @@ async function run(job: BatchJob, paths: string[], config: Config, opts: BatchOp
   } catch (err) {
     job.stage = 'error'
     job.error = (err as Error).message
+    log.error('batch', `Job failed: ${job.error}`, { details: { job: job.id, ...errorDetails(err) } })
   } finally {
     job.finishedAt = Date.now()
+    if (job.stage === 'done') {
+      const parts = [`${job.promoted} promoted`, `${job.needsReview.length} left for review`, `${job.failed.length} failed`]
+      const message = `Job finished: ${parts.join(', ')} (of ${job.total})`
+      const details = { job: job.id, needsReview: job.needsReview, failed: job.failed }
+      if (job.failed.length) log.error('batch', message, { details })
+      else if (job.needsReview.length) log.warn('batch', message, { details })
+      else log.info('batch', message, { details: { job: job.id } })
+    }
   }
 }
