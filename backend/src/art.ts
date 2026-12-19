@@ -2,6 +2,7 @@ import fs from 'fs/promises'
 import path from 'path'
 import os from 'os'
 import { execFile } from 'child_process'
+import { randomUUID } from 'crypto'
 import { promisify } from 'util'
 import NodeID3 from 'node-id3'
 
@@ -250,11 +251,17 @@ export async function removeEmbeddedArt(
 ): Promise<void> {
   const ext = path.extname(filePath).toLowerCase()
   if (ext === '.flac') {
-    await execFileP(bins.metaflac, ['--remove', '--block-type=PICTURE', '--dont-use-padding', filePath])
+    await replaceViaWorkFile(filePath, async work => {
+      await fs.copyFile(filePath, work)
+      await execFileP(bins.metaflac, ['--remove', '--block-type=PICTURE', '--dont-use-padding', work])
+    })
   } else if (ext === '.mp3') {
-    const tags = NodeID3.read(filePath)
+    const original = await fs.readFile(filePath)
+    const tags = NodeID3.read(original)
     delete tags.image
-    NodeID3.write(tags, filePath)
+    const updated = NodeID3.write(tags, original)
+    if (!Buffer.isBuffer(updated)) throw updated
+    await replaceViaWorkFile(filePath, work => fs.writeFile(work, updated))
   } else {
     throw new Error(`Removing embedded art not supported for ${ext} files`)
   }
@@ -299,16 +306,11 @@ async function setFlacPicture(
       // SPEC is TYPE|MIME|DESCRIPTION|DIMENSIONS|FILE; empty fields are detected.
       imports.push(`--import-picture-from=${pic.pictureType}|${pic.mimeType}|||${file}`)
     }
-    const work = path.join(path.dirname(filePath), `.${path.basename(filePath)}.gt-art-${process.pid}`)
-    try {
+    await replaceViaWorkFile(filePath, async work => {
       await fs.copyFile(filePath, work)
       await execFileP(bins.metaflac, ['--remove', '--block-type=PICTURE', work])
       await execFileP(bins.metaflac, [...imports, work])
-      await fs.rename(work, filePath)
-    } catch (err) {
-      await fs.rm(work, { force: true })
-      throw err
-    }
+    })
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
@@ -389,13 +391,21 @@ async function addMp3ApicFrame(
     ...intToSynchsafeArray(newTagSize),
   ])
   const newTag = Buffer.concat([newHeader, newFramesBuffer])
-  // Write beside the file and rename over it, so a crash can't leave half an MP3.
-  const tmpFile = path.join(path.dirname(filePath), `.${path.basename(filePath)}.gt-art-${process.pid}`)
+  await replaceViaWorkFile(filePath, work => fs.writeFile(work, Buffer.concat([newTag, audioData])))
+}
+
+/**
+ * Lets `build` write the new version of `filePath` to a work file beside it,
+ * then renames that over the original, so a crash can't leave half a file.
+ * Each call gets its own work file name, so concurrent writes don't collide.
+ */
+async function replaceViaWorkFile(filePath: string, build: (work: string) => Promise<void>): Promise<void> {
+  const work = path.join(path.dirname(filePath), `.${path.basename(filePath)}.gt-art-${randomUUID()}`)
   try {
-    await fs.writeFile(tmpFile, Buffer.concat([newTag, audioData]))
-    await fs.rename(tmpFile, filePath)
+    await build(work)
+    await fs.rename(work, filePath)
   } catch (err) {
-    await fs.rm(tmpFile, { force: true })
+    await fs.rm(work, { force: true })
     throw err
   }
 }
