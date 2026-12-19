@@ -40,12 +40,13 @@ import { fetchReleaseTracklist, lookupRecording, lookupReleasesText } from './pi
 import { fetchCoverArt } from './pipeline/coverart.js'
 import { startInboxWatcher } from './watcher.js'
 import { applyPuidPgid } from './privileges.js'
-import { log, setLogLevel, getLogLevel, errorDetails, isLogLevel, queryEvents, eventSources, clearEvents, errorsSince } from './eventLog.js'
+import { log, LOG_LEVELS, setLogLevel, getLogLevel, errorDetails, isLogLevel, queryEvents, eventSources, clearEvents, errorsSince } from './eventLog.js'
 import { folderProblems } from './folderAccess.js'
 import { assertWithinRoots, assertAllWithinRoots, configRoots, PathAccessError, type PathAccess } from './pathGuard.js'
 import { registerSecurity } from './security.js'
 import { redactSettings, settingsFromUpdate, SettingsError } from './settingsApi.js'
 import { HttpError, handleError } from './httpError.js'
+import { settingsChanges } from './settingsChanges.js'
 import multipart from '@fastify/multipart'
 
 const PORT = Number(process.env.PORT ?? 3001)
@@ -170,10 +171,18 @@ async function start() {
     }
     await writeConfig(next)
     initDrivers(next.bins)
+    // What was saved, compared with what was there (secrets show as "changed" only)
+    const changes = settingsChanges(before, await readConfig())
+    const logChanges = () => {
+      const keys = Object.keys(changes)
+      if (keys.length) log.info('settings', `Settings changed: ${keys.join(', ')}`, { details: { changes } })
+    }
+    // Log at whichever of the old and new log levels is more verbose
+    const lowering = isLogLevel(next.logLevel) && LOG_LEVELS.indexOf(next.logLevel) < LOG_LEVELS.indexOf(getLogLevel())
+    if (!lowering) logChanges()
     setLogLevel(next.logLevel)
-    if (before.logLevel !== next.logLevel && isLogLevel(next.logLevel)) log.info('settings', `Log level set to ${next.logLevel}`)
+    if (lowering) logChanges()
     if (['libraryPath', 'inboxPath'].some(k => before[k as keyof Config] !== next[k as keyof Config])) {
-      log.info('settings', 'Folders changed', { details: { library: next.libraryPath, inbox: next.inboxPath } })
       for (const p of await folderProblems(next)) log.error('settings', p.problem, { path: p.path })
     }
     reply.code(204).send()
