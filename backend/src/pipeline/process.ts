@@ -10,6 +10,7 @@ import { fetchCoverArt } from './coverart.js'
 import { driverFor } from '../drivers/index.js'
 import { getDb, getAllTracks } from '../db.js'
 import type { Config } from '../config.js'
+import { log } from '../eventLog.js'
 
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
 export type FilePhase = 'running' | 'needs-review' | 'done' | 'error'
@@ -124,6 +125,38 @@ export function sharedSearch<T>(
   }
 }
 
+/** Why a processed file is left in the inbox for review, or null when it is ready. */
+export function reviewReason(
+  result: Pick<FileResult, 'bestMatch' | 'confidence' | 'isDuplicate' | 'duplicatePath' | 'albumMismatch'>,
+  threshold: number,
+): string | null {
+  if (result.isDuplicate) return `the same recording is already in the library at ${result.duplicatePath ?? 'another path'}`
+  if (result.albumMismatch) return 'the match is from a different album than the file is tagged with'
+  if (!result.bestMatch) return 'no AcoustID/MusicBrainz match was found'
+  if (result.confidence < threshold) return `match confidence ${result.confidence}% is below the ${threshold}% threshold`
+  return null
+}
+
+/** Records a processing outcome (and failed or skipped steps) in the event log. */
+export function logProcessEvent(event: ProcessEvent, threshold: number): void {
+  if ('step' in event) {
+    if (event.status === 'error') log.warn('process', `${event.step}: ${event.message ?? 'failed'}`, { path: event.path })
+    else if (event.status !== 'running') log.debug('process', `${event.step}: ${event.status}${event.message ? ` (${event.message})` : ''}`, { path: event.path })
+    return
+  }
+  const r = event.result
+  const matched = r?.bestMatch ? `"${r.bestMatch.title}" by ${r.bestMatch.artist} (${r.confidence}%)` : null
+  if (event.phase === 'done') {
+    log.info('process', matched ? `Ready: matched ${matched}` : 'Ready', { path: event.path })
+  } else if (event.phase === 'needs-review') {
+    log.warn('process', `Left for review: ${r ? reviewReason(r, threshold) ?? 'see the file in the inbox' : 'see the file in the inbox'}`, {
+      path: event.path, details: matched ? { match: matched, recordingId: r?.bestMatch?.id } : null,
+    })
+  } else if (event.phase === 'error') {
+    log.error('process', `Processing failed: ${event.error ?? 'unknown error'}`, { path: event.path })
+  }
+}
+
 const REQUIRED_TAGS = ['title', 'artist', 'album', 'albumartist', 'tracknumber', 'date']
 
 function sleep(ms: number) {
@@ -161,6 +194,8 @@ export async function processFiles(
   config: Config,
   emit: (event: ProcessEvent) => void
 ): Promise<void> {
+  const report = emit
+  emit = event => { logProcessEvent(event, config.acoustidConfidenceThreshold); report(event) }
   const db = getDb()
   const libraryTracks = getAllTracks(db)
 
@@ -206,7 +241,7 @@ export async function processFiles(
       })
       emit({ path: filePath, step: 'integrity', status: integrity.ok ? 'ok' : 'error', message: integrity.message })
       if (!integrity.ok) {
-        emit({ path: filePath, phase: 'error' })
+        emit({ path: filePath, phase: 'error', error: `Integrity check failed${integrity.message ? `: ${integrity.message}` : ''}` })
         return
       }
 

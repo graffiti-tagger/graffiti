@@ -230,3 +230,28 @@ test('promote can copy chosen files and leave their originals', async t => {
   assert.ok(await exists(kept), 'the copied file stays in the inbox')
   assert.ok(!(await exists(moved)), 'the moved file left the inbox')
 })
+
+test('promote records each file it moved or left behind in the event log', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { queryEvents } = await import('../../eventLog.js')
+  const { library, config, inboxFlac } = await promoteFixture(t)
+  const existing = join(library, 'Artist', 'Taken.flac')
+  await mkdir(join(library, 'Artist'), { recursive: true })
+  await writeFile(existing, 'the library copy')
+  const moved = await inboxFlac('log-moved.flac', 'Logged')
+  const refused = await inboxFlac('log-refused.flac', 'Taken')
+  const before = queryEvents(getDb(), { limit: 1 }).events[0]?.id ?? 0
+
+  await promoteFiles([moved, refused], config)
+
+  const events = queryEvents(getDb(), { source: 'promote', limit: 50 }).events.filter(e => e.id > before)
+  const left = events.find(e => e.path === refused)
+  assert.ok(left, 'the file left in the inbox is in the log')
+  assert.equal(left.level, 'error')
+  assert.match(left.message, /not moved/i)
+  assert.match(String(left.details?.error), /already exists/)
+  const done = events.find(e => e.path === join(library, 'Artist', 'Logged.flac'))
+  assert.equal(done?.level, 'info')
+  assert.equal(done?.details?.from, moved)
+  assert.ok(events.some(e => e.level === 'warn' && /1 of 2 files promoted/.test(e.message)), 'a summary when some files failed')
+})
