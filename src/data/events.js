@@ -46,3 +46,10 @@ export function markEventsSeen(id) {
   if (id > lastSeenEventId()) globalThis.localStorage?.setItem(SEEN_KEY, String(id))
   globalThis.dispatchEvent?.(new Event('gt:events-seen'))
 }
+
+/** The last `keep` parts of a path ("…/Album/01 - Song.flac"), for narrow screens. */
+export function shortPath(p, keep = 2) {
+  if (!p) return ''
+  const parts = p.split('/').filter(Boolean)
+  return parts.length > keep ? `…/${parts.slice(-keep).join('/')}` : p
+}

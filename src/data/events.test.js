@@ -27,3 +27,12 @@ test('the nav marker shows errors first, then warnings', () => {
   assert.equal(markerTone({ errors: 0, warnings: 0 }), null)
   assert.equal(markerTone(null), null)
 })
+
+test('long paths are shortened to their last folders on small screens', async () => {
+  const { shortPath } = await import('./events.js')
+  assert.equal(shortPath('/downloads/music/The Delegators - All Aboard (2014)/12 - Nowhere To Run.flac'),
+    '…/The Delegators - All Aboard (2014)/12 - Nowhere To Run.flac')
+  assert.equal(shortPath('/music/A.flac'), '/music/A.flac')
+  assert.equal(shortPath('/a/b/c/d.flac', 3), '…/b/c/d.flac')
+  assert.equal(shortPath(null), '')
+})
