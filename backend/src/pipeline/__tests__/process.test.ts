@@ -253,3 +253,92 @@ describe('processFiles — result shape', () => {
     }
   })
 })
+
+describe('processFiles — confident match keeps identifiers the file already has', () => {
+  // A confident AcoustID match whose recording is on "Revolver". fpcalc is
+  // replaced by a script so the match does not depend on a real fingerprint.
+  let saved: typeof globalThis.fetch
+  let dir: string
+  let fpcalc: string
+  before(async () => {
+    saved = globalThis.fetch
+    globalThis.fetch = async (url: RequestInfo) => {
+      const u = String(url)
+      if (u.includes('api.acoustid.org/v2/lookup')) {
+        return jsonResponse({ status: 'ok', results: [{ id: 'match-aid', score: 0.97, recordings: [{ id: 'match-rec' }] }] })
+      }
+      if (u.includes('/ws/2/recording/')) {
+        return jsonResponse({
+          id: 'match-rec', title: 'Taxman', length: 1000,
+          'artist-credit': [{ artist: { id: 'match-art', name: 'The Beatles' } }],
+          releases: [{
+            id: 'match-rel', title: 'Revolver', date: '1966-08-05', 'release-group': { id: 'match-rg' },
+            media: [{ 'track-count': 14, tracks: [{ id: 'match-rt', number: '1' }] }],
+          }],
+        })
+      }
+      if (u.includes('musicbrainz.org')) return jsonResponse({ releases: [] })
+      return jsonResponse({})
+    }
+    dir = await mkdtemp(join(tmpdir(), 'gt-proc-ids-'))
+    fpcalc = join(dir, 'fpcalc')
+    const { writeFile, chmod } = await import('node:fs/promises')
+    await writeFile(fpcalc, '#!/bin/sh\necho \'{"duration": 1, "fingerprint": "AQAA"}\'\n')
+    await chmod(fpcalc, 0o755)
+  })
+  after(async () => {
+    globalThis.fetch = saved
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  async function processWithTags(name: string, tags: string[]) {
+    const f = join(dir, name)
+    await makeSilentFlac(f)
+    const { execFileP } = await import('../../__tests__/helpers.js')
+    await execFileP(BINS.metaflac, [...tags.map(t => `--set-tag=${t}`), f])
+    const events: ProcessEvent[] = []
+    await processFiles([f], { ...testConfig, bins: { ...testConfig.bins, fpcalc } }, e => events.push(e))
+    const { stdout } = await execFileP(BINS.metaflac, ['--export-tags-to=-', f])
+    const written: Record<string, string> = {}
+    for (const line of stdout.split('\n')) {
+      const i = line.indexOf('=')
+      if (i > 0) written[line.slice(0, i).toLowerCase()] = line.slice(i + 1)
+    }
+    return { f, events, written }
+  }
+
+  test('a file without identifiers gets them filled', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
+    const { f, events, written } = await processWithTags('empty.flac', ['ALBUM=Revolver'])
+    const phase = events.find(e => 'phase' in e && e.phase !== 'running') as { phase: string } | undefined
+    assert.equal(phase?.phase, 'done', `events for ${f}: ${JSON.stringify(events)}`)
+    assert.equal(written.musicbrainz_recordingid, 'match-rec')
+    assert.equal(written.musicbrainz_releaseid, 'match-rel')
+    assert.equal(written.acoustid_id, 'match-aid')
+    assert.equal(written.title, 'Taxman')
+  })
+
+  test('a file with its own MusicBrainz track and AcoustID ids keeps them, and the disagreement is reported', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
+    const { f, events, written } = await processWithTags('mine.flac', [
+      'ALBUM=Revolver', 'MUSICBRAINZ_TRACKID=my-rt', 'MUSICBRAINZ_RECORDINGID=my-rec', 'ACOUSTID_ID=my-aid',
+    ])
+    assert.equal(written.musicbrainz_trackid, 'my-rt')
+    assert.equal(written.musicbrainz_recordingid, 'my-rec')
+    assert.equal(written.acoustid_id, 'my-aid')
+    assert.equal(written.musicbrainz_releasetrackid, undefined, 'no second release track id tag')
+    // Identifiers the file lacked are still filled
+    assert.equal(written.musicbrainz_releaseid, 'match-rel')
+
+    const final = events.find(e => 'phase' in e && e.phase !== 'running') as { phase: string; result?: FileResult } | undefined
+    assert.deepEqual(final?.result?.idConflicts?.map(c => c.key).sort(), ['acoustid_id', 'musicbrainz_recordingid', 'musicbrainz_releasetrackid'])
+    const mbSteps = events.filter(e => 'step' in e && e.step === 'musicbrainz') as Array<{ status: string; message?: string }>
+    const note = mbSteps[mbSteps.length - 1]
+    assert.equal(note.status, 'warn')
+    assert.match(note.message ?? '', /Taxman.*kept the file's/)
+
+    const { queryEvents } = await import('../../eventLog.js')
+    const logged = queryEvents(getDb(), { source: 'process' }).events.filter(e => e.path === f && e.level === 'warn')
+    assert.ok(logged.some(e => /differ/.test(e.message)), `warn event for ${f}: ${JSON.stringify(logged)}`)
+  })
+})

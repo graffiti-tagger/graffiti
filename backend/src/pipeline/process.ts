@@ -11,6 +11,7 @@ import { driverFor } from '../drivers/index.js'
 import { getDb, getAllTracks } from '../db.js'
 import type { Config } from '../config.js'
 import { log } from '../eventLog.js'
+import { logicalTagKey } from '../tagKeys.js'
 
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
 export type FilePhase = 'running' | 'needs-review' | 'done' | 'error'
@@ -31,6 +32,14 @@ export interface FileResult {
   mbSearchCandidates: MBReleaseCandidate[]
   /** The fingerprint match is only on releases other than the file's tagged album. */
   albumMismatch?: boolean
+  /** Identifier tags the file already had that differ from the match; the file's values were kept. */
+  idConflicts?: IdConflict[]
+}
+
+export interface IdConflict {
+  key: string
+  file: string
+  match: string
 }
 
 /**
@@ -52,12 +61,40 @@ export function chooseReleaseForFile(
   return release ? { release, agrees: true } : { release: undefined, agrees: false }
 }
 
+/** MusicBrainz and AcoustID identifiers for a match. */
+function matchIdentifiers(
+  match: MBRecording,
+  rel: MBRelease | undefined,
+  acoustidId: string | undefined,
+): Record<string, string> {
+  const ids: Record<string, string> = { musicbrainz_recordingid: match.id }
+  if (acoustidId) ids.acoustid_id = acoustidId
+  if (match.artistId) ids.musicbrainz_artistid = match.artistId
+  if (rel?.id) ids.musicbrainz_releaseid = rel.id
+  if (rel?.releaseGroupId) ids.musicbrainz_releasegroupid = rel.releaseGroupId
+  if (rel?.releaseTrackId) ids.musicbrainz_releasetrackid = rel.releaseTrackId
+  return ids
+}
+
+/**
+ * The file's non-empty values for a tag, under its own name or another name
+ * for the same tag (MUSICBRAINZ_ALBUMID for the release ID, for example).
+ */
+function fileValues(existing: Record<string, unknown>, key: string): string[] {
+  const logical = logicalTagKey(key)
+  return Object.entries(existing)
+    .filter(([k]) => logicalTagKey(k) === logical)
+    .flatMap(([, v]) => (Array.isArray(v) ? v : [v]))
+    .map(v => String(v ?? '').trim())
+    .filter(Boolean)
+}
+
 /**
  * Tags written to a file whose fingerprint match is confident (step 6b), for
- * inbox imports and library "Fix" alike, without review. Identifier tags are
- * always written. Descriptive tags only fill gaps: a value already in the file
- * (curated title, full date, track numbers) is never overwritten, because the
- * match may be another pressing of the same recording.
+ * inbox imports and library "Fix" alike, without review. Tags only fill
+ * gaps: a value already in the file (curated title, full date, track numbers,
+ * its own MusicBrainz and AcoustID IDs) is never overwritten, because the
+ * match may be another pressing of the same recording, or simply wrong.
  */
 export function confidentMatchTags(
   existing: Record<string, unknown>,
@@ -65,20 +102,9 @@ export function confidentMatchTags(
   rel: MBRelease | undefined,
   acoustidId: string | undefined,
 ): Record<string, string> {
-  const ident: Record<string, string> = {
-    musicbrainz_recordingid: match.id,
-  }
-  if (acoustidId) ident.acoustid_id = acoustidId
-  if (match.artistId) ident.musicbrainz_artistid = match.artistId
-  if (rel?.id) ident.musicbrainz_releaseid = rel.id
-  if (rel?.releaseGroupId) ident.musicbrainz_releasegroupid = rel.releaseGroupId
-  if (rel?.releaseTrackId) ident.musicbrainz_releasetrackid = rel.releaseTrackId
-  const isEmpty = (k: string) => {
-    const v = existing[k]
-    return !String(Array.isArray(v) ? (v[0] ?? '') : (v ?? '')).trim()
-  }
-  const main: Record<string, string> = {}
-  const fill = (k: string, v: string | undefined | null) => { if (v && isEmpty(k)) main[k] = v }
+  const isEmpty = (k: string) => fileValues(existing, k).length === 0
+  const out: Record<string, string> = {}
+  const fill = (k: string, v: string | undefined | null) => { if (v && isEmpty(k)) out[k] = v }
   fill('title', match.title)
   fill('artist', match.artist)
   fill('albumartist', rel?.albumArtist || match.artist)
@@ -88,7 +114,23 @@ export function confidentMatchTags(
   if (rel?.trackCount) fill('tracktotal', String(rel.trackCount))
   if (rel?.discCount && rel.discCount > 1) { fill('discnumber', rel.discNumber); fill('disctotal', String(rel.discCount)) }
   if (match.genres.length) fill('genre', match.genres.join('; '))
-  return { ...main, ...ident }
+  for (const [k, v] of Object.entries(matchIdentifiers(match, rel, acoustidId))) fill(k, v)
+  return out
+}
+
+/** Identifier tags in the file whose value differs from the match's. */
+export function identifierConflicts(
+  existing: Record<string, unknown>,
+  match: MBRecording,
+  rel: MBRelease | undefined,
+  acoustidId: string | undefined,
+): IdConflict[] {
+  const conflicts: IdConflict[] = []
+  for (const [key, value] of Object.entries(matchIdentifiers(match, rel, acoustidId))) {
+    const values = fileValues(existing, key)
+    if (values.length && !values.includes(value)) conflicts.push({ key, file: values.join('; '), match: value })
+  }
+  return conflicts
 }
 
 /**
@@ -346,6 +388,7 @@ export async function processFiles(
       const searchArtist = n((fileTags as Record<string, unknown>)['albumartist']) || n((fileTags as Record<string, unknown>)['artist'])
       const searchAlbum  = n((fileTags as Record<string, unknown>)['album'])
       let chosenRelease: MBRelease | undefined
+      let mbMessage = ''
 
       if (skipMusicbrainz) {
         emit({ path: filePath, step: 'musicbrainz', status: 'ok', message: 'Skipped — MusicBrainz tags ignored' })
@@ -392,6 +435,7 @@ export async function processFiles(
             message = count > 0 ? `${count} candidate${count !== 1 ? 's' : ''}` : 'No candidates found'
           }
         }
+        mbMessage = message
         emit({ path: filePath, step: 'musicbrainz', status, message })
       }
 
@@ -407,6 +451,14 @@ export async function processFiles(
           const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
           const acoustidId = result.acoustidMatches[0]?.acoustidId
           await driver.writeTags(filePath, { ...existing as Record<string, string>, ...confidentMatchTags(existing, result.bestMatch, rel, acoustidId) })
+          // The file's own IDs are kept; say so when the match disagrees with them.
+          const conflicts = identifierConflicts(existing, result.bestMatch, rel, acoustidId)
+          if (conflicts.length) {
+            result.idConflicts = conflicts
+            const keys = conflicts.map(c => c.key).join(', ')
+            emit({ path: filePath, step: 'musicbrainz', status: 'warn', message: `${mbMessage} — kept the file's ${keys} (the match has different values)` })
+            log.warn('process', `Match IDs differ from the file's; kept the file's ${keys}`, { path: filePath, details: { conflicts } })
+          }
         } catch (e: unknown) {
           emit({ path: filePath, step: 'musicbrainz', status: 'warn', message: `Could not write MB tags: ${(e as Error).message}` })
         }

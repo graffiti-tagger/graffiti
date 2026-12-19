@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { confidentMatchTags, shouldFetchCoverArt } from '../process.js'
+import { confidentMatchTags, identifierConflicts, shouldFetchCoverArt } from '../process.js'
 import type { MBRecording, MBRelease } from '../musicbrainz.js'
 
 const rel: MBRelease = {
@@ -34,11 +34,48 @@ describe('a confident match fills gaps and never overwrites curated tags', () =>
     assert.equal(writes.genre, 'rock')
   })
 
-  test('identifier tags are always written', () => {
-    const writes = confidentMatchTags({ title: 'x' }, match, rel, 'aid')
+  test('empty identifier tags are filled', () => {
+    const writes = confidentMatchTags({ title: 'x', musicbrainz_releaseid: '' }, match, rel, 'aid')
     assert.equal(writes.musicbrainz_recordingid, 'rec')
     assert.equal(writes.musicbrainz_releaseid, 'rel')
+    assert.equal(writes.musicbrainz_artistid, 'art')
+    assert.equal(writes.musicbrainz_releasegroupid, 'rg')
+    assert.equal(writes.musicbrainz_releasetrackid, 'rt')
     assert.equal(writes.acoustid_id, 'aid')
+  })
+
+  test('identifier tags the file already has are kept, including under another name', () => {
+    const existing = {
+      musicbrainz_recordingid: 'mine-rec', acoustid_id: 'mine-aid', musicbrainz_albumid: 'mine-rel',
+      musicbrainz_trackid: 'mine-rt',
+    }
+    const writes = confidentMatchTags(existing, match, rel, 'aid')
+    for (const key of ['musicbrainz_recordingid', 'acoustid_id', 'musicbrainz_releaseid', 'musicbrainz_albumid',
+      'musicbrainz_releasetrackid', 'musicbrainz_trackid']) {
+      assert.ok(!(key in writes), `${key} must not be written`)
+    }
+    // Identifiers the file lacks are still filled
+    assert.equal(writes.musicbrainz_releasegroupid, 'rg')
+  })
+})
+
+describe('identifiers in the file that disagree with the match are reported', () => {
+  test('a different id is a conflict; the same id or an empty tag is not', () => {
+    const conflicts = identifierConflicts({
+      musicbrainz_recordingid: 'mine-rec', acoustid_id: 'aid', musicbrainz_releaseid: '', musicbrainz_albumid: 'mine-rel',
+    }, match, rel, 'aid')
+    assert.deepEqual(conflicts, [
+      { key: 'musicbrainz_recordingid', file: 'mine-rec', match: 'rec' },
+      { key: 'musicbrainz_releaseid', file: 'mine-rel', match: 'rel' },
+    ])
+  })
+
+  test('no conflicts when the file has no identifiers', () => {
+    assert.deepEqual(identifierConflicts({ title: 'Taxman' }, match, rel, 'aid'), [])
+  })
+
+  test('a multi-value tag agrees when one of its values matches', () => {
+    assert.deepEqual(identifierConflicts({ musicbrainz_artistid: ['other', 'art'] }, match, rel, undefined), [])
   })
 })
 
