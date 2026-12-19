@@ -2,9 +2,9 @@
 
 ![Graffiti Tagger Logo](graffiti-tagger.png)
 
-**Self-hosted music library management with automatic metadata tagging.**
+**Self-hosted music library management. You manage your tags; MusicBrainz and AcoustID help when you ask them to.**
 
-Add music, fingerprint it, pull accurate tags from MusicBrainz, review anything ambiguous, and commit clean files to your library. All in one workflow. Has a very modern web-based user interface.
+Add music, fingerprint it, look it up on MusicBrainz, review the result, and commit clean files to your library. All in one workflow. Your tags stay the source of truth: MusicBrainz is a helper, not the target. Has a very modern web-based user interface.
 
 ---
 
@@ -12,7 +12,7 @@ Add music, fingerprint it, pull accurate tags from MusicBrainz, review anything 
 
 Most music taggers make you do the work. Graffiti Tagger runs an automated pipeline that handles the tedious parts and only asks for your input when it genuinely needs it.
 
-Drop in a file, a ZIP, or a Bandcamp link. The pipeline checks file integrity, identifies tracks by acoustic fingerprint, looks up metadata from MusicBrainz, flags duplicates, and embeds cover art. If there's only one confident match, it applies tags automatically. If there are multiple candidates or gaps in the data, it surfaces a review screen so you can pick the right release and adjust anything before it touches your files.
+Drop in a file, a ZIP, or a Bandcamp link. The pipeline checks file integrity, identifies tracks by acoustic fingerprint, looks up metadata from MusicBrainz, flags duplicates, and embeds cover art. If there's one confident match, it fills in tags the file is missing (it doesn't replace ones you already have) and writes the MusicBrainz and AcoustID IDs. If there are multiple candidates or gaps in the data, it surfaces a review screen so you can pick the right release and adjust anything before it touches your files.
 
 The dashboard gives you library health at a glance — incomplete metadata, suspicious tags, format breakdown, genre distribution, catalog timeline, with one-click fixes for common issues.
 
@@ -22,13 +22,13 @@ The dashboard gives you library health at a glance — incomplete metadata, susp
 
 - **Three ways to add music** — paste a URL (Bandcamp, direct CDN links, ZIP archives), upload from your machine, or browse a server-side inbox folder
 - **Acoustic fingerprinting** via Chromaprint/AcoustID — identifies tracks even without any existing tags
-- **MusicBrainz lookup** — pulls authoritative artist, album, release, and track metadata
+- **MusicBrainz lookup** — suggests artist, album, release, and track metadata for you to accept or ignore
 - **Cover art detection and embedding**
 - **Duplicate detection** — flags tracks already in your library before tagging
 - **Per-track tag editing** — review and override any field before writing
 - **Tag policy configuration** — mark fields as mandatory, optional, or ignored to match your standards
 - **Library browser** — tree view (artist → album → track) and grid view with cover art
-- **Library health reports** — albums with missing or suspect metadata, with suggested fixes
+- **Library health reports** — albums missing the tags you marked mandatory, with suggested fixes
 - **Format support** — FLAC, MP3, M4A, OGG, WAV, AIFF, AAC
 - **Graffiti-inspired UI** — customizable visual intensity, accent colors, and density
 
