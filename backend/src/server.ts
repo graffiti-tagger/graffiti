@@ -2,7 +2,6 @@ import Fastify from 'fastify'
 import cors from '@fastify/cors'
 import fastifyStatic from '@fastify/static'
 import fs from 'fs/promises'
-import os from 'os'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import {
@@ -22,7 +21,7 @@ import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './s
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
 import { toFileKeys, toLogicalTags } from './tagKeys.js'
-import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js'
+import { generateFingerprint } from './fingerprint.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
@@ -32,7 +31,7 @@ import { auditTags } from './pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from './pipeline/organizeLibrary.js'
 import { startBatchJob, waitForBatchJob, snapshotJob, listBatchJobs, getBatchJob, dismissBatchJob } from './batch.js'
 import { computeHealth } from './pipeline/health.js'
-import { lookupAcoustID, submitAcoustID, batchSubmitAcoustID, getSubmissionStatus, listAcoustIDsByMbid } from './pipeline/acoustid.js'
+import { lookupAcoustID, batchSubmitAcoustID, getSubmissionStatus, listAcoustIDsByMbid } from './pipeline/acoustid.js'
 import { ACOUSTID_APP_KEY } from './constants.js'
 import { fetchReleaseTracklist, lookupRecording, lookupReleasesText } from './pipeline/musicbrainz.js'
 import { fetchCoverArt } from './pipeline/coverart.js'
@@ -686,73 +685,6 @@ async function start() {
     return { ok: true, total }
   })
 
-  // Identify library tracks: fingerprint → AcoustID → MusicBrainz → write tags → rescan
-  // Identify library tracks: fingerprint → AcoustID lookup → write acoustid_id tag → rescan
-  // Check which tag groups are fully present across a set of paths
-  app.post<{ Body: { paths: string[] } }>('/api/library/tag-status', async (req, reply) => {
-    const { paths: filePaths } = req.body
-    if (!filePaths?.length) return { rg: false, acoustid: false, mb: false }
-    const db = getDb()
-    const placeholders = filePaths.map(() => '?').join(',')
-    const rows = db.prepare(`SELECT path, tags_json FROM tracks WHERE path IN (${placeholders})`).all(...filePaths) as { path: string; tags_json: string }[]
-    // Only consider paths that exist in the DB
-    const found = new Map(rows.map(r => [r.path, JSON.parse(r.tags_json || '{}') as Record<string, unknown>]))
-    const allHave = (key: string) => filePaths.every(p => {
-      const tags = found.get(p)
-      return tags && tags[key] != null && tags[key] !== ''
-    })
-    return {
-      rg:      allHave('replaygain_track_gain'),
-      acoustid: allHave('acoustid_id'),
-      mb:      ['musicbrainz_recordingid', 'musicbrainz_releaseid', 'musicbrainz_artistid',
-                'musicbrainz_releasegroupid', 'musicbrainz_releasetrackid'].every(k => allHave(k)),
-    }
-  })
-
-  // Identify: fingerprint → AcoustID lookup → write acoustid_id tag → rescan
-  app.post<{ Body: { paths: string[] } }>('/api/library/identify', async (req, reply) => {
-    const { paths: filePaths } = req.body
-    if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
-    const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
-    try {
-      const config = await readConfig()
-      const userKey = config.musicbrainz?.acoustidUserKey ?? ''
-      const canSubmit = !!(userKey && config.musicbrainz?.submitFingerprints)
-      const matchedPaths: string[] = []
-      const submittedPaths: string[] = []
-      const unmatchedPaths: string[] = []
-      for (const filePath of filePaths) {
-        const fp = await generateFingerprint(filePath, config.bins.fpcalc)
-        const matches = await lookupAcoustID(fp.fingerprint, fp.duration, ACOUSTID_APP_KEY)
-        if (matches.length) {
-          const driver = driverFor(filePath)
-          const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
-          await driver.writeTags(filePath, { ...existing as Record<string, string>, acoustid_id: matches[0].acoustidId })
-          await rescanFile(filePath, driver)
-          matchedPaths.push(filePath)
-        } else if (canSubmit) {
-          await submitAcoustID(fp.fingerprint, fp.duration, ACOUSTID_APP_KEY, userKey).catch(e =>
-            log.warn('acoustid', `AcoustID submission failed: ${e.message}`, { path: filePath })
-          )
-          submittedPaths.push(filePath)
-        } else {
-          unmatchedPaths.push(filePath)
-        }
-        await sleep(400)
-      }
-      return {
-        ok: true,
-        matched:  matchedPaths.length,
-        submitted: submittedPaths.length,
-        unmatchedPaths,
-        hasUserKey: !!userKey,
-      }
-    } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
-    }
-  })
-
   // AcoustID submit: batch-fingerprint paths, submit to AcoustID, store submission IDs in the
   // DB queue, and return immediately. A background job checks the queue every 15 min and writes
   // acoustid_id tags once submissions are imported. First checks list_by_mbid to avoid
@@ -919,110 +851,6 @@ async function start() {
     }
   })
 
-  // MusicBrainz apply: write the user-chosen release ID to each path.
-  // allPaths + releaseId are optional: when provided, any path not covered by
-  // assignments is position-matched against the release tracklist as a fallback.
-  app.post<{ Body: {
-    assignments: Array<{ path: string; acoustidId: string; recordingId: string; artistId: string; releaseId: string; releaseGroupId: string; releaseTrackId: string }>
-    allPaths?: string[]
-    releaseId?: string
-  } }>('/api/library/musicbrainz/apply', async (req, reply) => {
-    const { assignments, allPaths, releaseId } = req.body
-    if (!assignments?.length) { reply.code(400); return { error: 'assignments required' } }
-    try {
-      const config = await readConfig()
-      const creds = config.musicbrainz?.username
-        ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-        : undefined
-      const mbHeaders: Record<string, string> = {
-        'User-Agent': 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )',
-        Accept: 'application/json',
-      }
-      if (creds?.username && creds?.password) {
-        mbHeaders['Authorization'] = 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64')
-      }
-
-      // Always fetch the release when we have a releaseId — it's the single source
-      // of truth for releaseGroupId and track IDs. Some recordings appear on many
-      // releases so the per-recording lookup may not include this specific release,
-      // leaving releaseGroupId/releaseTrackId empty in the assignment data.
-      type ReleaseTrack = { recordingId: string; trackId: string }
-      let releaseTracks: ReleaseTrack[] = []
-      let releaseArtistId = ''
-      let releaseGroupId = ''
-
-      if (releaseId) {
-        const res = await fetch(
-          `https://musicbrainz.org/ws/2/release/${releaseId}?inc=recordings+artist-credits+release-groups&fmt=json`,
-          { headers: mbHeaders }
-        )
-        if (res.ok) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const rel = await res.json() as any
-          const ac = rel['artist-credit'] ?? []
-          releaseArtistId = (ac.find((x: unknown) => typeof x !== 'string') as { artist?: { id: string } } | undefined)?.artist?.id ?? ''
-          releaseGroupId = rel['release-group']?.id ?? ''
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          releaseTracks = (rel.media ?? []).flatMap((m: any) =>
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (m.tracks ?? []).map((t: any) => ({ recordingId: t.recording?.id ?? '', trackId: t.id ?? '' }))
-          )
-        }
-      }
-
-      const matchedPaths = new Set(assignments.map(a => a.path))
-      const unmatchedPaths = (allPaths ?? []).filter(p => !matchedPaths.has(p))
-
-      // Build a map from recordingId → trackId using the release tracklist so matched
-      // files can get their correct track ID even if the recording lookup missed it.
-      const trackIdByRecording = new Map(releaseTracks.map(t => [t.recordingId, t.trackId]))
-
-      // Write fingerprint-matched files
-      for (const { path: filePath, acoustidId, recordingId, artistId, releaseId: rid } of assignments) {
-        const pos = (allPaths ?? []).indexOf(filePath)
-        // Prefer the track ID from the release tracklist matched by recording ID;
-        // fall back to position when the AcoustID recording ID differs from the
-        // release's recording (re-recordings, merged MBIDs, alternate pressings).
-        const releaseTrackId = trackIdByRecording.get(recordingId) ?? releaseTracks[pos]?.trackId ?? ''
-        const driver = driverFor(filePath)
-        const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
-        await driver.writeTags(filePath, {
-          ...existing as Record<string, string>,
-          acoustid_id:                acoustidId,
-          musicbrainz_recordingid:    recordingId,
-          musicbrainz_releaseid:      rid,
-          musicbrainz_artistid:       artistId || releaseArtistId,
-          musicbrainz_releasegroupid: releaseGroupId,
-          musicbrainz_releasetrackid: releaseTrackId,
-        })
-        await rescanFile(filePath, driver)
-      }
-
-      // Write unmatched files using position in the full selection
-      for (const filePath of unmatchedPaths) {
-        const pos = (allPaths ?? []).indexOf(filePath)
-        const track = releaseTracks[pos]
-        if (!track || !releaseId) continue
-        const driver = driverFor(filePath)
-        const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
-        await driver.writeTags(filePath, {
-          ...existing as Record<string, string>,
-          musicbrainz_recordingid:    track.recordingId,
-          musicbrainz_releaseid:      releaseId,
-          musicbrainz_artistid:       releaseArtistId,
-          musicbrainz_releasegroupid: releaseGroupId,
-          musicbrainz_releasetrackid: track.trackId,
-        })
-        await rescanFile(filePath, driver)
-      }
-
-      return { ok: true }
-    } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
-    }
-  })
-
   // MusicBrainz text search: query by artist + album name
   app.post<{ Body: { artist?: string; album?: string } }>('/api/library/musicbrainz/search', async (req, reply) => {
     const { artist, album } = req.body
@@ -1054,63 +882,6 @@ async function start() {
       const release = await fetchReleaseTracklist(releaseId, creds)
       const assignments = files?.length ? matchFilesToTracks(files, release.tracks) : {}
       return { ...release, assignments }
-    } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
-    }
-  })
-
-  // MusicBrainz apply-from-release: write a release's IDs to files, matching each file to
-  // its track by recording, disc/track number or unique title. Files that can't be matched
-  // get only the release-level IDs and are reported in `unmatched`.
-  app.post<{ Body: { paths: string[]; releaseId: string } }>('/api/library/musicbrainz/apply-from-release', async (req, reply) => {
-    const { paths: filePaths, releaseId } = req.body
-    if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
-    if (!releaseId) { reply.code(400); return { error: 'releaseId required' } }
-    try {
-      const config = await readConfig()
-      const creds = config.musicbrainz?.username
-        ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-        : undefined
-      const release = await fetchReleaseTracklist(releaseId, creds)
-      if (!release.releaseGroupId) console.warn(`apply-from-release: release ${releaseId} has no release-group id in API response`)
-
-      const first = (v: unknown) => String(Array.isArray(v) ? (v[0] ?? '') : (v ?? ''))
-      const existingByPath = new Map<string, Record<string, string>>()
-      for (const p of filePaths) {
-        const existing = await driverFor(p).readTags(p).catch(() => ({}) as Record<string, string>)
-        existingByPath.set(p, existing as Record<string, string>)
-      }
-      const assignments = matchFilesToTracks(filePaths.map(p => {
-        const t = existingByPath.get(p) as Record<string, unknown>
-        return {
-          path: p,
-          tracknumber: first(t.tracknumber),
-          discnumber: first(t.discnumber),
-          title: first(t.title),
-          recordingId: first(t.musicbrainz_recordingid) || undefined,
-        }
-      }), release.tracks)
-
-      const unmatched: string[] = []
-      for (const p of filePaths) {
-        const index = assignments[p]
-        const track = index == null ? undefined : release.tracks[index]
-        if (!track) unmatched.push(p)
-        const ids: Record<string, string> = {
-          musicbrainz_releaseid:      releaseId,
-          musicbrainz_artistid:       release.artistId,
-          musicbrainz_releasegroupid: release.releaseGroupId,
-        }
-        if (track) {
-          ids.musicbrainz_recordingid = track.recordingId
-          ids.musicbrainz_releasetrackid = track.trackId
-        }
-        const driver = driverFor(p)
-        await driver.writeTags(p, { ...existingByPath.get(p), ...ids })
-        await rescanFile(p, driver)
-      }
-      return { ok: true, unmatched }
     } catch (err: unknown) {
       reply.code(500)
       return { error: (err as Error).message }
@@ -1381,32 +1152,6 @@ async function start() {
     reply.code(204).send()
   })
 
-  // --- Fingerprints ---
-
-  app.get<{ Querystring: { path: string } }>('/api/fingerprint', async (req, reply) => {
-    const { path: filePath } = req.query
-    if (!filePath) return reply.code(400).send({ error: 'path required' })
-    const config = await readConfig()
-    try {
-      return await generateFingerprint(filePath, config.bins.fpcalc)
-    } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
-    }
-  })
-
-  app.post<{ Body: { paths: string[] } }>('/api/fingerprint/batch', async (req, reply) => {
-    const { paths } = req.body
-    if (!paths?.length) return reply.code(400).send({ error: 'paths required' })
-    const config = await readConfig()
-    const resultMap = await generateFingerprintsBatch(paths, config.bins.fpcalc)
-    const results: Record<string, { duration: number; fingerprint: string } | { error: string }> = {}
-    for (const [p, r] of resultMap) {
-      results[p] = r instanceof Error ? { error: r.message } : r
-    }
-    return results
-  })
-
   // --- Library ---
 
   app.get('/api/library/rebuild/status', async () => rebuildStatus)
@@ -1495,51 +1240,11 @@ async function start() {
   })
 
   // --- Library album list (health rollup) ---
+  // Only the unhealthy rollup exists; the UI never asks for a full album list.
   app.get<{ Querystring: { unhealthy?: string } }>('/api/library/albums', async (req, reply) => {
-    const config = await readConfig()
-    const db = getDb()
-    if (req.query.unhealthy === '1') {
-      const rows = getUnhealthyAlbums(db)
-      return { albums: rows, total: rows.length }
-    }
-    // Full album list: group all tracks by albumartist + album
-    const rows = getAllTracks(db)
-    const byAlbum = new Map<string, {
-      albumartist: string; album: string; date: string | null; genre: string | null;
-      health_score: number; n_tracks: number; missing_cover: number;
-      missing_duration: number; missing_genre: number; missing_tracknumber: number;
-      missing_discnumber: number
-    }>()
-    for (const row of rows) {
-      const key = `${row.albumartist || row.artist}\u0000${row.album || 'Unknown Album'}`
-      const existing = byAlbum.get(key)
-      const hasCover = row.has_cover_art === 1
-      const score = computeHealth(row.tags_json, hasCover, config.tagSettings ?? {})
-      if (!existing) {
-        byAlbum.set(key, {
-          albumartist: row.albumartist || row.artist || 'Unknown Artist',
-          album: row.album || 'Unknown Album',
-          date: row.date ?? null,
-          genre: row.genre ?? null,
-          health_score: score,
-          n_tracks: 1,
-          missing_cover: hasCover ? 0 : 1,
-          missing_duration: row.duration == null ? 1 : 0,
-          missing_genre: row.genre == null ? 1 : 0,
-          missing_tracknumber: row.tracknumber == null ? 1 : 0,
-          missing_discnumber: row.discnumber == null ? 1 : 0,
-        })
-      } else {
-        existing.n_tracks++
-        existing.health_score = Math.min(existing.health_score, score)
-        if (!hasCover) existing.missing_cover++
-        if (row.duration == null) existing.missing_duration++
-        if (row.genre == null) existing.missing_genre++
-        if (row.tracknumber == null) existing.missing_tracknumber++
-        if (row.discnumber == null) existing.missing_discnumber++
-      }
-    }
-    return { albums: [...byAlbum.values()].sort((a, b) => a.health_score - b.health_score), total: byAlbum.size }
+    if (req.query.unhealthy !== '1') { reply.code(400); return { error: 'only ?unhealthy=1 is supported' } }
+    const rows = getUnhealthyAlbums(getDb())
+    return { albums: rows, total: rows.length }
   })
 
   app.get('/api/library/path-review', async () => ({ results: reviewLibraryPaths(await readConfig()) }))

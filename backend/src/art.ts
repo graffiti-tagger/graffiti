@@ -186,11 +186,6 @@ export async function extractAllMp3Art(filePath: string): Promise<ArtImage[]> {
   }
 }
 
-export async function extractMp3Art(filePath: string): Promise<{ data: Buffer; mimeType: string } | null> {
-  const all = await extractAllMp3Art(filePath)
-  return all.find(a => a.pictureType === 3) ?? all[0] ?? null
-}
-
 // --- Folder images ---
 
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'])

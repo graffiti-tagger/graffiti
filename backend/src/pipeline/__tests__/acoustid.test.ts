@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { jsonResponse } from '../../__tests__/helpers.js'
 import {
   lookupAcoustID,
-  submitAcoustID,
   batchSubmitAcoustID,
   getSubmissionStatus,
   listAcoustIDsByMbid,
@@ -93,28 +92,6 @@ describe('lookupAcoustID', () => {
     )
     const matches = await lookupAcoustID('fp', 60, 'key', 2)
     assert.equal(matches[0].acoustidId, 'acid-ok')
-  })
-})
-
-describe('submitAcoustID', () => {
-  test('returns submission id on success', async () => {
-    queue(jsonResponse({
-      status: 'ok',
-      submissions: [{ id: 12345, index: '0', status: 'pending' }],
-    }))
-    const id = await submitAcoustID('fp', 180, 'appkey', 'userkey', 'rec-uuid')
-    assert.equal(id, 12345)
-  })
-
-  test('returns null when submissions array is missing', async () => {
-    queue(jsonResponse({ status: 'ok' }))
-    const id = await submitAcoustID('fp', 180, 'appkey', 'userkey')
-    assert.equal(id, null)
-  })
-
-  test('throws on HTTP error', async () => {
-    queue(new Response('Unauthorized', { status: 401 }))
-    await assert.rejects(() => submitAcoustID('fp', 180, 'key', 'user'), /HTTP 401/)
   })
 })
 
