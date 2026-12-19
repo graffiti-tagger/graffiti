@@ -4,6 +4,9 @@ import { FileBrowser } from '../components/FileBrowser.jsx'
 import { PATH_PLACEHOLDER_TAGS, TAG_GROUPS, TAGS_BY_GROUP, useTagSchemaVersion, refreshTagSchema } from '../data/tags.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { previewPath } from './pathPreview.js'
+import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
+import { readSSEStream } from '../components/ProcessPanel.jsx'
+import { toast } from '../components/Toast.jsx'
 
 const SettingRow = ({ label, hint, children, style }) => {
   const isMobile = useIsMobile()
@@ -191,6 +194,7 @@ const SettingsView = ({ onAddMusic }) => {
   const isMobile = useIsMobile()
   const [config, setConfig] = React.useState(null)
   const [saveState, setSaveState] = React.useState("idle") // idle | saving | saved | error
+  const [saveError, setSaveError] = React.useState(null)
   const [section, setSection] = React.useState("folders")
   const [mobileShowContent, setMobileShowContent] = React.useState(false)
 
@@ -199,14 +203,12 @@ const SettingsView = ({ onAddMusic }) => {
 
   // Load on mount
   React.useEffect(() => {
-    fetch('/api/settings')
-      .then(async r => {
-        const text = await r.text()
-        if (!text) throw new Error('empty')
-        return JSON.parse(text)
+    getJSON('/api/settings')
+      .then(data => {
+        if (!data || typeof data !== 'object') throw new Error('Unexpected response from /api/settings')
+        setConfig(data)
       })
-      .then(setConfig)
-      .catch(() => setSaveState("error"))
+      .catch(e => { setSaveError(errorMessage(e)); setSaveState("error") })
   }, [])
 
   // Auto-save on change (debounced, skips initial load)
@@ -215,22 +217,26 @@ const SettingsView = ({ onAddMusic }) => {
     setSaveState("saving")
     clearTimeout(saveTimer.current)
     saveTimer.current = setTimeout(() => {
-      fetch('/api/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(config),
-      })
+      sendJSON('/api/settings', 'PUT', config)
         .then(() => {
+          setSaveError(null)
           setSaveState("saved")
-          setTimeout(() => setSaveState("idle"), 2000)
+          setTimeout(() => setSaveState(st => (st === "saved" ? "idle" : st)), 2000)
+          // Follow-ups only run after a successful save; on failure the flag stays set for the next save.
           if (tagSettingsChanged.current) {
             tagSettingsChanged.current = false
             setRecomputingHealth(true)
-            fetch('/api/library/recompute-health', { method: 'POST' })
+            sendJSON('/api/library/recompute-health', 'POST')
+              .catch(e => toast(`Settings saved, but health scores were not recalculated: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 }))
               .finally(() => setRecomputingHealth(false))
           }
         })
-        .catch(() => setSaveState("error"))
+        .catch(e => {
+          const msg = errorMessage(e)
+          setSaveError(msg)
+          setSaveState("error")
+          toast(`Settings not saved: ${msg}`, { tone: 'error', timeout: 8000 })
+        })
     }, 800)
     return () => clearTimeout(saveTimer.current)
   }, [config])
@@ -335,10 +341,10 @@ const SettingsView = ({ onAddMusic }) => {
     setRebuilding(true)
     setRebuildResult(null)
     try {
-      await fetch('/api/library/rebuild', { method: 'POST' })
+      await sendJSON('/api/library/rebuild', 'POST')
       pollRebuildStatus()
     } catch (e) {
-      setRebuildResult({ error: e.message })
+      setRebuildResult({ error: errorMessage(e) })
       setRebuilding(false)
     }
   }
@@ -358,7 +364,7 @@ const SettingsView = ({ onAddMusic }) => {
 
   const statusRight = saveState === "saving" ? "Saving…"
     : saveState === "saved"  ? "Saved ✓"
-    : saveState === "error"  ? "Save failed — is the backend running?"
+    : saveState === "error"  ? `Save failed: ${saveError ?? 'unknown error'}`
     : "Auto-saved"
 
   if (!config) return (
@@ -366,7 +372,7 @@ const SettingsView = ({ onAddMusic }) => {
       <TopNav active="settings" pendingCount={0} onAddMusic={onAddMusic} />
       <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--ink-3)", fontSize: 13 }}>
         {saveState === "error"
-          ? <span style={{ color: "var(--pink)" }}>Could not load settings — is the backend running?</span>
+          ? <span role="alert" style={{ color: "var(--pink)" }}>Could not load settings: {saveError}</span>
           : "Loading settings…"}
       </div>
       <StatusBar left="Section: settings" right={statusRight} />
@@ -749,18 +755,16 @@ const SettingsView = ({ onAddMusic }) => {
                         setRemoveIgnoredResult(null)
                         try {
                           const r = await fetch('/api/library/remove-ignored-tags', { method: 'POST' })
-                          const reader = r.body.getReader()
-                          const dec = new TextDecoder()
+                          if (!r.ok) {
+                            const d = await r.json().catch(() => ({}))
+                            throw new Error(d.error ?? `Request failed (${r.status})`)
+                          }
                           let lastData = null
-                          while (true) {
-                            const { done, value } = await reader.read()
-                            if (done) break
-                            const text = dec.decode(value)
-                            for (const line of text.split('\n')) {
-                              if (line.startsWith('data:')) {
-                                try { lastData = JSON.parse(line.slice(5).trim()) } catch {}
-                              }
-                            }
+                          if ((r.headers.get('Content-Type') ?? '').includes('text/event-stream')) {
+                            for await (const event of readSSEStream(r)) lastData = event
+                          } else {
+                            // No ignored tags configured: plain JSON, nothing processed
+                            lastData = { total: 0 }
                           }
                           setRemoveIgnoredResult({ ok: true, total: lastData?.total ?? '?' })
                           window.dispatchEvent(new CustomEvent('gt:library-refresh'))
