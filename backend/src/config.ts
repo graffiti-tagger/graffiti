@@ -158,7 +158,7 @@ function migrateTagSettings(saved: Record<string, unknown>): void {
 
 // Folders that environment variables can set. A value from one of these is
 // the user's choice, not a built-in default.
-const FOLDER_ENV = { libraryPath: 'GT_LIBRARY_PATH', inboxPath: 'GT_INBOX_PATH', backupPath: 'GT_BACKUP_PATH' } as const
+const FOLDER_ENV = { libraryPath: 'GT_LIBRARY_PATH', inboxPath: 'GT_INBOX_PATH' } as const
 type Folder = keyof typeof FOLDER_ENV
 
 // Configs that readConfig built from defaults because config.json exists but
