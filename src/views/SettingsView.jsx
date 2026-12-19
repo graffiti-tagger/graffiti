@@ -486,7 +486,7 @@ const SettingsView = ({ onAddMusic }) => {
               </SettingRow>
               <SettingRow
                 label="Rebuild library"
-                hint="Clears the database and re-reads all tags from disk. Use this to fix duplicates or stale data."
+                hint="Re-reads all tags from disk, including unchanged files, and drops tracks whose files are gone. Use this to fix duplicates or stale data."
                 style={{ marginTop: 8 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
