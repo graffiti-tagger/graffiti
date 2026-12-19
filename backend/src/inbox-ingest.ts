@@ -6,8 +6,8 @@ import os from 'os'
 import unzipper from 'unzipper'
 import { pipeline } from 'stream/promises'
 import type { Readable } from 'stream'
+import { audioExt, isSupportedAudio, isUnsupportedAudio, SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
 
-const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a', '.aac', '.wav', '.aiff'])
 const MAX_ZIP_FILES = 500
 const MAX_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB
 
@@ -15,6 +15,8 @@ export type IngestEvent =
   | { phase: 'downloading'; downloaded: number; total: number | null }
   | { phase: 'extracting'; file: string; n: number; of: number }
   | { phase: 'done'; files: string[] }
+  /** Something was left out, e.g. unsupported files in a zip; the rest went in. */
+  | { phase: 'warning'; message: string }
   | { phase: 'error'; message: string }
 
 function uniquePath(dir: string, filename: string): string {
@@ -81,8 +83,7 @@ export async function downloadUrlToInbox(
     if (isZip) {
       return await extractZipToInbox(tmpFile, inboxPath, emit)
     } else {
-      const ext = path.extname(filename).toLowerCase()
-      if (!AUDIO_EXTS.has(ext)) throw new Error(`Unsupported file type: ${ext || '(unknown)'}`)
+      if (!isSupportedAudio(filename)) throw new UnsupportedFormatError(unsupportedFormatMessage(filename))
       const dest = uniquePath(inboxPath, filename)
       await fsp.rename(tmpFile, dest)
       fixOwnership(dest)
@@ -121,14 +122,24 @@ export async function extractZipToInbox(
   await fsp.mkdir(inboxPath, { recursive: true })
 
   const directory = await unzipper.Open.file(zipPath)
-  const audioEntries = directory.files.filter(f => {
-    if (f.type !== 'File') return false
-    const name = path.basename(f.path)
-    if (name.startsWith('._') || f.path.includes('__MACOSX/')) return false
-    return AUDIO_EXTS.has(path.extname(f.path).toLowerCase())
-  })
+  const files = directory.files.filter(f =>
+    f.type === 'File' && !path.basename(f.path).startsWith('._') && !f.path.includes('__MACOSX/'))
+  const audioEntries = files.filter(f => isSupportedAudio(f.path))
+  const unsupported = files.filter(f => isUnsupportedAudio(f.path))
+  const unsupportedText = () => {
+    const exts = [...new Set(unsupported.map(f => audioExt(f.path)))].sort().join(', ')
+    return `${unsupported.length} file${unsupported.length === 1 ? '' : 's'} in the zip (${exts}) ${unsupported.length === 1 ? 'is' : 'are'} not supported. Graffiti tags ${SUPPORTED_FORMATS_TEXT}`
+  }
 
-  if (audioEntries.length === 0) throw new Error('No supported audio files found in zip')
+  if (audioEntries.length === 0) {
+    if (unsupported.length) throw new UnsupportedFormatError(unsupportedText())
+    throw new Error('No supported audio files found in zip')
+  }
+  if (unsupported.length) emit({ phase: 'warning', message: `Skipped: ${unsupportedText()}` })
+  const toExtract = audioEntries.slice(0, MAX_ZIP_FILES)
+  if (audioEntries.length > MAX_ZIP_FILES) {
+    emit({ phase: 'warning', message: `The zip has ${audioEntries.length} audio files; only the first ${MAX_ZIP_FILES} were extracted` })
+  }
 
   // Determine destination subfolder and make it unique if it already exists
   const folderName = folderNameForZip(zipPath, audioEntries)
@@ -138,10 +149,10 @@ export async function extractZipToInbox(
   const added: string[] = []
   let totalExtracted = 0
 
-  for (let i = 0; i < Math.min(audioEntries.length, MAX_ZIP_FILES); i++) {
-    const entry = audioEntries[i]
+  for (let i = 0; i < toExtract.length; i++) {
+    const entry = toExtract[i]
     const filename = path.basename(entry.path)
-    emit({ phase: 'extracting', file: filename, n: i + 1, of: audioEntries.length })
+    emit({ phase: 'extracting', file: filename, n: i + 1, of: toExtract.length })
     totalExtracted += entry.uncompressedSize
     if (totalExtracted > MAX_EXTRACT_BYTES) throw new Error('Extraction size limit exceeded (2 GB)')
     const dest = uniquePath(destDir, filename)
@@ -158,8 +169,7 @@ export async function saveUploadedFile(
   filename: string,
   inboxPath: string
 ): Promise<string | null> {
-  const ext = path.extname(filename).toLowerCase()
-  if (!AUDIO_EXTS.has(ext)) return null
+  if (!isSupportedAudio(filename)) return null
   await fsp.mkdir(inboxPath, { recursive: true })
   const dest = uniquePath(inboxPath, filename)
   await pipeline(stream, fs.createWriteStream(dest))

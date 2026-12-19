@@ -24,7 +24,7 @@ test('delete drops database rows only for files that are gone', async t => {
   const insert = db.prepare("INSERT INTO tracks (path, format, tags_json) VALUES (?, 'flac', '{}')")
   for (const p of [deletable, undeletable, missing, outside]) insert.run(p)
 
-  const config = { libraryPath: library, inboxPath: join(dir, 'inbox'), backupPath: join(dir, 'trash') }
+  const config = { libraryPath: library, inboxPath: join(dir, 'inbox') }
   const result = await deleteLibraryFiles([deletable, undeletable, missing, outside], config, db)
 
   assert.deepEqual(result.deleted, [deletable])
@@ -32,4 +32,18 @@ test('delete drops database rows only for files that are gone', async t => {
   const remaining = (db.prepare('SELECT path FROM tracks ORDER BY path').all() as { path: string }[]).map(r => r.path)
   assert.deepEqual(remaining, [outside, undeletable].sort(),
     'a file that failed to delete, or was refused, must stay in the library index')
+})
+
+test('the old backup folder is not a place delete may touch', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-delete-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const trash = join(dir, 'trash')
+  await mkdir(trash)
+  const file = join(trash, 'old.flac')
+  await writeFile(file, 'x')
+  // A config read from an old config.json may still carry backupPath
+  const config = { libraryPath: join(dir, 'music'), inboxPath: join(dir, 'inbox'), backupPath: trash }
+  const result = await deleteLibraryFiles([file], config, makeTestDb())
+  assert.deepEqual(result.deleted, [])
+  assert.match(result.errors[0].error, /outside/)
 })

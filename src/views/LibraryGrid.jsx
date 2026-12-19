@@ -417,7 +417,7 @@ const LibraryGrid = ({ onAddMusic }) => {
           </colgroup>
           <thead>
             <tr style={{ background: "var(--bg-1)", position: "sticky", top: 0, zIndex: 2 }}>
-              <th style={{ width: CHECKBOX_COL_W, padding: "8px 0", borderBottom: "1.5px solid var(--line)", textAlign: "center" }}>
+              <th style={{ width: CHECKBOX_COL_W, borderBottom: "1.5px solid var(--line)", textAlign: "center" }}>
                 <input
                   type="checkbox"
                   checked={allSelected}
@@ -429,7 +429,6 @@ const LibraryGrid = ({ onAddMusic }) => {
               {cols.map(c => (
                 <th key={c.key} onClick={() => onHeaderClick(c.key)} style={{
                   width: colWidths[c.key] ?? c.w,
-                  padding: "8px 12px",
                   textAlign: c.align || "left",
                   fontSize: 11, letterSpacing: "0.06em", textTransform: "uppercase",
                   color: sortKey === c.key ? "var(--green)" : "var(--ink-3)",
@@ -450,7 +449,7 @@ const LibraryGrid = ({ onAddMusic }) => {
               <tr style={{ background: "var(--bg-2)", position: "sticky", top: 33, zIndex: 2 }}>
                 <th style={{ borderBottom: "1.5px solid var(--line)" }} />
                 {cols.map(c => (
-                  <th key={c.key} style={{ padding: "5px 8px", borderBottom: "1.5px solid var(--line)", overflow: "visible", position: "relative" }}>
+                  <th key={c.key} style={{ borderBottom: "1.5px solid var(--line)", overflow: "visible", position: "relative" }}>
                     {emptyOnly.has(c.key) ? (
                       <div style={{
                         display: "flex", alignItems: "center", gap: 4,
@@ -517,7 +516,7 @@ const LibraryGrid = ({ onAddMusic }) => {
               }
               return (
                 <tr style={{ background: "color-mix(in oklch, var(--cyan) 10%, var(--bg-1))", position: "sticky", top: 33, zIndex: 2, outline: "1.5px solid var(--pink)" }}>
-                  <th style={{ borderBottom: "1.5px solid var(--pink)", borderTop: "1.5px solid var(--pink)", padding: "4px 0", textAlign: "center" }}>
+                  <th style={{ borderBottom: "1.5px solid var(--pink)", borderTop: "1.5px solid var(--pink)", textAlign: "center" }}>
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
                       <span style={{ fontFamily: "var(--f-mono)", fontSize: 9, color: "var(--cyan)", letterSpacing: "0.08em", textTransform: "uppercase", opacity: 0.8 }}>bulk</span>
                       <span style={{ fontFamily: "var(--f-mono)", fontSize: 11, color: "var(--cyan)", fontWeight: 700, lineHeight: 1 }}>{selectedCount}</span>
@@ -531,7 +530,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                     const mixed = vals.size > 1
                     const value = mixed ? "" : ([...vals][0] ?? "")
                     return (
-                      <th key={c.key} style={{ padding: "4px 6px", borderBottom: "1.5px solid var(--pink)", borderTop: "1.5px solid var(--pink)" }}>
+                      <th key={c.key} style={{ borderBottom: "1.5px solid var(--pink)", borderTop: "1.5px solid var(--pink)" }}>
                         {c.key === "genre" && allSelectedMp3 ? (
                           <select
                             key={`bulk-${c.key}-${value}`}
@@ -567,7 +566,7 @@ const LibraryGrid = ({ onAddMusic }) => {
               const isSelected = selected.has(r.id)
               return (
                 <tr key={r.id} style={{ background: isSelected ? "color-mix(in oklch, var(--cyan) 8%, transparent)" : i % 2 ? "var(--bg-0)" : "transparent" }}>
-                  <td style={{ padding: "6px 0", borderBottom: "1px solid var(--line-soft)", textAlign: "center" }}>
+                  <td style={{ borderBottom: "1px solid var(--line-soft)", textAlign: "center" }}>
                     <input
                       type="checkbox"
                       checked={isSelected}
@@ -583,7 +582,6 @@ const LibraryGrid = ({ onAddMusic }) => {
                     const edited = isEdited(r, c.key)
                     const isEditingCell = editing && editing.id === r.id && editing.key === c.key
                     const cellStyle = {
-                      padding: "6px 12px",
                       borderBottom: "1px solid var(--line-soft)",
                       color: edited ? "var(--pink)" : c.readOnly ? "var(--ink-4)" : "var(--ink-2)",
                       textAlign: c.align || "left",
@@ -599,7 +597,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                       fontFamily: "var(--f-ui)", fontSize: 13,
                     }
                     if (isEditingCell) return (
-                      <td key={c.key} style={{ ...cellStyle, padding: 2 }}>
+                      <td key={c.key} style={cellStyle}>
                         {c.key === "genre" && r.fmt === "MP3"
                           ? <select autoFocus value={v} style={editInputStyle}
                               onChange={e => commitEdit(r, c.key, e.target.value)}

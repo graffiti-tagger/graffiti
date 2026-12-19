@@ -3,6 +3,7 @@ import { promisify } from 'util'
 import path from 'path'
 import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, FileInfo } from './ITagDriver.js'
+import { SUPPORTED_AUDIO_EXTS } from '../audioFormats.js'
 
 const execFileP = promisify(execFile)
 
@@ -103,7 +104,7 @@ export class CliTagDriver extends BaseTagDriver {
   }
 
   canHandle(filePath: string): boolean {
-    return ['.flac', '.mp3', '.ogg', '.m4a'].includes(this.ext(filePath))
+    return SUPPORTED_AUDIO_EXTS.has(this.ext(filePath))
   }
 
   async readTags(filePath: string): Promise<TagMap> {

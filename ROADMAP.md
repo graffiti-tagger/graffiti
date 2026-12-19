@@ -6,7 +6,7 @@ Known issues and gaps, roughly in order of impact. Each entry says where the pro
 
 ### No authentication
 
-The HTTP API has no login. Endpoints accept arbitrary paths, so batch processing, promote and other file operations act on any file the container can see. The README warns about this; for now, only expose the port on a trusted network. Adding authentication, and restricting file operations to the configured library, inbox and backup folders, would close this.
+The HTTP API has no login. Endpoints accept arbitrary paths, so batch processing, promote and other file operations act on any file the container can see. The README warns about this; for now, only expose the port on a trusted network. Adding authentication, and restricting file operations to the configured library and inbox folders, would close this.
 
 ### Library paging loads the whole library
 
@@ -56,11 +56,7 @@ Replacing embedded art in a FLAC file (`setFlacPicture` in `backend/src/art.ts`)
 
 ### M4B not supported
 
-There is no `.m4b` (audiobook) handling anywhere: it isn't in any `AUDIO_EXTS` set and no tag driver handles it.
-
-### Supported formats differ between ingest and the library scanner
-
-Inbox ingest (`backend/src/inbox-ingest.ts`), the inbox watcher (`backend/src/watcher.ts`) and the inbox listing in `backend/src/server.ts` accept `.flac`, `.mp3`, `.ogg`, `.m4a`, `.aac`, `.wav` and `.aiff`. The library scanner (`backend/src/scanner.ts`) only indexes `.flac`, `.mp3`, `.ogg` and `.m4a`, so the other formats can be ingested but never appear in the library. The extension lists should be shared, and the formats either supported end to end or rejected at ingest.
+There is no `.m4b` (audiobook) handling: it isn't in `SUPPORTED_AUDIO_EXTS` (`backend/src/audioFormats.ts`) and no tag driver handles it, so ingest refuses it.
 
 ## Testing
 
@@ -69,6 +65,40 @@ Inbox ingest (`backend/src/inbox-ingest.ts`), the inbox watcher (`backend/src/wa
 The backend uses Node's built-in test runner for most tests and Vitest for two files (`src/__tests__/watcher.test.ts` and `src/pipeline/__tests__/coverart.test.ts`), wired together in the `test` script in `backend/package.json`. Consolidate on one.
 
 ## Future features
+
+These were removed because they were unfinished: a setting or endpoint that looked like it worked but did nothing. Each entry says what a finished version would do.
+
+### Backups before tag writes, and a trash for deletes
+
+Settings had a "Backup folder" ("Originals copied here before any tag write"), but nothing ever copied a file there. A finished version would copy a file to the backup folder before the first tag write, art change or rename, keep a few versions, and let you restore one from the library view. Deleting from the library would move files to a trash folder instead of unlinking them, with a way to empty it. Both folders need a size limit and a cleanup policy, and the delete safety checks in `backend/src/libraryDelete.ts` would have to allow them again.
+
+### Checking MusicBrainz credentials from Settings
+
+Settings showed "Test connection" and "Authorize OAuth…" buttons with no handlers, and "connected as …" whenever a username was typed. A finished version would check the username and password against MusicBrainz when you save them and show whether they work, and support OAuth if a feature needs it (submitting data, collections).
+
+### Using a MusicBrainz mirror
+
+Settings had a server and port for MusicBrainz, but the backend always calls `https://musicbrainz.org` (in `backend/src/pipeline/musicbrainz.ts`, `backend/src/pipeline/refetchAlbums.ts` and `backend/src/server.ts`). A finished version would read one base URL from the config everywhere, and skip the public server's one-request-per-second limit for a mirror you run yourself.
+
+### Inbox clustering
+
+`POST /api/inbox/cluster` moved loose inbox files into a new folder, but nothing in the UI called it. Since refetch, ReplayGain and batch jobs treat a folder as an album, a finished version would group loose files into album folders for you, by their album and album artist tags (or by a MusicBrainz match), and show the proposed folders before moving anything.
+
+### WAV, AIFF and AAC support
+
+The inbox used to accept `.wav`, `.aiff` and `.aac`, but no tag driver can read or write them and the library scanner skips them, so they always failed. Ingest now refuses them. Supporting them means a tag driver for each (ID3 chunks in WAV and AIFF; raw AAC has no tag container, so it would need remuxing to M4A), and adding them to `SUPPORTED_AUDIO_EXTS` in `backend/src/audioFormats.ts` and `src/components/audioFormats.js`.
+
+### Custom tag mappings per format
+
+The tag schema stored a native key per format (`nativeKey`), whether a tag can hold several values (`multi`) and whether it is standard in that format (`standard`), but no driver used them: the mapping is hard-coded in `backend/src/drivers/CliTagDriver.ts` and `backend/src/tagKeys.ts`. A finished version would let the drivers read and write tags through the schema, so a custom tag added in Settings is written to the right frame or atom in every format. The database still has the `multi_json`, `standard_json` and `native_json` columns. Custom tag groups (`PUT`/`DELETE /api/tags/schema/groups`) and deleting vocabulary values were API-only and were removed with it; they belong in the same Settings work.
+
+### Cover-art detection for OGG and M4A
+
+`hasEmbeddedArt` in `backend/src/pipeline/process.ts` only checks FLAC and MP3 and returns true for everything else, so library health always counts an OGG or M4A file as having a cover, and the pipeline never fetches art for one. A finished version would read embedded pictures from OGG (`METADATA_BLOCK_PICTURE`) and M4A (`covr`), so health and art fetching work the same for every format.
+
+### Fixing files in bulk
+
+This is a major feature and needs design before code. Today you fix albums one at a time (Fix, Refetch from MusicBrainz, the tag editor). A bulk version would let you pick many albums, or a health problem across the whole library, and apply one fix to all of them. Open questions: how to preview hundreds of changes before writing, how to handle albums where the fix doesn't apply, how to stop a run part way, and how to undo it (see the backups entry above).
 
 ### Submit unmatched fingerprints to AcoustID automatically
 
