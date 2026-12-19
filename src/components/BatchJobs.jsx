@@ -1,4 +1,6 @@
 import React from 'react'
+import { sendJSON, errorMessage } from '../lib/api.js'
+import { toast } from './Toast.jsx'
 
 export async function startBatch(paths, opts = {}) {
   const res = await fetch('/api/inbox/batch', {
@@ -54,7 +56,11 @@ const BatchJobs = ({ onFinished }) => {
   }, [poll])
 
   const dismiss = async id => {
-    await fetch(`/api/inbox/batch/${id}`, { method: 'DELETE' }).catch(() => {})
+    try {
+      await sendJSON(`/api/inbox/batch/${encodeURIComponent(id)}`, 'DELETE')
+    } catch (e) {
+      toast(`Could not dismiss the job: ${errorMessage(e)}`, { tone: 'error' })
+    }
     poll()
   }
 
