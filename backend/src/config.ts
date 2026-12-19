@@ -68,7 +68,7 @@ const DEFAULTS: Config = {
     ffmpeg: 'ffmpeg',
   },
   batchFlac: true,
-  autoProcess: true,
+  autoProcess: false,
   replaygainStandard: 'r128',
   acoustidConfidenceThreshold: 0.85,
   fakeLosslessDetection: true,

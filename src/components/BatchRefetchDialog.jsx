@@ -1,5 +1,6 @@
 import React from 'react'
 import { readSSEStream } from './ProcessPanel.jsx'
+import { initialDryRun } from './batchRefetch.js'
 
 const STATUS_COLOR = {
   queued: 'var(--ink-4)', running: 'var(--cyan)', done: 'var(--green)',
@@ -19,7 +20,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
   const [statuses, setStatuses] = React.useState(() => checkpoint?.statuses ?? {})
   const [running, setRunning] = React.useState(false)
   const [started, setStarted] = React.useState(() => Boolean(checkpoint?.statuses && Object.keys(checkpoint.statuses).length))
-  const [dryRun, setDryRun] = React.useState(() => checkpoint ? Boolean(checkpoint.dryRun) : !automatic)
+  const [dryRun, setDryRun] = React.useState(() => initialDryRun(checkpoint))
   const [minScore, setMinScore] = React.useState(() => checkpoint?.minScore ?? 95)
   const [error, setError] = React.useState(null)
 
@@ -132,10 +133,10 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
         <div style={{ padding: '14px 20px', borderBottom: '1.5px solid var(--line)', display: 'flex', alignItems: 'center', gap: 10, background: 'var(--bg-2)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 13 }}>BATCH REFETCH</span>
           <span style={{ flex: 1 }} />
-          {!automatic && <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--ink-3)' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--ink-3)' }}>
             <input type="checkbox" checked={dryRun} disabled={started} onChange={e => setDryRun(e.target.checked)} style={{ accentColor: 'var(--green)' }} />
             Dry run
-          </label>}
+          </label>
           <button className="btn ghost" disabled={running} onClick={onClose} style={{ padding: '3px 10px', fontSize: 11 }}>✕</button>
         </div>
         <div style={{ flex: 1, overflow: 'auto', padding: '16px 20px' }}>

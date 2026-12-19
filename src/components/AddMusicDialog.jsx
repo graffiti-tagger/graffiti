@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import ProcessPanel from './ProcessPanel.jsx'
 import BatchJobs, { startBatch } from './BatchJobs.jsx'
 import { filesUnder } from './inboxFiles.js'
+import { autoProcessFromSettings } from './autoProcess.js'
 
 // ─── shared helpers ──────────────────────────────────────────────────────────
 
@@ -407,7 +408,7 @@ const AddMusicDialog = ({ onClose }) => {
   // Inbox state
   const [entries, setEntries] = React.useState([])
   const [selected, setSelected] = React.useState(new Set())
-  const [autoStart, setAutoStart] = React.useState(true)
+  const [autoStart, setAutoStart] = React.useState(false)
   const [autoStartTrigger, setAutoStartTrigger] = React.useState(0)
   const [background, setBackground] = React.useState(false)
   const [batchError, setBatchError] = React.useState(null)
@@ -419,7 +420,7 @@ const AddMusicDialog = ({ onClose }) => {
 
   React.useEffect(() => {
     fetch('/api/settings').then(r => r.json()).then(cfg => {
-      setAutoStart(cfg.autoProcess ?? true)
+      setAutoStart(autoProcessFromSettings(cfg))
     }).catch(() => {})
   }, [])
 
