@@ -35,6 +35,8 @@ export interface Config {
   acoustidConfidenceThreshold: number
   fakeLosslessDetection: boolean
   tagSettings?: Record<string, 'mandatory' | 'optional' | 'ignored'>
+  /** Lowest level stored in the event log: debug, info, warn or error. */
+  logLevel: 'debug' | 'info' | 'warn' | 'error'
 }
 
 const DEFAULTS: Config = {
@@ -43,6 +45,7 @@ const DEFAULTS: Config = {
   backupPath: process.env.GT_BACKUP_PATH || path.join(os.homedir(), 'Music', '.gt-trash'),
   watchFolders: false,
   watchIntervalSec: 15,
+  logLevel: 'info',
   pathTemplate: '%albumartist%/%album% (%date%)/[%disc%-]%tracknumber% - %title%.%extension%',
   sanitizeChars: true,
   lowercaseExtension: true,
