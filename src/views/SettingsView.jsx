@@ -4,6 +4,7 @@ import { FileBrowser } from '../components/FileBrowser.jsx'
 import { PATH_PLACEHOLDER_TAGS, TAG_GROUPS, TAGS_BY_GROUP, useTagSchemaVersion, refreshTagSchema } from '../data/tags.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { previewPath } from './pathPreview.js'
+import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
 
 const SettingRow = ({ label, hint, children, style }) => {
   const isMobile = useIsMobile()
@@ -62,6 +63,25 @@ const TagModeToggle = ({ tagKey, value, onChange, readOnly }) => {
           }}>{opt.charAt(0).toUpperCase() + opt.slice(1)}</button>
         )
       })}
+    </div>
+  )
+}
+
+// A secret the server never sends back: shows "saved" when one is stored,
+// typing replaces it, Clear removes it.
+const SecretField = ({ mb, field, onChange, type = "text", placeholder }) => {
+  const stored = mb[`${field}Set`] && !mb[field]
+  return (
+    <div style={{ display: "flex", gap: 6 }}>
+      <input
+        type={type}
+        className="field"
+        autoComplete="off"
+        value={mb[field] ?? ''}
+        onChange={e => onChange(setSecret(mb, field, e.target.value))}
+        placeholder={stored ? "Saved (hidden). Type to replace" : placeholder}
+      />
+      {hasSecret(mb, field) && <button className="btn" onClick={() => onChange(clearSecret(mb, field))}>Clear</button>}
     </div>
   )
 }
@@ -191,6 +211,7 @@ const SettingsView = ({ onAddMusic }) => {
   const isMobile = useIsMobile()
   const [config, setConfig] = React.useState(null)
   const [saveState, setSaveState] = React.useState("idle") // idle | saving | saved | error
+  const [saveError, setSaveError] = React.useState(null)
   const [section, setSection] = React.useState("folders")
   const [mobileShowContent, setMobileShowContent] = React.useState(false)
 
@@ -220,7 +241,10 @@ const SettingsView = ({ onAddMusic }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(config),
       })
-        .then(() => {
+        .then(async r => {
+          // 400 when a value is refused, e.g. a tool path that isn't a command name or absolute path
+          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}`)
+          setSaveError(null)
           setSaveState("saved")
           setTimeout(() => setSaveState("idle"), 2000)
           if (tagSettingsChanged.current) {
@@ -230,7 +254,7 @@ const SettingsView = ({ onAddMusic }) => {
               .finally(() => setRecomputingHealth(false))
           }
         })
-        .catch(() => setSaveState("error"))
+        .catch(e => { setSaveError(e instanceof TypeError ? null : e.message); setSaveState("error") })
     }, 800)
     return () => clearTimeout(saveTimer.current)
   }, [config])
@@ -243,6 +267,10 @@ const SettingsView = ({ onAddMusic }) => {
   const setMb = key => value => {
     userChanged.current = true
     setConfig(c => ({ ...c, musicbrainz: { ...c.musicbrainz, [key]: value } }))
+  }
+  const setMbSecrets = mb => {
+    userChanged.current = true
+    setConfig(c => ({ ...c, musicbrainz: mb }))
   }
   const setBin = key => value => {
     userChanged.current = true
@@ -358,7 +386,7 @@ const SettingsView = ({ onAddMusic }) => {
 
   const statusRight = saveState === "saving" ? "Saving…"
     : saveState === "saved"  ? "Saved ✓"
-    : saveState === "error"  ? "Save failed — is the backend running?"
+    : saveState === "error"  ? (saveError ? `Not saved: ${saveError}` : "Save failed — is the backend running?")
     : "Auto-saved"
 
   if (!config) return (
@@ -575,7 +603,7 @@ const SettingsView = ({ onAddMusic }) => {
                 <input className="field" value={config.musicbrainz.username} onChange={e => setMb("username")(e.target.value)} />
               </SettingRow>
               <SettingRow label="Password">
-                <input type="password" className="field" value={config.musicbrainz.password} onChange={e => setMb("password")(e.target.value)} />
+                <SecretField type="password" mb={config.musicbrainz} field="password" onChange={setMbSecrets} />
               </SettingRow>
 
               <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
@@ -599,14 +627,14 @@ const SettingsView = ({ onAddMusic }) => {
                 label="User API key"
                 hint={<>Optional — required to submit fingerprints. <a href="https://acoustid.org/api-key" target="_blank" rel="noreferrer" style={{ color: "var(--cyan)" }}>Register at acoustid.org</a></>}
               >
-                <input className="field" value={config.musicbrainz.acoustidUserKey ?? ''} onChange={e => setMb("acoustidUserKey")(e.target.value)} placeholder="Leave blank if not submitting" />
+                <SecretField mb={config.musicbrainz} field="acoustidUserKey" onChange={setMbSecrets} placeholder="Leave blank if not submitting" />
               </SettingRow>
               <SettingRow
                 label="Submit unmatched fingerprints"
                 hint="When a track isn't found in AcoustID, automatically submit it to help grow the database. Requires a user API key."
-                style={{ opacity: config.musicbrainz.acoustidUserKey ? 1 : 0.45 }}
+                style={{ opacity: hasSecret(config.musicbrainz, "acoustidUserKey") ? 1 : 0.45 }}
               >
-                <Toggle on={config.musicbrainz.submitFingerprints} onChange={setMb("submitFingerprints")} disabled={!config.musicbrainz.acoustidUserKey} />
+                <Toggle on={config.musicbrainz.submitFingerprints} onChange={setMb("submitFingerprints")} disabled={!hasSecret(config.musicbrainz, "acoustidUserKey")} />
               </SettingRow>
 
             </div>
