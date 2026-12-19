@@ -9,6 +9,7 @@ import { previewPath } from './pathPreview.js'
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
 import { readSSEStream } from '../components/ProcessPanel.jsx'
 import { toast } from '../components/Toast.jsx'
+import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
 
 const SettingRow = ({ label, hint, children, style }) => {
   const isMobile = useIsMobile()
@@ -67,6 +68,25 @@ const TagModeToggle = ({ tagKey, value, onChange, readOnly }) => {
           }}>{opt.charAt(0).toUpperCase() + opt.slice(1)}</button>
         )
       })}
+    </div>
+  )
+}
+
+// A secret the server never sends back: shows "saved" when one is stored,
+// typing replaces it, Clear removes it.
+const SecretField = ({ mb, field, onChange, type = "text", placeholder }) => {
+  const stored = mb[`${field}Set`] && !mb[field]
+  return (
+    <div style={{ display: "flex", gap: 6 }}>
+      <input
+        type={type}
+        className="field"
+        autoComplete="off"
+        value={mb[field] ?? ''}
+        onChange={e => onChange(setSecret(mb, field, e.target.value))}
+        placeholder={stored ? "Saved (hidden). Type to replace" : placeholder}
+      />
+      {hasSecret(mb, field) && <button className="btn" onClick={() => onChange(clearSecret(mb, field))}>Clear</button>}
     </div>
   )
 }
@@ -253,6 +273,10 @@ const SettingsView = ({ onAddMusic }) => {
   const setMb = key => value => {
     userChanged.current = true
     setConfig(c => ({ ...c, musicbrainz: { ...c.musicbrainz, [key]: value } }))
+  }
+  const setMbSecrets = mb => {
+    userChanged.current = true
+    setConfig(c => ({ ...c, musicbrainz: mb }))
   }
   const setBin = key => value => {
     userChanged.current = true
@@ -575,7 +599,7 @@ const SettingsView = ({ onAddMusic }) => {
                 <input className="field" value={config.musicbrainz.username} onChange={e => setMb("username")(e.target.value)} />
               </SettingRow>
               <SettingRow label="Password">
-                <input type="password" className="field" value={config.musicbrainz.password} onChange={e => setMb("password")(e.target.value)} />
+                <SecretField type="password" mb={config.musicbrainz} field="password" onChange={setMbSecrets} />
               </SettingRow>
 
               {/* ── AcoustID ── */}
@@ -588,7 +612,7 @@ const SettingsView = ({ onAddMusic }) => {
                 label="User API key"
                 hint={<>Optional — required to submit fingerprints. <a href="https://acoustid.org/api-key" target="_blank" rel="noreferrer" style={{ color: "var(--cyan)" }}>Register at acoustid.org</a></>}
               >
-                <input className="field" value={config.musicbrainz.acoustidUserKey ?? ''} onChange={e => setMb("acoustidUserKey")(e.target.value)} placeholder="Leave blank if not submitting" />
+                <SecretField mb={config.musicbrainz} field="acoustidUserKey" onChange={setMbSecrets} placeholder="Leave blank if not submitting" />
               </SettingRow>
 
             </div>

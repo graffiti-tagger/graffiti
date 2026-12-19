@@ -36,7 +36,7 @@ test('library destinations keep tag slashes inside path components and preserve 
 // ── promoteFiles never overwrites a library file ─────────────────────────────
 
 import { after } from 'node:test'
-import { mkdtemp, mkdir, readFile, rm, writeFile, access } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile, access, lstat, rename, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
@@ -258,4 +258,64 @@ test('promote records each file it moved or left behind in the event log', async
   assert.equal(done?.level, 'info')
   assert.equal(done?.details?.from, moved)
   assert.ok(events.some(e => e.level === 'warn' && /1 of 2 files promoted/.test(e.message)), 'a summary when some files failed')
+})
+
+// ── Symlinked inbox files: copy only ─────────────────────────────────────────
+
+async function symlinkedInboxFlac(t: import('node:test').TestContext, fixture: Awaited<ReturnType<typeof promoteFixture>>) {
+  const outside = await mkdtemp(join(tmpdir(), 'gt-outside-'))
+  t.after(() => rm(outside, { recursive: true, force: true }))
+  const real = await fixture.inboxFlac('real.flac', 'Linked')
+  const target = join(outside, 'real.flac')
+  await rename(real, target)
+  const linked = join(fixture.config.inboxPath, 'linked.flac')
+  await symlink(target, linked)
+  return { target, linked }
+}
+
+test('a symlinked inbox file can be promoted with copy', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const fixture = await promoteFixture(t)
+  const { target, linked } = await symlinkedInboxFlac(t, fixture)
+
+  const result = await promoteFiles([linked], fixture.config, { copy: [linked] })
+
+  const dest = join(fixture.library, 'Artist', 'Linked.flac')
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.promoted, [dest])
+  assert.equal((await lstat(dest)).isSymbolicLink(), false, 'the library gets a real file, not a link')
+  assert.ok(await exists(linked), 'the link stays in the inbox')
+  assert.ok(await exists(target), 'the original is untouched')
+})
+
+test('a symlinked inbox file is not moved', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const fixture = await promoteFixture(t)
+  const { target, linked } = await symlinkedInboxFlac(t, fixture)
+
+  const result = await promoteFiles([linked], fixture.config)
+
+  assert.deepEqual(result.promoted, [])
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0].error, /only be imported with Copy/)
+  assert.ok(!(await exists(join(fixture.library, 'Artist', 'Linked.flac'))))
+  assert.ok((await lstat(linked)).isSymbolicLink(), 'the link stays in the inbox')
+  assert.ok(await exists(target))
+})
+
+test('processing refuses a symlinked inbox file instead of writing tags to it', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const fixture = await promoteFixture(t)
+  const { target, linked } = await symlinkedInboxFlac(t, fixture)
+  const before = await readFile(target)
+  const { processFiles } = await import('../process.js')
+  const events: import('../process.js').ProcessEvent[] = []
+
+  await processFiles([linked], fixture.config, e => { events.push(e) })
+
+  const last = events.at(-1)
+  assert.ok(last && 'phase' in last && last.phase === 'error', JSON.stringify(events))
+  assert.match(String((last as { error?: string }).error), /only be imported with Copy/)
+  assert.ok(!events.some(e => 'step' in e), 'no pipeline step ran')
+  assert.deepEqual(await readFile(target), before, 'the original is unchanged')
 })

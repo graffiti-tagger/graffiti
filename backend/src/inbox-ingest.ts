@@ -5,12 +5,15 @@ import path from 'path'
 import os from 'os'
 import unzipper from 'unzipper'
 import { pipeline } from 'stream/promises'
-import type { Readable } from 'stream'
+import { Readable, Transform } from 'stream'
+import type { ReadableStream as WebReadableStream } from 'stream/web'
 import { audioExt, isSupportedAudio, isUnsupportedAudio, SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
 import { idleTimeout, DOWNLOAD_IDLE_TIMEOUT_MS } from './fetchWithTimeout.js'
 
 const MAX_ZIP_FILES = 500
-const MAX_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB
+/** Largest upload, download or zip extraction accepted into the inbox. */
+export const MAX_INGEST_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB
+const MAX_EXTRACT_BYTES = MAX_INGEST_BYTES
 
 export type IngestEvent =
   | { phase: 'downloading'; downloaded: number; total: number | null }
@@ -20,23 +23,41 @@ export type IngestEvent =
   | { phase: 'warning'; message: string }
   | { phase: 'error'; message: string }
 
+/** The last component of `name` (either slash), or null if nothing usable is left. */
+export function safeFileName(name: string): string | null {
+  if (name.includes('\0')) return null
+  const base = name.split(/[\\/]/).pop()?.trim() ?? ''
+  if (base === '' || base === '.' || base === '..') return null
+  return base
+}
+
+/** A path for `filename` in `dir` that doesn't exist yet. Throws if it would leave `dir`. */
 function uniquePath(dir: string, filename: string): string {
-  const ext = path.extname(filename)
-  const base = path.basename(filename, ext)
-  let p = path.join(dir, filename)
+  const name = safeFileName(filename)
+  if (!name) throw new Error(`Invalid file name: ${JSON.stringify(filename)}`)
+  const ext = path.extname(name)
+  const base = path.basename(name, ext)
+  let p = path.join(dir, name)
   let i = 0
   while (fs.existsSync(p)) p = path.join(dir, `${base} (${++i})${ext}`)
+  const rel = path.relative(dir, p)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`Invalid file name: ${JSON.stringify(filename)}`)
   return p
+}
+
+function decode(s: string): string {
+  try { return decodeURIComponent(s) } catch { return s }
 }
 
 function filenameFromHeaders(url: string, contentDisposition: string | null): string {
   if (contentDisposition) {
     const m = contentDisposition.match(/filename\*?=(?:UTF-8'')?["']?([^"'\r\n;]+)/i)
-    if (m?.[1]) return decodeURIComponent(m[1].trim())
+    const name = m?.[1] ? safeFileName(decode(m[1].trim())) : null
+    if (name) return name
   }
   try {
-    const base = decodeURIComponent(path.basename(new URL(url).pathname))
-    if (base && base !== '/') return base
+    const name = safeFileName(decode(new URL(url).pathname.split('/').pop() ?? ''))
+    if (name) return name
   } catch { /* ignore */ }
   return 'download'
 }
@@ -46,22 +67,34 @@ export async function downloadUrlToInbox(
   inboxPath: string,
   emit: (e: IngestEvent) => void,
   idleTimeoutMs = DOWNLOAD_IDLE_TIMEOUT_MS,
+  opts: { maxBytes?: number } = {},
 ): Promise<string[]> {
+  const maxBytes = opts.maxBytes ?? MAX_INGEST_BYTES
+  let parsed: URL
+  try { parsed = new URL(url) } catch { throw new Error('Only http and https URLs can be downloaded') }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('Only http and https URLs can be downloaded')
+
   await fsp.mkdir(inboxPath, { recursive: true })
 
   // Big files are fine, a stalled connection is not: abort after a quiet spell
   const idle = idleTimeout(idleTimeoutMs, 'Download')
   let res: Response
   try {
-    res = await fetch(url, { redirect: 'follow', signal: idle.signal })
+    res = await fetch(parsed, { redirect: 'follow', signal: idle.signal })
   } catch (e: unknown) {
     throw new Error(`Connection failed: ${(e as Error).message}`)
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`)
   if (!res.body) throw new Error('Empty response body')
 
+  const tooLarge = () => new Error(`Download too large (limit ${Math.round(maxBytes / 1024 / 1024)} MB)`)
   const contentType = res.headers.get('content-type') ?? ''
   const total = res.headers.get('content-length') ? parseInt(res.headers.get('content-length')!) : null
+  if (total !== null && total > maxBytes) {
+    idle.clear()
+    await res.body.cancel().catch(() => {})
+    throw tooLarge()
+  }
   const filename = filenameFromHeaders(url, res.headers.get('content-disposition'))
   const isZip = /\.zip$/i.test(filename) || contentType.includes('zip')
   const suffix = isZip ? '.zip' : (path.extname(filename) || '')
@@ -70,21 +103,20 @@ export async function downloadUrlToInbox(
     `gt-inbox-${Date.now()}-${Math.random().toString(36).slice(2)}${suffix}`
   )
 
-  const ws = fs.createWriteStream(tmpFile)
   let downloaded = 0
+  const counter = new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      downloaded += chunk.length
+      if (downloaded > maxBytes) return done(tooLarge())
+      idle.touch()
+      emit({ phase: 'downloading', downloaded, total })
+      done(null, chunk)
+    },
+  })
 
   try {
-    const reader = res.body.getReader()
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      idle.touch()
-      ws.write(value)
-      downloaded += value.length
-      emit({ phase: 'downloading', downloaded, total })
-    }
+    await pipeline(Readable.fromWeb(res.body as WebReadableStream<Uint8Array>), counter, fs.createWriteStream(tmpFile))
     idle.clear()
-    await new Promise<void>((ok, fail) => ws.end((e: Error | null | undefined) => (e ? fail(e) : ok())))
 
     if (isZip) {
       return await extractZipToInbox(tmpFile, inboxPath, emit)
@@ -98,6 +130,7 @@ export async function downloadUrlToInbox(
       return files
     }
   } catch (e) {
+    idle.clear()
     await fsp.unlink(tmpFile).catch(() => {})
     throw e
   }
@@ -113,7 +146,7 @@ function folderNameForZip(zipPath: string, audioEntries: unzipper.File[]): strin
     })
   )
   if (topDirs.size === 1) {
-    const dir = [...topDirs][0]
+    const dir = safeFileName([...topDirs][0])
     if (dir) return dir
   }
   // Fall back to the zip filename without extension

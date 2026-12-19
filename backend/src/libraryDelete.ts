@@ -3,6 +3,7 @@ import path from 'path'
 import type Database from 'better-sqlite3'
 import type { Config } from './config.js'
 import { removeTracksByPaths } from './db.js'
+import { assertWithinRoots, configRoots, PathAccessError } from './pathGuard.js'
 
 /**
  * Delete files inside the configured library or inbox folders,
@@ -12,16 +13,18 @@ export async function deleteLibraryFiles(
   filePaths: string[],
   config: Pick<Config, 'libraryPath' | 'inboxPath'>,
   db: Database.Database,
-): Promise<{ deleted: string[]; errors: Array<{ path: string; error: string }> }> {
+): Promise<{ deleted: string[]; errors: Array<{ path: string; error: string; refused?: boolean }> }> {
   const deleted: string[] = []
   const alreadyGone: string[] = []
-  const errors: Array<{ path: string; error: string }> = []
-  const allowedRoots = [config.libraryPath, config.inboxPath].filter(Boolean).map(r => path.resolve(r))
+  const errors: Array<{ path: string; error: string; refused?: boolean }> = []
+  const roots = configRoots(config)
 
   for (const filePath of filePaths) {
-    const resolved = path.resolve(filePath)
-    if (!allowedRoots.some(root => resolved === root || resolved.startsWith(root + path.sep))) {
-      errors.push({ path: filePath, error: 'path outside configured roots' })
+    try {
+      await assertWithinRoots(filePath, roots)
+    } catch (err) {
+      if (!(err instanceof PathAccessError)) throw err
+      errors.push({ path: filePath, error: err.message, refused: true })
       continue
     }
     try {

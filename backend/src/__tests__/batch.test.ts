@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readConfig } from '../config.js'
@@ -29,4 +29,29 @@ test('a file already in a running job is skipped by a second job, not processed 
   const third = startBatchJob([shared], config, { replaygain: false, promote: false })
   await waitForBatchJob(third.id)
   assert.deepEqual(third.skipped, [])
+})
+
+test('a symlinked inbox file in a copy batch is reported, not processed or written', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-batch-'))
+  const outside = await mkdtemp(join(tmpdir(), 'gt-batch-outside-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  t.after(() => rm(outside, { recursive: true, force: true }))
+  process.env.GT_DATA_DIR = dir
+  process.env.GT_CONFIG_DIR = dir
+  const inbox = join(dir, 'inbox')
+  await mkdir(inbox)
+  const target = join(outside, 'track.flac')
+  await writeFile(target, 'original bytes')
+  const linked = join(inbox, 'track.flac')
+  await symlink(target, linked)
+  const config = { ...await readConfig(), libraryPath: join(dir, 'music'), inboxPath: inbox }
+
+  const job = startBatchJob([linked], config, { replaygain: true, promote: true, copy: true })
+  await waitForBatchJob(job.id)
+
+  assert.equal(job.stage, 'done')
+  assert.equal(job.promoted, 0)
+  assert.equal(job.failed.length, 1)
+  assert.match(job.failed[0].error, /only be imported with Copy/)
+  assert.equal(await readFile(target, 'utf8'), 'original bytes')
 })

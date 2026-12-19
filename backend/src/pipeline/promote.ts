@@ -6,6 +6,7 @@ import { driverFor } from '../drivers/index.js'
 import { getDb, moveTrackSideRows, removeTracksByPaths } from '../db.js'
 import { rescanFile } from '../scanner.js'
 import { fixOwnership } from '../privileges.js'
+import { configRoots, isSymlinkedOut, SYMLINK_COPY_ONLY } from '../pathGuard.js'
 import { errorDetails, log } from '../eventLog.js'
 
 const tagText = (tags: Record<string, string | string[]>, k: string): string => {
@@ -161,7 +162,14 @@ export async function promoteFiles(
   // path (two discs' track 1 with the same title, say) are all left in the
   // inbox with the reason, instead of moving whichever comes first.
   const planned: Array<{ filePath: string; driver: ReturnType<typeof driverFor>; destPath: string }> = []
+  const roots = configRoots(config)
   for (const filePath of filePaths) {
+    // Moving a symlink would put a link to somewhere else into the library
+    if (!copy.has(filePath) && await isSymlinkedOut(filePath, roots)) {
+      errors.push({ path: filePath, error: SYMLINK_COPY_ONLY })
+      log.warn('security', `Not moved to the library: ${SYMLINK_COPY_ONLY}`, { path: filePath })
+      continue
+    }
     try {
       const driver = driverFor(filePath)
       const tags = await driver.readTags(filePath)
