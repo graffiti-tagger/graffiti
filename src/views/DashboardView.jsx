@@ -4,6 +4,7 @@ import { TopNav, StatusBar } from '../components/shell.jsx'
 import FixDialog from '../components/FixDialog.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { unhealthyAlbums as unhealthyAlbumsOf } from './dashboardHealth.js'
+import { getJSON, errorMessage } from '../lib/api.js'
 
 function splitArtists(albumartist) {
   if (!albumartist) return [albumartist]
@@ -122,16 +123,19 @@ export default function DashboardView({ onAddMusic }) {
   const [tracks, setTracks] = React.useState([])
   const [libraryPath, setLibraryPath] = React.useState('')
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState(null)
   const [bgUrls, setBgUrls] = React.useState([])
   const [fixState, setFixState] = React.useState(null)
 
-  React.useEffect(() => {
-    fetch('/api/library/tracks')
-      .then(r => r.json())
-      .then(({ tracks: t = [], libraryPath: lp = '' }) => {
+  const load = React.useCallback(() => {
+    setLoading(true)
+    setLoadError(null)
+    getJSON('/api/library/tracks')
+      .then(data => {
+        if (!Array.isArray(data?.tracks)) throw new Error('Unexpected response from /api/library/tracks')
+        const t = data.tracks
         setTracks(t)
-        setLibraryPath(lp)
-        setLoading(false)
+        setLibraryPath(data.libraryPath ?? '')
 
         // Pick one track per album (FLAC/MP3 only) for background art
         const seen = new Set()
@@ -146,7 +150,11 @@ export default function DashboardView({ onAddMusic }) {
         }
         setBgUrls(urls)
       })
+      .catch(e => setLoadError(errorMessage(e)))
+      .finally(() => setLoading(false))
   }, [])
+
+  React.useEffect(() => { load() }, [load])
 
   const stats = React.useMemo(() => {
     if (!tracks.length) return null
@@ -512,7 +520,15 @@ export default function DashboardView({ onAddMusic }) {
           </div>
         )}
 
-        {!loading && !stats && (
+        {!loading && loadError && (
+          <div role="alert" style={{ padding: 40, textAlign: 'center', color: 'var(--ink-3)' }}>
+            <div style={{ fontFamily: 'var(--f-display)', fontSize: 24, marginBottom: 12, color: 'var(--pink)' }}>COULD NOT LOAD LIBRARY</div>
+            <div style={{ fontSize: 13, marginBottom: 20 }}>{loadError}</div>
+            <button className="btn primary" onClick={load}>Retry</button>
+          </div>
+        )}
+
+        {!loading && !loadError && !stats && (
           <div style={{ padding: 40, textAlign: 'center', color: 'var(--ink-3)' }}>
             <div style={{ fontFamily: 'var(--f-display)', fontSize: 24, marginBottom: 12 }}>LIBRARY EMPTY</div>
             <div style={{ fontSize: 13, marginBottom: 20 }}>Configure a library path in Settings, then scan.</div>
@@ -522,7 +538,7 @@ export default function DashboardView({ onAddMusic }) {
       </div>
 
       <StatusBar
-        left={stats ? `${stats.artists} artists · ${stats.albums} albums · ${tracks.length} tracks · ${fmtDur(stats.totalSecs)}` : 'No library'}
+        left={stats ? `${stats.artists} artists · ${stats.albums} albums · ${tracks.length} tracks · ${fmtDur(stats.totalSecs)}` : loadError ? 'Library failed to load' : 'No library'}
         right={libraryPath || ''}
       />
 

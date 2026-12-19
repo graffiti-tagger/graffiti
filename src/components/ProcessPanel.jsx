@@ -2,6 +2,7 @@ import React from 'react'
 import { toast } from './Toast.jsx'
 import { fingerprintReleases, rankReleaseCandidates } from './releaseCandidates.js'
 import { promoteOutcome } from './promoteOutcome.js'
+import { sendJSON, errorMessage } from '../lib/api.js'
 
 // ─── SSE stream reader ────────────────────────────────────────────────────────
 
@@ -228,19 +229,20 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
     return null
   })
   const [searchLoading, setSearchLoading] = React.useState(false)
+  const [searchError, setSearchError] = React.useState(null)
   const [tracklistLoading, setTracklistLoading] = React.useState(false)
 
   const runSearch = React.useCallback(async (artist, album) => {
     if (!artist && !album) return
     setSearchLoading(true)
+    setSearchError(null)
     try {
-      const res = await fetch('/api/library/musicbrainz/search', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ artist, album }),
-      })
-      const data = await res.json()
-      setSearchResults(data.releases ?? [])
-    } catch { setSearchResults([]) } finally { setSearchLoading(false) }
+      const data = await sendJSON('/api/library/musicbrainz/search', 'POST', { artist, album })
+      setSearchResults(Array.isArray(data?.releases) ? data.releases : [])
+    } catch (e) {
+      // Keep any earlier results; say the search failed rather than "no releases"
+      setSearchError(errorMessage(e))
+    } finally { setSearchLoading(false) }
   }, [])
 
   // No cached album search (e.g. it failed during processing): search once on open.
@@ -273,12 +275,8 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
         const e = r?.existingTags ?? {}
         return { path: p, tracknumber: e.tracknumber, discnumber: e.discnumber, title: e.title, recordingId: r?.bestMatch?.id }
       })
-      const res = await fetch('/api/library/musicbrainz/release-tracklist', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ releaseId: rel.id, files }),
-      })
-      const data = await res.json()
-      if (data.error) { setError(data.error); return }
+      const data = await sendJSON('/api/library/musicbrainz/release-tracklist', 'POST', { releaseId: rel.id, files })
+      if (!data || typeof data !== 'object') throw new Error('Unexpected response from release-tracklist')
       setError(null)
       setSharedTags({
         albumartist:                data.artist || firstExistingTags.albumartist || '',
@@ -318,7 +316,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
       setUnmatchedPaths(unmatched)
       setHasProposedRelease(true)
     } catch (e) {
-      setError(e.message)
+      setError(`Could not load the release tracklist: ${errorMessage(e)}`)
     } finally { setTracklistLoading(false) }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [group.paths, fileStatuses])
@@ -430,7 +428,10 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
                 {searchLoading ? '…' : 'Search'}
               </button>
             </div>
-            {candidates.length === 0 && !searchLoading && searchResults !== null && (
+            {searchError && !searchLoading && (
+              <div role="alert" style={{ fontSize: 11, color: 'var(--pink)', marginBottom: 6 }}>MusicBrainz search failed: {searchError}</div>
+            )}
+            {candidates.length === 0 && !searchLoading && !searchError && searchResults !== null && (
               <div style={{ fontSize: 11, color: 'var(--ink-4)' }}>No releases found. Try a different search.</div>
             )}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 260, overflowY: 'auto' }}>
@@ -738,6 +739,8 @@ const ProcessPanel = ({
         body: JSON.stringify({ paths }),
       })
       if (!res.ok || !res.body) {
+        const d = await res.json().catch(() => ({}))
+        toast(`Processing failed: ${d.error ?? `Request failed (${res.status})`}`, { tone: 'error' })
         for (const p of paths) patchFile(p, { phase: 'error' })
         return
       }
@@ -745,7 +748,8 @@ const ProcessPanel = ({
         if (event.step) patchStep(event.path, event.step, { status: event.status, message: event.message ?? null })
         if (event.phase) patchFile(event.path, { phase: event.phase, result: event.result ?? null })
       }
-    } catch {
+    } catch (e) {
+      toast(`Processing stopped: ${errorMessage(e)}`, { tone: 'error' })
       setFileStatuses(prev => {
         const next = { ...prev }
         for (const p of paths) {
@@ -790,6 +794,8 @@ const ProcessPanel = ({
       })
       if (!res.ok) { toast(`ReplayGain failed: ${(await res.json().catch(() => ({}))).error ?? res.status}`, { tone: 'error' }); return }
       for (const p of qualifiedPaths) patchFile(p, { phase: 'rg-done' })
+    } catch (e) {
+      toast(`ReplayGain failed: ${errorMessage(e)}`, { tone: 'error' })
     } finally {
       setRgRunning(prev => { const n = new Set(prev); n.delete(group.dir); return n })
     }
@@ -816,6 +822,9 @@ const ProcessPanel = ({
       if (notice) toast(notice, { tone: 'warn', timeout: 12000 })
       // Only leave the dialog for the library when the whole album made it
       if (promoted.length && !failed.length && onPromoted) onPromoted(promoted)
+    } catch (e) {
+      // Network failure: nothing is known to have moved, so leave the files as they are
+      toast(`Moving to the library failed: ${errorMessage(e)}`, { tone: 'error' })
     } finally {
       setPromoteRunning(prev => { const n = new Set(prev); n.delete(group.dir); return n })
     }
@@ -938,10 +947,11 @@ const ProcessPanel = ({
           fileStatuses={fileStatuses}
           applyTagsFn={applyTagsFn}
           persistPrefsFn={persistPrefsFn ?? (mode === 'fix' ? async (prefsToSet, prefsToClear) => {
-            await fetch('/api/library/musicbrainz/apply-tags', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ writes: [], prefsToSet, prefsToClear }),
-            })
+            try {
+              await sendJSON('/api/library/musicbrainz/apply-tags', 'POST', { writes: [], prefsToSet, prefsToClear })
+            } catch (e) {
+              throw new Error(`Tags were written, but the ignored-field choices were not saved: ${errorMessage(e)}`, { cause: e })
+            }
           } : null)}
           onAccepted={paths => {
             for (const p of paths) {

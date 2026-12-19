@@ -9,6 +9,7 @@ import FixDialog from '../components/FixDialog.jsx'
 import UnhealthyAlbumsPanel from '../components/UnhealthyAlbumsPanel.jsx'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
 import { toast } from '../components/Toast.jsx'
+import { getJSON, errorMessage } from '../lib/api.js'
 
 const CHECKBOX_COL_W = 36
 const MIN_COL_W = 40
@@ -66,6 +67,7 @@ const LibraryGrid = ({ onAddMusic }) => {
   const [tracks, setTracks] = React.useState([])
   const [libraryPath, setLibraryPath] = React.useState("")
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState(null) // { message, append }
   const [visible, setVisible] = React.useState(initVisible)
   const [sortKey, setSortKey] = React.useState(initSortKey)
   const [sortDir, setSortDir] = React.useState(initSortDir)
@@ -137,15 +139,12 @@ const LibraryGrid = ({ onAddMusic }) => {
     const activeFilters = Object.fromEntries(Object.entries(queryFilters).filter(([, v]) => v && v.trim()))
     if (Object.keys(activeFilters).length) params.set('filters', JSON.stringify(activeFilters))
     if (emptyOnly.size) params.set('empty', [...emptyOnly].join(','))
-    fetch(`/api/library/tracks?${params.toString()}`)
-      .then(async r => {
-        const text = await r.text()
-        if (!text) throw new Error('No response from server')
-        return JSON.parse(text)
-      })
+    setLoadError(null)
+    getJSON(`/api/library/tracks?${params.toString()}`)
       .then(data => {
         if (seq !== loadSeq.current) return
-        const page = data.tracks ?? []
+        if (!Array.isArray(data?.tracks)) throw new Error('Unexpected response from /api/library/tracks')
+        const page = data.tracks
         if (append) {
           setTracks(prev => {
             const seen = new Set(prev.map(t => t.id))
@@ -163,7 +162,10 @@ const LibraryGrid = ({ onAddMusic }) => {
         setLibraryPath(data.libraryPath ?? "")
         setTotal(Number(data.total ?? 0))
       })
-      .catch(console.error)
+      .catch(e => {
+        if (seq !== loadSeq.current) return
+        setLoadError({ message: errorMessage(e), append })
+      })
       .finally(() => {
         if (seq !== loadSeq.current) return
         setLoading(false)
@@ -196,7 +198,7 @@ const LibraryGrid = ({ onAddMusic }) => {
   const hasMore = tracks.length < total
   React.useEffect(() => {
     const el = sentinelRef.current
-    if (!el || !hasMore || loading || loadingMore) return
+    if (!el || !hasMore || loading || loadingMore || loadError) return
     const observer = new IntersectionObserver(entries => {
       if (entries.some(e => e.isIntersecting)) {
         observer.disconnect()
@@ -206,7 +208,7 @@ const LibraryGrid = ({ onAddMusic }) => {
     observer.observe(el)
     return () => observer.disconnect()
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasMore, loading, loadingMore, tracks.length])
+  }, [hasMore, loading, loadingMore, loadError, tracks.length])
 
   // Filter out ignored tags — they can't be shown or chosen
   const availableColumns = allColumns.filter(c => (tagSettings[c.key] ?? 'optional') !== 'ignored')
@@ -341,7 +343,7 @@ const LibraryGrid = ({ onAddMusic }) => {
       <div style={{ height: 44, padding: "0 18px", display: "flex", alignItems: "center", gap: 10, background: "var(--bg-1)", borderBottom: "1.5px solid var(--line)", flex: "0 0 auto" }}>
         <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>{unhealthyOnly ? "UNHEALTHY ALBUMS" : "GRID"}</span>
         <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
-          {loading ? "Loading…" : hasMore ? `${total} tracks · ${tracks.length} loaded` : `${total} tracks`}
+          {loading ? "Loading…" : loadError && !loadError.append ? <span style={{ color: "var(--pink)" }}>Load failed</span> : hasMore ? `${total} tracks · ${tracks.length} loaded` : `${total} tracks`}
           {selectedCount > 0 && <span style={{ color: "var(--cyan)", marginLeft: 8 }}>· {selectedCount} selected</span>}
         </span>
         <span style={{ flex: 1 }} />
@@ -666,7 +668,13 @@ const LibraryGrid = ({ onAddMusic }) => {
             })}
           </tbody>
          </table>}
-        {!unhealthyOnly && hasMore && (
+        {!unhealthyOnly && loadError && !loading && !loadingMore && (
+          <div role="alert" style={{ padding: "14px 18px", fontSize: 12, color: "var(--pink)" }}>
+            Could not load tracks: {loadError.message}{' '}
+            <button className="btn sm" onClick={() => loadTracks(loadError.append ? { append: true } : { keep: true })}>Retry</button>
+          </div>
+        )}
+        {!unhealthyOnly && hasMore && !loadError && (
           <div ref={sentinelRef} style={{ padding: "14px 18px", fontSize: 12, color: "var(--ink-3)" }}>
             {loadingMore ? "Loading more…" : `${total - tracks.length} more`}
           </div>
