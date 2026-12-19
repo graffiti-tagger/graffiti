@@ -125,6 +125,9 @@ export function sharedSearch<T>(
   }
 }
 
+/** AcoustID confidence and the threshold are fractions (0.85); show them as percentages. */
+const percent = (fraction: number) => `${Math.round(fraction * 100)}%`
+
 /** Why a processed file is left in the inbox for review, or null when it is ready. */
 export function reviewReason(
   result: Pick<FileResult, 'bestMatch' | 'confidence' | 'isDuplicate' | 'duplicatePath' | 'albumMismatch'>,
@@ -133,7 +136,7 @@ export function reviewReason(
   if (result.isDuplicate) return `the same recording is already in the library at ${result.duplicatePath ?? 'another path'}`
   if (result.albumMismatch) return 'the match is from a different album than the file is tagged with'
   if (!result.bestMatch) return 'no AcoustID/MusicBrainz match was found'
-  if (result.confidence < threshold) return `match confidence ${result.confidence}% is below the ${threshold}% threshold`
+  if (result.confidence < threshold) return `match confidence ${percent(result.confidence)} is below the ${percent(threshold)} threshold`
   return null
 }
 
@@ -145,7 +148,7 @@ export function logProcessEvent(event: ProcessEvent, threshold: number): void {
     return
   }
   const r = event.result
-  const matched = r?.bestMatch ? `"${r.bestMatch.title}" by ${r.bestMatch.artist} (${r.confidence}%)` : null
+  const matched = r?.bestMatch ? `"${r.bestMatch.title}" by ${r.bestMatch.artist} (${percent(r.confidence)})` : null
   if (event.phase === 'done') {
     log.info('process', matched ? `Ready: matched ${matched}` : 'Ready', { path: event.path })
   } else if (event.phase === 'needs-review') {
