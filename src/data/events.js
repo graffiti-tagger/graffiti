@@ -1,4 +1,4 @@
-// Helpers for the event log view (System → Events) and its nav marker.
+// Helpers for the event log view (Settings → Events) and its nav marker.
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
 export const LEVEL_LABEL = { debug: 'Debug', info: 'Info', warn: 'Warning', error: 'Error' }

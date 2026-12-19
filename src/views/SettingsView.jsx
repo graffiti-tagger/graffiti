@@ -1,8 +1,10 @@
 import React from 'react'
-import { TopNav, StatusBar } from '../components/shell.jsx'
+import { useNavigate } from 'react-router-dom'
+import { TopNav, StatusBar, Marker } from '../components/shell.jsx'
 import { FileBrowser } from '../components/FileBrowser.jsx'
 import { PATH_PLACEHOLDER_TAGS, TAG_GROUPS, TAGS_BY_GROUP, useTagSchemaVersion, refreshTagSchema } from '../data/tags.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
+import { useEventMarker } from '../hooks/useEventMarker.js'
 import { previewPath } from './pathPreview.js'
 
 const SettingRow = ({ label, hint, children, style }) => {
@@ -189,6 +191,8 @@ const TagManagerPanel = () => {
 const SettingsView = ({ onAddMusic }) => {
   useTagSchemaVersion()
   const isMobile = useIsMobile()
+  const navigate = useNavigate()
+  const eventMarker = useEventMarker()
   const [config, setConfig] = React.useState(null)
   const [saveState, setSaveState] = React.useState("idle") // idle | saving | saved | error
   const [section, setSection] = React.useState("folders")
@@ -351,6 +355,8 @@ const SettingsView = ({ onAddMusic }) => {
     { id: "tags",       label: "Tags" },
     { id: "tools",      label: "Backend Tools" },
     { id: "logging",    label: "Logging" },
+    // Opens the event log page (/events) rather than a section here
+    { id: "events",     label: "Events", path: "/events", marker: eventMarker },
     { id: "appearance", label: "Appearance" },
   ]
 
@@ -393,7 +399,10 @@ const SettingsView = ({ onAddMusic }) => {
             {isMobile && <div style={{ padding: "14px 16px 6px", fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.06em", borderBottom: "1.5px solid var(--line)" }}>SETTINGS</div>}
             <div style={isMobile ? { flex: 1, overflowY: "auto" } : {}}>
               {sections.map(s => (
-                <div key={s.id} onClick={() => { setSection(s.id); if (isMobile) setMobileShowContent(true) }} style={{
+                <div key={s.id} onClick={() => {
+                  if (s.path) { navigate(s.path); return }
+                  setSection(s.id); if (isMobile) setMobileShowContent(true)
+                }} style={{
                   padding: isMobile ? "14px 20px" : "8px 16px",
                   fontSize: 13, fontWeight: section === s.id && !isMobile ? 700 : 500,
                   background: section === s.id && !isMobile ? "color-mix(in oklch, var(--green) 12%, transparent)" : "transparent",
@@ -403,8 +412,8 @@ const SettingsView = ({ onAddMusic }) => {
                   cursor: "pointer",
                   display: "flex", alignItems: "center", justifyContent: "space-between",
                 }}>
-                  {s.label}
-                  {isMobile && <span style={{ color: "var(--ink-4)", fontSize: 16 }}>›</span>}
+                  <span>{s.label}<Marker tone={s.marker} /></span>
+                  {(isMobile || s.path) && <span style={{ color: "var(--ink-4)", fontSize: 16 }}>›</span>}
                 </div>
               ))}
             </div>
@@ -443,7 +452,7 @@ const SettingsView = ({ onAddMusic }) => {
 
           {section === "logging" && (
             <div style={{ maxWidth: isMobile ? '100%' : 720 }}>
-              <SettingRow label="Log level" hint="Lowest level kept in the event log (Events in the top bar). Info records imports, promotes and jobs; Debug adds every pipeline step and is meant for tracking down a problem.">
+              <SettingRow label="Log level" hint="Lowest level kept in the event log (Settings → Events). Info records imports, promotes and jobs; Debug adds every pipeline step and is meant for tracking down a problem.">
                 <select className="field" value={config.logLevel ?? "info"} onChange={e => set("logLevel")(e.target.value)}>
                   <option value="debug">Debug</option>
                   <option value="info">Info</option>
