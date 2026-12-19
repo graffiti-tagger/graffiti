@@ -17,7 +17,7 @@ import { getVersion } from './version.js'
 import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
 import { initDrivers, driverFor } from './drivers/index.js'
 import { CliTagDriver } from './drivers/CliTagDriver.js'
-import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
+import { getDb, getAllTracks, getLibraryTree, getTagsJsonByPaths, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
 import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
@@ -693,10 +693,8 @@ async function start() {
     const { paths: filePaths } = req.body
     if (!filePaths?.length) return { rg: false, acoustid: false, mb: false }
     const db = getDb()
-    const placeholders = filePaths.map(() => '?').join(',')
-    const rows = db.prepare(`SELECT path, tags_json FROM tracks WHERE path IN (${placeholders})`).all(...filePaths) as { path: string; tags_json: string }[]
     // Only consider paths that exist in the DB
-    const found = new Map(rows.map(r => [r.path, JSON.parse(r.tags_json || '{}') as Record<string, unknown>]))
+    const found = new Map([...getTagsJsonByPaths(db, filePaths)].map(([p, json]) => [p, JSON.parse(json || '{}') as Record<string, unknown>]))
     const allHave = (key: string) => filePaths.every(p => {
       const tags = found.get(p)
       return tags && tags[key] != null && tags[key] !== ''
@@ -804,11 +802,7 @@ async function start() {
       req.log.info({ count: pendingPaths.size }, 'acoustid-submit: generating fingerprints')
       const pathList = [...pendingPaths]
 
-      const ph = pathList.map(() => '?').join(',')
-      const dbRows = db.prepare(
-        `SELECT path, tags_json FROM tracks WHERE path IN (${ph})`
-      ).all(...pathList) as { path: string; tags_json: string }[]
-      const tagsByPath = new Map(dbRows.map(r => [r.path, JSON.parse(r.tags_json || '{}') as Record<string, string>]))
+      const tagsByPath = new Map([...getTagsJsonByPaths(db, pathList)].map(([p, json]) => [p, JSON.parse(json || '{}') as Record<string, string>]))
 
       const batchInputs: Array<{ filePath: string; submission: import('./pipeline/acoustid.js').AcoustIDSubmission }> = []
       for (const filePath of pathList) {
@@ -1196,12 +1190,8 @@ async function start() {
       const trackByRecordingId = new Map(allTracks.map(t => [t.recordingId, t]))
 
       const db = getDb()
-      const ph = paths.map(() => '?').join(',')
-      const dbRows = db.prepare(
-        `SELECT path, tags_json FROM tracks WHERE path IN (${ph})`
-      ).all(...paths) as { path: string; tags_json: string }[]
       const tagsByPath = new Map(
-        dbRows.map(r => [r.path, JSON.parse(r.tags_json || '{}') as Record<string, string | string[]>])
+        [...getTagsJsonByPaths(db, paths)].map(([p, json]) => [p, JSON.parse(json || '{}') as Record<string, string | string[]>])
       )
       const prefsMap = getTagPrefs(db, paths)
 
