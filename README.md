@@ -29,8 +29,7 @@ The dashboard gives you library health at a glance — incomplete metadata, susp
 - **Tag policy configuration** — mark fields as mandatory, optional, or ignored to match your standards
 - **Library browser** — tree view (artist → album → track) and grid view with cover art
 - **Library health reports** — albums with missing or suspect metadata, with suggested fixes
-- **Format support** — FLAC, MP3, M4A, OGG, WAV, AIFF, AAC
-- **Graffiti-inspired UI** — customizable visual intensity, accent colors, and density
+- **Format support** — FLAC, MP3, M4A, OGG
 
 ---
 
@@ -137,13 +136,12 @@ Under **Settings** you can:
 - Configure paths to your CLI tools (if not on `$PATH`)
 - Set tag policies — which fields are mandatory vs. optional
 - Adjust library and inbox paths
-- Tune the visual theme (intensity, accent color, density)
 
 ---
 
 ## Configuration
 
-Settings (tag policies, tool paths, library and inbox paths) are stored in `config.json` in the `/config` volume and are editable through the UI. The library index (SQLite) lives in the `/data` volume. Environment variables `GT_LIBRARY_PATH`, `GT_INBOX_PATH` and `GT_BACKUP_PATH` set the initial path defaults. `PUID`/`PGID` (and optional `UMASK`) make the app run as that user/group so files written to `/music` and `/inbox` have the right ownership for other services; `/config` and `/data` are chowned to match on start.
+Settings (tag policies, tool paths, library and inbox paths) are stored in `config.json` in the `/config` volume and are editable through the UI. The library index (SQLite) lives in the `/data` volume. Environment variables `GT_LIBRARY_PATH` and `GT_INBOX_PATH` set the initial path defaults. `PUID`/`PGID` (and optional `UMASK`) make the app run as that user/group so files written to `/music` and `/inbox` have the right ownership for other services; `/config` and `/data` are chowned to match on start.
 
 ---
 
@@ -184,11 +182,10 @@ Every endpoint takes audio file paths, not folders. Only `process` streams progr
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/inbox/process` `{paths, autoProcess?}` | Run the processing pipeline (SSE) |
+| `POST /api/inbox/process` `{paths}` | Run the processing pipeline (SSE) |
 | `POST /api/inbox/apply-tags` `{path, tags}` | Write tags to an inbox file |
 | `POST /api/inbox/replaygain` `{paths}` | Compute ReplayGain |
 | `POST /api/inbox/promote` `{paths}` | Move files into the library |
-| `POST /api/inbox/cluster` `{paths, folderName}` | Group files into a folder |
 
 ### Use case 3: Keep the library index and quality up to date
 

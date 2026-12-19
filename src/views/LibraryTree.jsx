@@ -1244,14 +1244,14 @@ const MBReleaseTable = ({ releases, selectedId, onSelect, totalPaths }) => (
     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
       <thead>
         <tr style={{ borderBottom: '1px solid var(--line)', color: 'var(--ink-4)', fontSize: 11 }}>
-          <th style={{ padding: '8px 12px', textAlign: 'left', width: 24 }} />
-          <th style={{ padding: '8px 12px', textAlign: 'left' }}>Title</th>
-          <th style={{ padding: '8px 8px', textAlign: 'left', whiteSpace: 'nowrap' }}>Date</th>
-          <th style={{ padding: '8px 8px', textAlign: 'left' }}>Country</th>
-          <th style={{ padding: '8px 8px', textAlign: 'left' }}>Format</th>
-          <th style={{ padding: '8px 8px', textAlign: 'left' }}>Status</th>
-          <th style={{ padding: '8px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>Tracks</th>
-          <th title="Based on track count and fingerprint matches, not the MusicBrainz search score used by automatic refetch" style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>Track / fingerprint</th>
+          <th style={{ textAlign: 'left', width: 24 }} />
+          <th style={{ textAlign: 'left' }}>Title</th>
+          <th style={{ textAlign: 'left', whiteSpace: 'nowrap' }}>Date</th>
+          <th style={{ textAlign: 'left' }}>Country</th>
+          <th style={{ textAlign: 'left' }}>Format</th>
+          <th style={{ textAlign: 'left' }}>Status</th>
+          <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Tracks</th>
+          <th title="Based on track count and fingerprint matches, not the MusicBrainz search score used by automatic refetch" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Track / fingerprint</th>
         </tr>
       </thead>
       <tbody>
@@ -1268,22 +1268,22 @@ const MBReleaseTable = ({ releases, selectedId, onSelect, totalPaths }) => (
               onClick={() => onSelect(rel.id)}
               style={{ borderBottom: '1px solid var(--line)', cursor: 'pointer', background: isSelected ? 'oklch(0.82 0.18 210 / 0.12)' : 'transparent' }}
             >
-              <td style={{ padding: '10px 12px' }}>
+              <td>
                 <input type="radio" readOnly checked={isSelected} style={{ accentColor: 'var(--cyan)', cursor: 'pointer' }} />
               </td>
-              <td style={{ padding: '10px 12px', color: 'var(--ink)' }}>
+              <td style={{ color: 'var(--ink)' }}>
                 <span style={{ fontWeight: isSelected ? 600 : 400 }}>{rel.title}</span>
                 {rel.disambiguation && <span style={{ color: 'var(--ink-4)', marginLeft: 6 }}>({rel.disambiguation})</span>}
               </td>
-              <td style={{ padding: '10px 8px', color: 'var(--ink-3)', fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>{rel.date?.slice(0, 4) || '—'}</td>
-              <td style={{ padding: '10px 8px', color: 'var(--ink-3)', fontFamily: 'var(--f-mono)' }}>{rel.country || '—'}</td>
-              <td style={{ padding: '10px 8px', color: 'var(--ink-3)' }}>{rel.format || '—'}</td>
-              <td style={{ padding: '10px 8px', color: rel.status === 'Official' ? 'var(--green)' : 'var(--ink-3)' }}>{rel.status || '—'}</td>
-              <td style={{ padding: '10px 8px', textAlign: 'right', color: trackColor, fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>
+              <td style={{ color: 'var(--ink-3)', fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>{rel.date?.slice(0, 4) || '—'}</td>
+              <td style={{ color: 'var(--ink-3)', fontFamily: 'var(--f-mono)' }}>{rel.country || '—'}</td>
+              <td style={{ color: 'var(--ink-3)' }}>{rel.format || '—'}</td>
+              <td style={{ color: rel.status === 'Official' ? 'var(--green)' : 'var(--ink-3)' }}>{rel.status || '—'}</td>
+              <td style={{ textAlign: 'right', color: trackColor, fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>
                 {relTracks || '—'}
                 {relTracks > 0 && diff !== 0 && <span style={{ fontSize: 10, marginLeft: 3 }}>{diff > 0 ? `+${diff}` : diff}</span>}
               </td>
-              <td style={{ padding: '10px 12px', textAlign: 'right', color: scoreColor, fontFamily: 'var(--f-mono)', fontWeight: 600 }}>
+              <td style={{ textAlign: 'right', color: scoreColor, fontFamily: 'var(--f-mono)', fontWeight: 600 }}>
                 {score}%
               </td>
             </tr>

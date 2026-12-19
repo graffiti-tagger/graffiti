@@ -112,3 +112,19 @@ describe('config — writeConfig / round-trip', () => {
     }
   })
 })
+
+describe('config — removed settings', () => {
+  test('an old config with removed keys still loads, without those keys', async () => {
+    await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
+      libraryPath: '/old/music',
+      backupPath: '/old/backup',
+      sanitizeChars: false,
+      musicbrainz: { server: 'mb.local', port: 5000, username: 'u', password: 'p', acoustidUserKey: 'k', submitFingerprints: true },
+    }))
+    const cfg = await readConfig() as unknown as Record<string, unknown>
+    assert.equal(cfg.libraryPath, '/old/music')
+    assert.ok(!('backupPath' in cfg))
+    assert.ok(!('sanitizeChars' in cfg))
+    assert.deepEqual(cfg.musicbrainz, { username: 'u', password: 'p', acoustidUserKey: 'k', submitFingerprints: true })
+  })
+})
