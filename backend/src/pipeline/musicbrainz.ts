@@ -1,3 +1,5 @@
+import { fetchWithTimeout, MUSICBRAINZ_TIMEOUT_MS } from '../fetchWithTimeout.js'
+
 export interface MBRelease {
   id: string
   title: string
@@ -75,9 +77,9 @@ export async function lookupReleasesText(
   // Acquire the shared MusicBrainz limiter immediately before issuing the request.
   await beforeRequest?.()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://musicbrainz.org/ws/2/release?query=${encodeURIComponent(parts)}&fmt=json&limit=${limit}&inc=artist-credits+media`,
-    { headers }
+    { headers }, MUSICBRAINZ_TIMEOUT_MS, { source: 'musicbrainz' }
   )
   if (!res.ok) throw new MusicBrainzSearchError(res.status)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -121,7 +123,7 @@ export async function lookupRecording(
       'Basic ' + Buffer.from(`${credentials.username}:${credentials.password}`).toString('base64')
   }
 
-  const res = await fetch(url, { headers })
+  const res = await fetchWithTimeout(url, { headers }, MUSICBRAINZ_TIMEOUT_MS, { source: 'musicbrainz' })
   if (!res.ok) {
     const body = await res.text().catch(() => '')
     const hint = body ? `: ${body.slice(0, 120)}` : ''
@@ -279,9 +281,9 @@ export async function fetchReleaseTracklist(
     headers['Authorization'] = 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64')
   }
   await beforeRequest?.()
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://musicbrainz.org/ws/2/release/${encodeURIComponent(releaseId)}?inc=recordings+artist-credits+release-groups&fmt=json`,
-    { headers },
+    { headers }, MUSICBRAINZ_TIMEOUT_MS, { source: 'musicbrainz' },
   )
   if (!res.ok) throw new Error(`MusicBrainz HTTP ${res.status}`)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

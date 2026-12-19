@@ -1,0 +1,128 @@
+// Runs the external tools (metaflac, ffmpeg, fpcalc, rsgain…) with a time
+// limit, so a hung process can't stall a batch job forever. The limits are
+// generous on purpose: the aim is "never forever", not "fast".
+import { execFile } from 'child_process'
+import { stat } from 'fs/promises'
+import path from 'path'
+// From node:timers, not the global: some tests replace globalThis.setTimeout.
+import { setTimeout, clearTimeout } from 'node:timers'
+import { log } from './eventLog.js'
+
+/** Tag reads and writes on one file (metaflac, vorbiscomment, AtomicParsley). */
+export const TAG_TOOL_TIMEOUT_MS = 30_000
+/** Extra time per file when one metaflac call reads or writes a whole folder. */
+export const TAG_TOOL_PER_FILE_MS = 5_000
+/**
+ * Tag writes may rewrite the whole file (vorbiscomment always does; metaflac
+ * and AtomicParsley when the tags outgrow the padding), so they also get time
+ * per MB.
+ */
+export const TAG_WRITE_MS_PER_MB = 1_000
+/** `--version` checks on the tools status page. */
+export const VERSION_TIMEOUT_MS = 10_000
+/** ffprobe reads headers only. */
+export const PROBE_TIMEOUT_MS = 60_000
+/** fpcalc decodes only the first two minutes of audio. */
+export const FPCALC_TIMEOUT_MS = 120_000
+/**
+ * Full decodes (ffmpeg integrity and lossless checks): a base plus time per MB
+ * of input. ffmpeg decodes FLAC far faster than 1 MB/s even on a slow NAS.
+ */
+export const DECODE_BASE_MS = 120_000
+export const DECODE_MS_PER_MB = 1_000
+/** rsgain scans a whole album folder in one call: base plus time per MB of all its files. */
+export const REPLAYGAIN_BASE_MS = 300_000
+export const REPLAYGAIN_MS_PER_MB = 2_000
+/** After SIGTERM, how long a tool gets to exit before SIGKILL. */
+export const KILL_GRACE_MS = 5_000
+
+/** A time limit that grows with the total size of `files` (missing files count as 0). */
+export async function timeoutForFiles(files: string[], baseMs: number, msPerMB: number): Promise<number> {
+  const sizes = await Promise.all(files.map(f => stat(f).then(s => s.size, () => 0)))
+  const mb = sizes.reduce((a, b) => a + b, 0) / (1024 * 1024)
+  return Math.round(baseMs + mb * msPerMB)
+}
+
+/** Time limit for a tag write on `files` in one call. */
+export async function tagWriteTimeout(files: string[]): Promise<number> {
+  const base = TAG_TOOL_TIMEOUT_MS + Math.max(files.length - 1, 0) * TAG_TOOL_PER_FILE_MS
+  return timeoutForFiles(files, base, TAG_WRITE_MS_PER_MB)
+}
+
+export interface RunToolOptions {
+  timeoutMs: number
+  maxBuffer?: number
+  env?: NodeJS.ProcessEnv
+  /** Written to the tool's stdin, which is then closed. */
+  input?: string
+  /** The file (or folder) the call is about, for the error message and event log. */
+  file?: string
+  /** Log a timeout to the event log. Turn off where the caller already logs the error. */
+  logTimeout?: boolean
+  /** Event log source for a timeout. */
+  source?: string
+  killGraceMs?: number
+}
+
+export class ToolTimeoutError extends Error {
+  readonly timedOut = true
+  constructor(message: string, readonly stdout: string, readonly stderr: string) {
+    super(message)
+    this.name = 'ToolTimeoutError'
+  }
+}
+
+/**
+ * execFile with a time limit. On timeout the tool gets SIGTERM, then SIGKILL
+ * after a grace period, and the promise rejects with a ToolTimeoutError once
+ * the process has exited. Other failures reject with execFile's own error
+ * (with code, stdout and stderr), as before.
+ */
+export function runTool(bin: string, args: string[], opts: RunToolOptions): Promise<{ stdout: string; stderr: string }> {
+  const name = path.basename(bin)
+  const grace = opts.killGraceMs ?? KILL_GRACE_MS
+  return new Promise((resolve, reject) => {
+    let timedOut = false
+    let settled = false
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+    const child = execFile(bin, args, {
+      maxBuffer: opts.maxBuffer ?? 1024 * 1024,
+      env: opts.env,
+      encoding: 'utf8',
+    }, (err, stdout, stderr) => {
+      clearTimeout(timer)
+      clearTimeout(killTimer)
+      if (settled) return
+      settled = true
+      if (timedOut) reject(timeoutError(stdout, stderr))
+      // Same shape as promisified execFile: the error carries the output
+      else if (err) reject(Object.assign(err, { stdout, stderr }))
+      else resolve({ stdout, stderr })
+    })
+    const timeoutError = (stdout = '', stderr = '') => {
+      const secs = Math.round(opts.timeoutMs / 100) / 10
+      const message = `${name} timed out after ${secs}s${opts.file ? ` on ${opts.file}` : ''}`
+      if (opts.logTimeout !== false) {
+        log.error(opts.source ?? 'tools', message, { path: opts.file ?? null, details: { tool: name, timeoutMs: opts.timeoutMs } })
+      }
+      return new ToolTimeoutError(message, stdout, stderr)
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGTERM')
+      killTimer = setTimeout(() => child.kill('SIGKILL'), grace)
+    }, opts.timeoutMs)
+    // Settle on exit too: a grandchild holding stdout open would delay the callback.
+    child.on('exit', () => {
+      if (!timedOut || settled) return
+      clearTimeout(killTimer)
+      settled = true
+      reject(timeoutError())
+    })
+    if (opts.input !== undefined && child.stdin) {
+      child.stdin.on('error', () => { /* the tool exited early; its own error is reported above */ })
+      child.stdin.setDefaultEncoding('utf8')
+      child.stdin.end(opts.input)
+    }
+  })
+}
