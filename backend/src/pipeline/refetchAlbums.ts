@@ -8,6 +8,7 @@ import { computeHealth } from './health.js'
 import { makeRateLimiter } from './process.js'
 import { rescanFile } from '../scanner.js'
 import type { Config } from '../config.js'
+import { errorDetails, log } from '../eventLog.js'
 
 export type RefetchStep = 'resolve' | 'tags' | 'coverart' | 'health' | 'write'
 
@@ -147,37 +148,35 @@ async function fetchReleaseDetails(
   if (creds?.username && creds?.password) {
     headers['Authorization'] = 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64')
   }
-  try {
-    await acquireMB()
-    const res = await fetch(
-      `https://musicbrainz.org/ws/2/release/${releaseId}?inc=artist-credits+release-groups+labels+media&fmt=json`,
-      { headers }
-    )
-    if (!res.ok) return null
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const rel: any = await res.json()
+  await acquireMB()
+  const res = await fetch(
+    `https://musicbrainz.org/ws/2/release/${releaseId}?inc=artist-credits+release-groups+labels+media&fmt=json`,
+    { headers }
+  )
+  // null only when MusicBrainz has no such release; other failures throw
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`MusicBrainz HTTP ${res.status} for release ${releaseId}`)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const rel: any = await res.json()
 
-    const ac: any[] = rel['artist-credit'] ?? []
-    const albumArtist = formatArtistCredit(ac)
+  const ac: any[] = rel['artist-credit'] ?? []
+  const albumArtist = formatArtistCredit(ac)
 
-    const labelInfo: any[] = rel['label-info'] ?? []
-    const firstLabel = labelInfo.find((li: any) => li.label?.name)
-    const labelName = firstLabel?.label?.name ?? null
-    const labelCatalogNo = firstLabel?.['catalog-number'] ?? null
+  const labelInfo: any[] = rel['label-info'] ?? []
+  const firstLabel = labelInfo.find((li: any) => li.label?.name)
+  const labelName = firstLabel?.label?.name ?? null
+  const labelCatalogNo = firstLabel?.['catalog-number'] ?? null
 
-    return {
-      id: rel.id,
-      title: rel.title ?? '',
-      date: rel.date ?? '',
-      releaseGroupId: rel['release-group']?.id ?? '',
-      albumArtist,
-      labelName,
-      labelCatalogNo,
-      country: rel.country ?? null,
-      totalTracks: (rel.media ?? []).reduce((s: number, m: any) => s + (m['track-count'] ?? 0), 0),
-    }
-  } catch {
-    return null
+  return {
+    id: rel.id,
+    title: rel.title ?? '',
+    date: rel.date ?? '',
+    releaseGroupId: rel['release-group']?.id ?? '',
+    albumArtist,
+    labelName,
+    labelCatalogNo,
+    country: rel.country ?? null,
+    totalTracks: (rel.media ?? []).reduce((s: number, m: any) => s + (m['track-count'] ?? 0), 0),
   }
 }
 
@@ -250,8 +249,10 @@ export async function refetchAlbums(
         try {
           release = await fetchReleaseDetails(rid, creds, acquireMB)
           if (release) break
-        } catch {
+          log.warn('refetch', `Release ${rid} from the tags is not on MusicBrainz`, { path: group.paths[0] })
+        } catch (e) {
           // try the next release ID
+          log.warn('refetch', `Could not fetch release ${rid}: ${(e as Error).message}`, { path: group.paths[0], details: errorDetails(e) })
         }
       }
 
@@ -264,8 +265,12 @@ export async function refetchAlbums(
             ? findExactReleaseCandidate(candidates, group.albumartist, group.album)
             : findConfidentReleaseCandidate(candidates, group.albumartist, group.album, group.tracks.length, minScore)
           if (best) {
-            release = await fetchReleaseDetails(best.id, creds, acquireMB)
-            if (!release) resolveMessage = 'Could not fetch MusicBrainz release details'
+            try {
+              release = await fetchReleaseDetails(best.id, creds, acquireMB)
+              if (!release) resolveMessage = `MusicBrainz release ${best.id} not found`
+            } catch (e) {
+              resolveMessage = `Could not fetch MusicBrainz release details: ${(e as Error).message}`
+            }
           } else if (minScore !== undefined) {
             resolveMessage = explainReleaseRejection(candidates, group.albumartist, group.album, group.tracks.length, minScore)
           }

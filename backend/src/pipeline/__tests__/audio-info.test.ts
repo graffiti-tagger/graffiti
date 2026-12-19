@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac, makeSilentMp3 } from '../../__tests__/helpers.js'
 import { getAudioInfo, checkFakeLossless } from '../audio-info.js'
+import { getDb } from '../../db.js'
+import { queryEvents } from '../../eventLog.js'
+
+process.env.GT_DATA_DIR = await mkdtemp(join(tmpdir(), 'gt-audio-info-db-'))
+after(() => getDb().close())
 
 let tmpDir: string
 before(async () => { tmpDir = await mkdtemp(join(tmpdir(), 'gt-audio-info-test-')) })
@@ -102,5 +107,10 @@ describe('checkFakeLossless', () => {
     // Pass a non-existent path — function should swallow the error
     const result = await checkFakeLossless('/nonexistent/track.flac', BINS.ffmpeg)
     assert.equal(result.suspicious, false)
+    // …but a failed check is not reported as "not suspicious" silently
+    assert.ok(result.error)
+    const event = queryEvents(getDb(), { source: 'process' }).events.find(e => e.path === '/nonexistent/track.flac')
+    assert.equal(event?.level, 'warn')
+    assert.match(event!.message, /Fake-lossless check failed/)
   })
 })

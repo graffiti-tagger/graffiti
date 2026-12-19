@@ -162,7 +162,9 @@ export async function scanLibrary(
     // Upsert the whole directory in a single transaction
     db.transaction(() => {
       for (const filePath of toScan) {
-        const tags = tagMap.get(filePath) ?? {}
+        // Unreadable tags were logged by the driver; don't index the file with empty tags
+        const tags = tagMap.get(filePath)
+        if (!tags) { result.errors++; continue }
         const statIdx = dirFiles.indexOf(filePath)
         const stat = stats[statIdx]
         if (!stat) continue

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getDb } from '../../db.js'
 import { readConfig } from '../../config.js'
+import { queryEvents } from '../../eventLog.js'
 import { refetchAlbums, type RefetchEvent } from '../refetchAlbums.js'
 
 after(() => getDb().close())
@@ -91,4 +92,27 @@ test('automatic refetch uses the release ID already in the tags instead of searc
   await refetchAlbums([file], config, event => events.push(event), true, 90)
   assert.ok(requested.some(u => u.includes('/release/stored?')), 'the stored release is looked up')
   assert.ok(!requested.some(u => u.includes('/release?query=')), 'no search when the stored release resolves')
+})
+
+test('a stored release that cannot be fetched is logged, unlike one MusicBrainz does not have', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-refetch-fail-'))
+  process.env.GT_DATA_DIR = dir
+  process.env.GT_CONFIG_DIR = dir
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const db = getDb()
+  const file = join(dir, 'track.flac')
+  const insert = db.prepare("INSERT INTO tracks (path, format, artist, albumartist, album, tags_json) VALUES (?, 'flac', 'Artist', 'Artist', 'Album', ?)")
+  insert.run(file, JSON.stringify({ musicbrainz_albumid: 'down' }))
+  insert.run(join(dir, 'track2.flac'), JSON.stringify({ musicbrainz_albumid: 'gone' }))
+  const config = await readConfig()
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = String(input)
+    if (url.includes('/release/down?')) return new Response('busy', { status: 503 })
+    if (url.includes('/release/gone?')) return new Response('', { status: 404 })
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  await refetchAlbums([file, join(dir, 'track2.flac')], config, () => {}, true, undefined)
+  const events = queryEvents(db, { source: 'refetch' }).events.filter(e => e.path === file)
+  assert.ok(events.some(e => /Could not fetch release down: MusicBrainz HTTP 503/.test(e.message)), 'the 503 is logged')
+  assert.ok(events.some(e => /Release gone .*not on MusicBrainz/.test(e.message)), 'the 404 is logged as missing')
 })

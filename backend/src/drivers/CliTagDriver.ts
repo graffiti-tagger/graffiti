@@ -5,6 +5,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, FileInfo } from './ITagDriver.js'
+import { log } from '../eventLog.js'
 
 const execFileP = promisify(execFile)
 
@@ -199,11 +200,9 @@ export class CliTagDriver extends BaseTagDriver {
         if (tagMaps.length !== files.length) {
           // Boundary detection yielded the wrong number of blocks — fall back to
           // individual reads so no file silently gets an empty tag map.
-          console.warn(`metaflac batch parse mismatch in ${path.dirname(files[0])}: expected ${files.length}, got ${tagMaps.length}. Falling back to per-file reads.`)
-          const fallback = await Promise.all(
-            files.map(f => this.readFlac(f).catch(() => ({}) as TagMap))
-          )
-          files.forEach((f, i) => result.set(f, fallback[i]))
+          log.warn('tags', `metaflac batch read gave ${tagMaps.length} tag blocks for ${files.length} files; reading them one by one`, { path: path.dirname(files[0]) })
+          const fallback = await Promise.all(files.map(f => this.readTagsOrWarn(f)))
+          files.forEach((f, i) => { if (fallback[i]) result.set(f, fallback[i]) })
         } else {
           files.forEach((f, i) => result.set(f, tagMaps[i]))
         }
@@ -214,10 +213,8 @@ export class CliTagDriver extends BaseTagDriver {
     const CONCURRENCY = 8
     for (let i = 0; i < otherFiles.length; i += CONCURRENCY) {
       const chunk = otherFiles.slice(i, i + CONCURRENCY)
-      const maps = await Promise.all(
-        chunk.map(p => this.readTags(p).catch(() => ({}) as TagMap))
-      )
-      chunk.forEach((p, j) => result.set(p, maps[j]))
+      const maps = await Promise.all(chunk.map(p => this.readTagsOrWarn(p)))
+      chunk.forEach((p, j) => { if (maps[j]) result.set(p, maps[j]) })
     }
 
     return result
@@ -573,11 +570,6 @@ export class CliTagDriver extends BaseTagDriver {
     }
 
     if (Object.keys(current).length > 0) blocks.push(current)
-
-    // Safety: if boundary detection yielded the wrong count, fall back to what we have
-    if (blocks.length !== expectedCount) {
-      console.warn(`metaflac batch parse: expected ${expectedCount} blocks, got ${blocks.length}`)
-    }
 
     return blocks
   }

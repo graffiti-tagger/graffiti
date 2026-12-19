@@ -8,6 +8,13 @@ import {
   getSubmissionStatus,
   listAcoustIDsByMbid,
 } from '../acoustid.js'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { getDb } from '../../db.js'
+import { queryEvents } from '../../eventLog.js'
+
+process.env.GT_DATA_DIR = await mkdtemp(join(tmpdir(), 'gt-acoustid-db-'))
 
 let originalFetch: typeof globalThis.fetch
 let mockResponses: Response[] = []
@@ -21,7 +28,7 @@ before(() => {
   }
 })
 
-after(() => { globalThis.fetch = originalFetch })
+after(() => { globalThis.fetch = originalFetch; getDb().close() })
 
 function queue(...responses: Response[]) {
   mockResponses = [...responses]
@@ -182,10 +189,13 @@ describe('listAcoustIDsByMbid', () => {
     assert.equal(map.get('mbid-2'), 'acid-enabled')  // skips disabled
   })
 
-  test('returns empty map on HTTP error', async () => {
+  test('returns empty map on HTTP error, and logs the failure', async () => {
     queue(new Response('error', { status: 500 }))
     const map = await listAcoustIDsByMbid(['mbid-1'], 'key')
     assert.equal(map.size, 0)
+    const event = queryEvents(getDb(), { source: 'acoustid', limit: 1 }).events[0]
+    assert.equal(event?.level, 'warn')
+    assert.match(event!.message, /HTTP 500/)
   })
 
   test('returns empty map when API status is not ok', async () => {
