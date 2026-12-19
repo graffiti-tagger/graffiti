@@ -133,6 +133,11 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
           {fs.error}
         </div>
       )}
+      {fs.note && (
+        <div style={{ fontSize: 10, fontFamily: 'var(--f-mono)', color: 'var(--yellow)', margin: '2px 0 4px', wordBreak: 'break-word' }}>
+          {fs.note}
+        </div>
+      )}
       {activeSteps.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px', marginBottom: isActive ? 6 : 0 }}>
           {activeSteps.map(step => {
@@ -671,6 +676,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
 //   autoStartTrigger   number       — increment to auto-start processing
 //   autoStart          boolean      — auto-start is active
 //   onPromoted(paths)  function     — called after promote (inbox mode only)
+//   copyPaths          Set<string>  — files to copy into the library, leaving the original in the inbox
 //   onFixComplete(paths) function   — called when all tracks reach tagged/rg-done (fix mode)
 //   applyTagsFn        async (path, tags) => void  — override tag-apply logic
 //   persistPrefsFn     async (prefsToSet, prefsToClear) => void  — override pref persistence (defaults to library endpoint in fix mode)
@@ -684,6 +690,7 @@ const ProcessPanel = ({
   showRgWarning = false,
   autoStartTrigger = 0,
   autoStart = false,
+  copyPaths,
   onPromoted,
   onFixComplete,
   applyTagsFn,
@@ -796,14 +803,17 @@ const ProcessPanel = ({
       const res = await fetch('/api/inbox/promote', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: rgPaths }),
+        body: JSON.stringify({ paths: rgPaths, copy: rgPaths.filter(p => copyPaths?.has(p)) }),
       })
       const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
       // Files promote could not move stay in the inbox, marked with the reason
-      const { promoted, failed, message } = promoteOutcome(res.ok, data, rgPaths)
+      const { promoted, failed, message, leftBehind, notice } = promoteOutcome(res.ok, data, rgPaths)
       for (const f of failed) patchFile(f.path, { phase: 'error', error: f.error })
       for (const p of promoted) patchFile(p, { phase: 'promoted' })
+      // In the library, but the original is still in the inbox: say so, as an FYI
+      for (const w of leftBehind) patchFile(w.path, { note: w.warning })
       if (message) toast(message, { tone: 'error' })
+      if (notice) toast(notice, { tone: 'warn', timeout: 12000 })
       // Only leave the dialog for the library when the whole album made it
       if (promoted.length && !failed.length && onPromoted) onPromoted(promoted)
     } finally {

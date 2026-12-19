@@ -6,6 +6,13 @@ import { promoteFiles } from './pipeline/promote.js'
 
 export type BatchStage = 'queued' | 'processing' | 'replaygain' | 'promoting' | 'done' | 'error'
 
+export interface BatchOptions {
+  replaygain: boolean
+  promote: boolean
+  /** Copy into the library and leave the originals in the inbox, instead of moving. */
+  copy?: boolean
+}
+
 export interface BatchJob {
   id: string
   stage: BatchStage
@@ -18,6 +25,8 @@ export interface BatchJob {
   skipped: string[]
   replaygainDone: number
   promoted: number
+  /** Files in the library whose original could not be removed from the inbox. */
+  warnings: Array<{ path: string; warning: string }>
   startedAt: number
   finishedAt: number | null
   error?: string
@@ -34,7 +43,9 @@ export const waitForBatchJob = (id: string): Promise<void> => running.get(id) ??
 
 export const listBatchJobs = () => [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt)
 export const getBatchJob = (id: string) => jobs.get(id)
-export const snapshotJob = (job: BatchJob): BatchJob => ({ ...job, needsReview: [...job.needsReview], failed: [...job.failed], skipped: [...job.skipped] })
+export const snapshotJob = (job: BatchJob): BatchJob => ({
+  ...job, needsReview: [...job.needsReview], failed: [...job.failed], skipped: [...job.skipped], warnings: [...job.warnings],
+})
 
 export function dismissBatchJob(id: string): boolean {
   const job = jobs.get(id)
@@ -47,14 +58,14 @@ export function dismissBatchJob(id: string): boolean {
 export function startBatchJob(
   paths: string[],
   config: Config,
-  opts: { replaygain: boolean; promote: boolean },
+  opts: BatchOptions,
 ): BatchJob {
   const unique = [...new Set(paths)]
   const mine = unique.filter(p => !busy.has(p))
   const job: BatchJob = {
     id: randomUUID(), stage: 'queued', total: mine.length, processed: 0, ready: 0,
     needsReview: [], failed: [], skipped: unique.filter(p => busy.has(p)),
-    replaygainDone: 0, promoted: 0, startedAt: Date.now(), finishedAt: null,
+    replaygainDone: 0, promoted: 0, warnings: [], startedAt: Date.now(), finishedAt: null,
   }
   for (const p of mine) busy.add(p)
   jobs.set(job.id, job)
@@ -66,7 +77,7 @@ export function startBatchJob(
   return job
 }
 
-async function run(job: BatchJob, paths: string[], config: Config, opts: { replaygain: boolean; promote: boolean }) {
+async function run(job: BatchJob, paths: string[], config: Config, opts: BatchOptions) {
   const ready: string[] = []
   try {
     job.stage = 'processing'
@@ -101,9 +112,10 @@ async function run(job: BatchJob, paths: string[], config: Config, opts: { repla
 
     if (opts.promote && toPromote.length) {
       job.stage = 'promoting'
-      const { promoted, errors } = await promoteFiles(toPromote, config)
+      const { promoted, errors, warnings } = await promoteFiles(toPromote, config, { copy: opts.copy ? toPromote : [] })
       job.promoted = promoted.length
       job.failed.push(...errors)
+      job.warnings.push(...warnings)
     }
     job.stage = 'done'
   } catch (err) {

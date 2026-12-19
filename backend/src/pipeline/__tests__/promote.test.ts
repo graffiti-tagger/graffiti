@@ -157,3 +157,76 @@ test('promote keeps per-file tag preferences and pending AcoustID submissions', 
   assert.deepEqual(db.prepare('SELECT submission_id FROM acoustid_submission_queue WHERE path = ?').all(dest), [{ submission_id: 4242 }])
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM track_tag_prefs WHERE path = ?').get(incoming)?.n ?? 0, 0)
 })
+
+test('a move whose original cannot be removed still puts the file in the library, and says so', async t => {
+  const fsp = (await import('node:fs/promises')).default
+  const { moveWithoutOverwrite } = await import('../promote.js')
+  const here = await mkdtemp(join(tmpdir(), 'gt-move-'))
+  t.after(() => rm(here, { recursive: true, force: true }))
+  const source = join(here, 'incoming.flac')
+  const destination = join(here, 'library.flac')
+  await writeFile(source, 'incoming')
+  // The inbox folder is not writable by the app user: the library copy is
+  // made, removing the original is refused
+  t.mock.method(fsp, 'unlink', async () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }) })
+
+  const result = await moveWithoutOverwrite(source, destination)
+  t.mock.restoreAll()
+  assert.equal(await readFile(destination, 'utf8'), 'incoming', 'the file is in the library')
+  assert.ok(await exists(source), 'the original is still in the inbox')
+  assert.match(result.sourceNotRemoved ?? '', /EACCES/)
+})
+
+test('a copy leaves the original in place as a separate file', async t => {
+  const { stat } = await import('node:fs/promises')
+  const { moveWithoutOverwrite } = await import('../promote.js')
+  const here = await mkdtemp(join(tmpdir(), 'gt-copy-'))
+  t.after(() => rm(here, { recursive: true, force: true }))
+  const source = join(here, 'incoming.flac')
+  const destination = join(here, 'library.flac')
+  await writeFile(source, 'incoming')
+
+  const result = await moveWithoutOverwrite(source, destination, { copy: true })
+  assert.equal(result.sourceNotRemoved, undefined)
+  assert.equal(await readFile(source, 'utf8'), 'incoming')
+  assert.equal(await readFile(destination, 'utf8'), 'incoming')
+  // Not a hard link: editing tags in the library must not change the original
+  assert.notEqual((await stat(source)).ino, (await stat(destination)).ino)
+  await assert.rejects(moveWithoutOverwrite(source, destination, { copy: true }), /already exists/)
+})
+
+test('promote indexes a file whose original could not be removed, with a warning', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const fsp = (await import('node:fs/promises')).default
+  const { library, config, inboxFlac } = await promoteFixture(t)
+  const incoming = await inboxFlac('stuck.flac', 'Stuck')
+  const realUnlink = fsp.unlink
+  t.mock.method(fsp, 'unlink', async (p: string) => {
+    if (p === incoming) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+    return realUnlink(p)
+  })
+
+  const result = await promoteFiles([incoming], config)
+  t.mock.restoreAll()
+  const dest = join(library, 'Artist', 'Stuck.flac')
+  assert.deepEqual(result.promoted, [dest], 'a partial success is a success')
+  assert.deepEqual(result.errors, [])
+  assert.equal(result.warnings.length, 1)
+  assert.equal(result.warnings[0].path, incoming)
+  assert.match(result.warnings[0].warning, /could not be removed.*EACCES/i)
+  assert.ok(getDb().prepare('SELECT 1 FROM tracks WHERE path = ?').get(dest), 'the library copy is indexed')
+})
+
+test('promote can copy chosen files and leave their originals', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { library, config, inboxFlac } = await promoteFixture(t)
+  const kept = await inboxFlac('kept-original.flac', 'Kept Original')
+  const moved = await inboxFlac('moved-original.flac', 'Moved Original')
+
+  const result = await promoteFiles([kept, moved], config, { copy: [kept] })
+
+  assert.deepEqual(result.promoted.sort(), [join(library, 'Artist', 'Kept Original.flac'), join(library, 'Artist', 'Moved Original.flac')].sort())
+  assert.deepEqual(result.warnings, [], 'a copy that keeps its original is not worth a warning')
+  assert.ok(await exists(kept), 'the copied file stays in the inbox')
+  assert.ok(!(await exists(moved)), 'the moved file left the inbox')
+})

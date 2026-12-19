@@ -25,7 +25,7 @@ export function ToastHost() {
         <div key={i.id} onClick={() => setItems(list => list.filter(x => x.id !== i.id))} style={{
           padding: '10px 14px', fontSize: 13, cursor: 'pointer',
           background: 'var(--bg-2)',
-          border: `1.5px solid ${i.tone === 'error' ? 'var(--pink)' : i.tone === 'success' ? 'var(--green)' : 'var(--line)'}`,
+          border: `1.5px solid ${i.tone === 'error' ? 'var(--pink)' : i.tone === 'warn' ? 'var(--yellow)' : i.tone === 'success' ? 'var(--green)' : 'var(--line)'}`,
           color: 'var(--ink)', boxShadow: '2px 2px 0 var(--pink)',
         }}>{i.message}</div>
       ))}

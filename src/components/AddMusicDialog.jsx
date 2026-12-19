@@ -216,7 +216,18 @@ const FileDropZone = ({ onJobUpdate, onJobAdd }) => {
 
 // ─── ServerBrowser ────────────────────────────────────────────────────────────
 
+const IMPORT_MODE_KEY = 'gt:server-import-mode'
+
 const ServerBrowser = ({ onFilesSelected }) => {
+  // Move takes files out of the inbox; copy leaves the originals where they are
+  const [mode, setMode] = React.useState(() => {
+    try { return localStorage.getItem(IMPORT_MODE_KEY) === 'copy' ? 'copy' : 'move' } catch { return 'move' }
+  })
+  const chooseMode = (m) => {
+    setMode(m)
+    try { localStorage.setItem(IMPORT_MODE_KEY, m) } catch { /* private mode */ }
+  }
+  const select = (files) => onFilesSelected(files, { copy: mode === 'copy' })
   const [inboxPath, setInboxPath] = React.useState('')
   const [currentPath, setCurrentPath] = React.useState('')
   const [dirEntries, setDirEntries] = React.useState([])
@@ -259,7 +270,7 @@ const ServerBrowser = ({ onFilesSelected }) => {
     try {
       const data = await fetch('/api/inbox').then(r => r.json())
       const files = filesUnder(data.entries, folderPath, data.inboxPath)
-      if (files.length) onFilesSelected(files)
+      if (files.length) select(files)
     } catch { /* ignore */ } finally { setLoading(false) }
   }
 
@@ -275,6 +286,21 @@ const ServerBrowser = ({ onFilesSelected }) => {
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 8 }}>
       <div style={{ fontSize: 12, color: 'var(--ink-3)', lineHeight: 1.5 }}>
         Browse the server inbox folder. Select files, or use “Add all” on any folder to import everything beneath it in one click.
+      </div>
+
+      {/* Move or copy into the library */}
+      <div role="radiogroup" aria-label="Import mode" style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'baseline', fontSize: 12 }}>
+        {[['move', 'Move', 'Files leave the inbox once they are in the library'],
+          ['copy', 'Copy', 'Originals stay in the inbox (their tags are still updated)']].map(([value, label, hint]) => (
+          <label key={value} title={hint} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', color: mode === value ? 'var(--ink)' : 'var(--ink-3)' }}>
+            <input type="radio" name="server-import-mode" value={value} checked={mode === value}
+              onChange={() => chooseMode(value)} style={{ accentColor: 'var(--cyan)' }} />
+            {label}
+          </label>
+        ))}
+        <span style={{ fontSize: 11, color: 'var(--ink-4)', flex: '1 1 200px' }}>
+          {mode === 'copy' ? 'Originals stay in the inbox. Their tags are still updated.' : 'Files leave the inbox once they are in the library.'}
+        </span>
       </div>
 
       {/* Breadcrumbs */}
@@ -343,8 +369,8 @@ const ServerBrowser = ({ onFilesSelected }) => {
         })}
       </div>
 
-      {/* Action row */}
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+      {/* Action row (wraps on phones, with Select on a line of its own) */}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <button
           className="btn sm"
           onClick={() => loadDir(currentPath)}
@@ -359,9 +385,9 @@ const ServerBrowser = ({ onFilesSelected }) => {
         >⇒ Add all in this folder (recursive)</button>
         <button
           className="btn primary sm"
-          onClick={() => onFilesSelected([...browserSelected])}
+          onClick={() => select([...browserSelected])}
           disabled={selCount === 0}
-          style={{ flex: 1 }}
+          style={{ flex: '1 1 160px' }}
         >
           {selCount > 0 ? `⇒ Select ${selCount} file${selCount !== 1 ? 's' : ''}` : '⇒ Select files'}
         </button>
@@ -411,10 +437,13 @@ const AddMusicDialog = ({ onClose }) => {
     if (entries.length === 0 && selected.size === 0) setShowAddPanel(true)
   }, [entries.length, selected.size])
 
-  const runInBackground = React.useCallback(async (paths) => {
+  const runInBackground = React.useCallback(async (paths, opts = {}) => {
     setBatchError(null)
-    try { await startBatch(paths) } catch (e) { setBatchError(e.message) }
+    try { await startBatch(paths, opts) } catch (e) { setBatchError(e.message) }
   }, [])
+
+  // Server files imported in copy mode: promote leaves their originals in the inbox
+  const [copyPaths, setCopyPaths] = React.useState(new Set())
 
   const handleFilesAdded = React.useCallback(async (newFiles) => {
     await loadInbox()
@@ -426,9 +455,14 @@ const AddMusicDialog = ({ onClose }) => {
     }
   }, [loadInbox, autoStart, background, runInBackground])
 
-  const handleServerImport = (paths) => {
+  const handleServerImport = (paths, { copy = false } = {}) => {
     if (paths.length === 0) return
-    if (background) { runInBackground(paths); return }
+    if (background) { runInBackground(paths, { copy }); return }
+    setCopyPaths(prev => {
+      const next = new Set(prev)
+      for (const p of paths) { if (copy) next.add(p); else next.delete(p) }
+      return next
+    })
     setSelected(prev => new Set([...prev, ...paths]))
     setShowAddPanel(false)
     if (autoStart) setAutoStartTrigger(n => n + 1)
@@ -569,6 +603,7 @@ const AddMusicDialog = ({ onClose }) => {
               selected={selected}
               autoStartTrigger={autoStart ? autoStartTrigger : 0}
               autoStart={autoStart}
+              copyPaths={copyPaths}
               onPromoted={handlePromoted}
             />
           </div>
