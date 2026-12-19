@@ -1,5 +1,5 @@
 // Must set GT_DATA_DIR before any db.ts import so the singleton uses our temp path
-import { mkdtemp, rm, utimes } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, describe, before, after, beforeEach } from 'node:test'
@@ -10,7 +10,8 @@ import { BINS, hasBin, makeSilentFlac } from './helpers.js'
 const dbDir = join(tmpdir(), `gt-scanner-db-${Date.now()}`)
 process.env.GT_DATA_DIR = dbDir
 
-import { getDb } from '../db.js'
+import { getDb, upsertTrack } from '../db.js'
+import { queryEvents } from '../eventLog.js'
 import { rescanFile, scanLibrary, rebuildLibrary } from '../scanner.js'
 import { CliTagDriver } from '../drivers/CliTagDriver.js'
 import { mkdirSync } from 'node:fs'
@@ -149,6 +150,8 @@ describe('scanLibrary', () => {
     mkdirSync(dir, { recursive: true })
     const f = join(dir, 'gone.flac')
     await makeSilentFlac(f)
+    // Keep the folder non-empty: an empty library folder with indexed tracks is refused
+    await writeFile(join(dir, 'cover.jpg'), '')
 
     await scanLibrary(dir, driver)
     const db = getDb()
@@ -165,6 +168,30 @@ describe('scanLibrary', () => {
 })
 
 describe('rebuildLibrary', () => {
+  test('refuses to run when the library folder is missing, and keeps the index', async () => {
+    addFakeTrack('/elsewhere/kept.flac')
+    await assert.rejects(rebuildLibrary(join(tmpLib, 'no-such-folder'), driver), /not found/)
+    assert.equal(trackCount(), 1)
+  })
+
+  test('re-reads files whose modification time did not change', async () => {
+    if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
+
+    const dir = join(tmpLib, 'rebuild-reread')
+    mkdirSync(dir, { recursive: true })
+    const f = join(dir, 'reread.flac')
+    await makeSilentFlac(f)
+    await driver.writeTags(f, { title: 'On disk' })
+    await scanLibrary(dir, driver)
+    getDb().prepare("UPDATE tracks SET title = 'Stale' WHERE path = ?").run(f)
+
+    const result = await rebuildLibrary(dir, driver)
+    assert.equal(result.updated, 1)
+    assert.equal(result.skipped, 0)
+    const row = getDb().prepare('SELECT title FROM tracks WHERE path = ?').get(f) as { title: string }
+    assert.equal(row.title, 'On disk')
+  })
+
   test('wipes existing tracks and rescans', async () => {
     if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
 
@@ -185,5 +212,86 @@ describe('rebuildLibrary', () => {
     // Stale entry should be gone
     const stale = db.prepare('SELECT 1 FROM tracks WHERE path = ?').get('/stale/path.flac')
     assert.equal(stale, undefined)
+  })
+})
+
+// ── Unavailable library folders ──────────────────────────────────────────────
+
+function addFakeTrack(p: string): void {
+  upsertTrack(getDb(), {
+    path: p, format: 'flac', file_size: 1, file_mtime: 1, file_birthtime: 1,
+    title: null, artist: null, albumartist: null, album: null, tracknumber: null,
+    discnumber: null, date: null, genre: null, duration: null, tags_json: '{}',
+    has_cover_art: 0, health_score: 0,
+  })
+}
+const trackCount = () => (getDb().prepare('SELECT COUNT(*) AS c FROM tracks').get() as { c: number }).c
+const isRoot = process.getuid?.() === 0
+
+describe('scanLibrary — library folder not available', () => {
+  test('fails and removes nothing when the folder does not exist', async () => {
+    addFakeTrack('/music/a.flac')
+    await assert.rejects(scanLibrary(join(tmpLib, 'unmounted-share'), driver), /Library folder not found/)
+    assert.equal(trackCount(), 1)
+    const events = queryEvents(getDb(), { source: 'scan', minLevel: 'error' }).events
+    assert.match(events[0]?.message ?? '', /Scan failed/)
+  })
+
+  test('fails and removes nothing when the path is a file', async () => {
+    addFakeTrack('/music/a.flac')
+    const file = join(tmpLib, 'not-a-folder')
+    await writeFile(file, 'x')
+    await assert.rejects(scanLibrary(file, driver), /not a folder/)
+    assert.equal(trackCount(), 1)
+  })
+
+  test('fails and removes nothing when the folder is empty but tracks are indexed under it', async () => {
+    // An unmounted share often leaves an empty mount point behind
+    const dir = join(tmpLib, 'empty-mount-point')
+    mkdirSync(dir, { recursive: true })
+    addFakeTrack(join(dir, 'a.flac'))
+    await assert.rejects(scanLibrary(dir, driver), /is empty/)
+    assert.equal(trackCount(), 1)
+  })
+
+  test('scanning an empty folder with nothing indexed under it is fine', async () => {
+    const dir = join(tmpLib, 'empty-new-library')
+    mkdirSync(dir, { recursive: true })
+    const result = await scanLibrary(dir, driver)
+    assert.equal(result.scanned, 0)
+  })
+
+  test('fails and removes nothing when the folder cannot be read', { skip: isRoot && 'root can read any folder' }, async () => {
+    const dir = join(tmpLib, 'unreadable-root')
+    mkdirSync(dir, { recursive: true })
+    addFakeTrack(join(dir, 'a.flac'))
+    await chmod(dir, 0o000)
+    try {
+      await assert.rejects(scanLibrary(dir, driver), /Cannot read library folder/)
+    } finally {
+      await chmod(dir, 0o755)
+    }
+    assert.equal(trackCount(), 1)
+  })
+
+  test('keeps tracks under a subfolder that cannot be read, and logs a warning', { skip: isRoot && 'root can read any folder' }, async () => {
+    const dir = join(tmpLib, 'unreadable-sub')
+    const locked = join(dir, 'locked')
+    mkdirSync(locked, { recursive: true })
+    mkdirSync(join(dir, 'open'), { recursive: true })
+    await writeFile(join(dir, 'open', 'placeholder.txt'), '')
+    addFakeTrack(join(locked, 'a.flac'))
+    addFakeTrack(join(dir, 'open', 'gone.flac'))
+    await chmod(locked, 0o000)
+    try {
+      const result = await scanLibrary(dir, driver)
+      assert.equal(result.removed, 1)
+    } finally {
+      await chmod(locked, 0o755)
+    }
+    const left = getDb().prepare('SELECT path FROM tracks').all() as { path: string }[]
+    assert.deepEqual(left.map(r => r.path), [join(locked, 'a.flac')])
+    const warnings = queryEvents(getDb(), { source: 'scan', minLevel: 'warn' }).events
+    assert.ok(warnings.some(e => e.path === locked), 'expected a warning for the locked folder')
   })
 })
