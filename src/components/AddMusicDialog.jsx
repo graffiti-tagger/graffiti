@@ -5,6 +5,7 @@ import BatchJobs, { startBatch } from './BatchJobs.jsx'
 import { filesUnder } from './inboxFiles.js'
 import { autoProcessFromSettings } from './autoProcess.js'
 import { isAudioFile, splitUploads, UPLOAD_ACCEPT, uploadResult } from './audioFormats.js'
+import { getJSON, errorMessage } from '../lib/api.js'
 import { toast } from './Toast.jsx'
 
 // ─── shared helpers ──────────────────────────────────────────────────────────
@@ -235,14 +236,17 @@ const ServerBrowser = ({ onFilesSelected }) => {
   const [dirEntries, setDirEntries] = React.useState([])
   const [browserSelected, setBrowserSelected] = React.useState(new Set())
   const [loading, setLoading] = React.useState(false)
+  const [browseError, setBrowseError] = React.useState(null) // { message, retry }
   const [breadcrumbs, setBreadcrumbs] = React.useState([])
   const rootRef = React.useRef('')
 
   const loadDir = React.useCallback(async (dirPath) => {
     setLoading(true)
+    setBrowseError(null)
     try {
-      const data = await fetch(`/api/fs/ls?path=${encodeURIComponent(dirPath)}`).then(r => r.json())
-      const filtered = (data.entries ?? []).filter(e =>
+      const data = await getJSON(`/api/fs/ls?path=${encodeURIComponent(dirPath)}`)
+      if (!Array.isArray(data?.entries)) throw new Error('Unexpected response from /api/fs/ls')
+      const filtered = data.entries.filter(e =>
         e.isDir || isAudioFile(e.name)
       )
       setDirEntries(filtered)
@@ -254,26 +258,35 @@ const ServerBrowser = ({ onFilesSelected }) => {
         { label: 'Inbox', path: root },
         ...parts.map((p, i) => ({ label: p, path: root + '/' + parts.slice(0, i + 1).join('/') })),
       ])
-    } catch { /* ignore */ } finally { setLoading(false) }
+    } catch (e) {
+      setBrowseError({ message: `Could not list ${dirPath || 'the inbox'}: ${errorMessage(e)}`, retry: () => loadDirRef.current(dirPath) })
+    } finally { setLoading(false) }
   }, [])
+  const loadDirRef = React.useRef(loadDir)
 
-  React.useEffect(() => {
-    fetch('/api/settings').then(r => r.json()).then(cfg => {
-      const p = cfg.inboxPath || ''
+  const loadRoot = React.useCallback(() => {
+    setBrowseError(null)
+    getJSON('/api/settings').then(cfg => {
+      const p = cfg?.inboxPath || ''
       setInboxPath(p)
       rootRef.current = p
       loadDir(p)
-    }).catch(() => {})
+    }).catch(e => setBrowseError({ message: `Could not load settings: ${errorMessage(e)}`, retry: () => loadRootRef.current() }))
   }, [loadDir])
+  const loadRootRef = React.useRef(loadRoot)
+
+  React.useEffect(() => { loadRoot() }, [loadRoot])
 
   // Recursive helpers use the inbox tree from /api/inbox (already walks subfolders)
   const addRecursive = async (folderPath) => {
     setLoading(true)
     try {
-      const data = await fetch('/api/inbox').then(r => r.json())
-      const files = filesUnder(data.entries, folderPath, data.inboxPath)
+      const data = await getJSON('/api/inbox')
+      const files = filesUnder(data?.entries ?? [], folderPath, data?.inboxPath)
       if (files.length) select(files)
-    } catch { /* ignore */ } finally { setLoading(false) }
+    } catch (e) {
+      setBrowseError({ message: `Could not read the inbox: ${errorMessage(e)}`, retry: () => { setBrowseError(null); addRecursive(folderPath) } })
+    } finally { setLoading(false) }
   }
 
   const toggle = (path) => setBrowserSelected(prev => {
@@ -325,7 +338,13 @@ const ServerBrowser = ({ onFilesSelected }) => {
 
       {/* File list */}
       <div style={{ flex: 1, overflow: 'auto', border: '1px solid var(--line)', minHeight: 0 }}>
-        {!loading && dirEntries.length === 0 && (
+        {!loading && browseError && (
+          <div role="alert" style={{ padding: 16, color: 'var(--pink)', fontSize: 12, textAlign: 'center' }}>
+            {browseError.message}{' '}
+            <button className="btn sm" onClick={browseError.retry}>Retry</button>
+          </div>
+        )}
+        {!loading && !browseError && dirEntries.length === 0 && (
           <div style={{ padding: 16, color: 'var(--ink-4)', fontSize: 12, textAlign: 'center' }}>
             {inboxPath ? 'No audio files found here' : 'Inbox folder not configured in Settings'}
           </div>
@@ -420,16 +439,16 @@ const AddMusicDialog = ({ onClose }) => {
   const [jobs, setJobs] = React.useState([])
 
   React.useEffect(() => {
-    fetch('/api/settings').then(r => r.json()).then(cfg => {
+    getJSON('/api/settings').then(cfg => {
       setAutoStart(autoProcessFromSettings(cfg))
-    }).catch(() => {})
+    }).catch(e => toast(`Could not load settings, auto-processing is off: ${errorMessage(e)}`, { tone: 'warn', timeout: 8000 }))
   }, [])
 
   const loadInbox = React.useCallback(async () => {
     try {
-      const data = await fetch('/api/inbox').then(r => r.json())
-      setEntries(data.entries ?? [])
-    } catch (e) { console.error('Failed to load inbox:', e) }
+      const data = await getJSON('/api/inbox')
+      setEntries(data?.entries ?? [])
+    } catch (e) { toast(`Could not load the inbox: ${errorMessage(e)}`, { tone: 'error' }) }
   }, [])
 
   React.useEffect(() => { loadInbox() }, [loadInbox])
