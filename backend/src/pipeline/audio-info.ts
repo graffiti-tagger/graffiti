@@ -1,8 +1,5 @@
-import { execFile } from 'child_process'
-import { promisify } from 'util'
 import path from 'path'
-
-const execFileP = promisify(execFile)
+import { runTool, timeoutForFiles, DECODE_BASE_MS, DECODE_MS_PER_MB, PROBE_TIMEOUT_MS } from '../runTool.js'
 
 export interface AudioInfo {
   codec: string
@@ -29,13 +26,13 @@ export async function getAudioInfo(
 ): Promise<AudioInfoResult> {
   let stdout: string
   try {
-    ;({ stdout } = await execFileP(ffprobeBin, [
+    ;({ stdout } = await runTool(ffprobeBin, [
       '-v', 'quiet',
       '-print_format', 'json',
       '-show_streams',
       '-show_format',
       filePath,
-    ], { maxBuffer: 4 * 1024 * 1024 }))
+    ], { timeoutMs: PROBE_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, file: filePath }))
   } catch (err) {
     throw new Error(`Failed to probe audio file: ${(err as Error).message}`)
   }
@@ -112,13 +109,14 @@ export async function checkFakeLossless(
   if (ext !== 'flac') return { suspicious: false }
 
   try {
-    const { stderr } = await execFileP(ffmpegBin, [
+    const timeoutMs = await timeoutForFiles([filePath], DECODE_BASE_MS, DECODE_MS_PER_MB)
+    const { stderr } = await runTool(ffmpegBin, [
       '-i', filePath,
       '-af', 'highpass=f=16000,volumedetect',
       '-vn',
       '-f', 'null',
       process.platform === 'win32' ? 'NUL' : '/dev/null',
-    ], { maxBuffer: 4 * 1024 * 1024 })
+    ], { timeoutMs, maxBuffer: 4 * 1024 * 1024, file: filePath })
 
     const match = stderr.match(/max_volume:\s*([-\d.]+)\s*dB/)
     if (match) {
