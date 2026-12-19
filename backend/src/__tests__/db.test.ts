@@ -7,7 +7,7 @@ import {
   getTagPrefs, upsertTagPrefs, deleteTagPrefs,
   insertPendingSubmissions, getPendingSubmissions, hasPathInQueue,
   resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions,
-  getLibraryTree, trackToApiRow, getUnhealthyAlbums,
+  getLibraryTree, trackToApiRow, getUnhealthyAlbums, getTagsJsonByPaths,
 } from '../db.js'
 import type { Database } from 'better-sqlite3'
 
@@ -224,6 +224,52 @@ describe('db — removeOrphanedTracks', () => {
     upsertTrack(db, makeTrack({ path: '/a' }))
     const removed = removeOrphanedTracks(db, ['/a'])
     assert.equal(removed, 0)
+  })
+})
+
+describe('db — lists larger than SQLite\'s variable limit', () => {
+  beforeEach(() => { db = makeTestDb() })
+  // SQLite allows at most 32,766 bound variables per statement
+  const N = 33_500
+  const many = (prefix: string) => Array.from({ length: N }, (_, i) => `${prefix}/${i}.flac`)
+
+  test('removeOrphanedTracks handles more known paths than the limit', () => {
+    const known = many('/lib')
+    const insert = db.transaction(() => {
+      for (const p of known.slice(0, 10)) upsertTrack(db, makeTrack({ path: p }))
+      upsertTrack(db, makeTrack({ path: '/gone.flac' }))
+    })
+    insert()
+    assert.equal(removeOrphanedTracks(db, known), 1)
+    assert.equal(getAllTracks(db).length, 10)
+  })
+
+  test('removeTracksByPaths, getTagPrefs, getTagsJsonByPaths and submission updates handle large lists', () => {
+    const paths = many('/x')
+    upsertTrack(db, makeTrack({ path: paths[5], tags_json: '{"title":"Five"}' }))
+    upsertTagPrefs(db, [{ path: paths[7], tagKey: 'title' }])
+    assert.deepEqual([...getTagPrefs(db, paths).keys()], [paths[7]])
+    assert.deepEqual([...getTagsJsonByPaths(db, paths)], [[paths[5], '{"title":"Five"}']])
+    assert.equal(removeTracksByPaths(db, paths), 1)
+    const ids = Array.from({ length: N }, (_, i) => i + 1)
+    insertPendingSubmissions(db, [{ submissionId: 3, path: '/s.flac' }])
+    updateSubmissionsChecked(db, ids)
+    resolveSubmissions(db, ids)
+    assert.equal(getPendingSubmissions(db).length, 0)
+  })
+})
+
+describe('db — removeOrphanedTracks with unreadable folders', () => {
+  beforeEach(() => { db = makeTestDb() })
+
+  test('keeps tracks under the given folders', () => {
+    upsertTrack(db, makeTrack({ path: '/lib/a/1.flac' }))
+    upsertTrack(db, makeTrack({ path: '/lib/a/sub/2.flac' }))
+    upsertTrack(db, makeTrack({ path: '/lib/ab/3.flac' }))
+    upsertTrack(db, makeTrack({ path: '/lib/b/4.flac' }))
+    const removed = removeOrphanedTracks(db, [], ['/lib/a'])
+    assert.equal(removed, 2)
+    assert.deepEqual(getAllTracks(db).map(t => t.path).sort(), ['/lib/a/1.flac', '/lib/a/sub/2.flac'])
   })
 })
 
