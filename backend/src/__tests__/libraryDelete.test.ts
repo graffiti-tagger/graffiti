@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { makeTestDb } from './helpers.js'
@@ -32,4 +32,23 @@ test('delete drops database rows only for files that are gone', async t => {
   const remaining = (db.prepare('SELECT path FROM tracks ORDER BY path').all() as { path: string }[]).map(r => r.path)
   assert.deepEqual(remaining, [outside, undeletable].sort(),
     'a file that failed to delete, or was refused, must stay in the library index')
+})
+
+test('delete refuses a symlink in the library that points outside', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-delete-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const library = join(dir, 'music')
+  const elsewhere = join(dir, 'elsewhere')
+  await mkdir(library, { recursive: true })
+  await mkdir(elsewhere, { recursive: true })
+  await writeFile(join(elsewhere, 'keep.flac'), 'x')
+  await symlink(elsewhere, join(library, 'linked'))
+
+  const target = join(library, 'linked', 'keep.flac')
+  const config = { libraryPath: library, inboxPath: join(dir, 'inbox'), backupPath: '' }
+  const result = await deleteLibraryFiles([target], config, makeTestDb())
+
+  assert.deepEqual(result.deleted, [])
+  assert.equal(result.errors[0]?.refused, true)
+  await access(join(elsewhere, 'keep.flac'))
 })

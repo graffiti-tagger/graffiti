@@ -1,5 +1,4 @@
 import Fastify from 'fastify'
-import cors from '@fastify/cors'
 import fastifyStatic from '@fastify/static'
 import fs from 'fs/promises'
 import os from 'os'
@@ -23,7 +22,7 @@ import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
 import { toFileKeys, toLogicalTags } from './tagKeys.js'
 import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js'
-import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
+import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, MAX_INGEST_BYTES, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
 import { runReplayGain, libraryReplayGainGroups } from './pipeline/replaygain.js'
@@ -40,6 +39,9 @@ import { startInboxWatcher } from './watcher.js'
 import { applyPuidPgid } from './privileges.js'
 import { log, setLogLevel, getLogLevel, errorDetails, isLogLevel, queryEvents, eventSources, clearEvents, errorsSince } from './eventLog.js'
 import { folderProblems } from './folderAccess.js'
+import { assertWithinRoots, assertAllWithinRoots, configRoots, PathAccessError } from './pathGuard.js'
+import { registerSecurity } from './security.js'
+import { redactSettings, settingsFromUpdate, SettingsError } from './settingsApi.js'
 import multipart from '@fastify/multipart'
 
 const PORT = Number(process.env.PORT ?? 3001)
@@ -63,10 +65,20 @@ async function start() {
   const app = Fastify({ logger: true })
   // Any request that fails with an unexpected error is in the event log
   app.addHook('onError', async (req, _reply, err) => {
+    if (err instanceof PathAccessError) return // a refusal, logged as a security warning
     log.error('api', `${req.method} ${req.url.split('?')[0]} failed: ${err.message}`, { details: errorDetails(err) })
   })
-  await app.register(cors, { origin: true })
-  await app.register(multipart, { limits: { fileSize: 2 * 1024 * 1024 * 1024 } })
+  // No CORS: the UI is served from the same origin. See security.ts.
+  registerSecurity(app)
+  await app.register(multipart, { limits: { fileSize: MAX_INGEST_BYTES } })
+
+  // Client-supplied paths must be inside the library, inbox or backup folder,
+  // as configured now. Throws PathAccessError (400/403, handled in security.ts).
+  const guardPath = async (...paths: unknown[]) => {
+    const roots = configRoots(await readConfig())
+    for (const p of paths) await assertWithinRoots(p, roots)
+  }
+  const guardPaths = async (paths: unknown) => assertAllWithinRoots(paths, configRoots(await readConfig()))
 
   if (process.env.NODE_ENV === 'production') {
     const publicDir = path.join(__dirname, '..', 'public')
@@ -127,17 +139,26 @@ async function start() {
 
   app.get('/api/version', async () => ({ version: getVersion() }))
 
-  app.get('/api/settings', async () => readConfig())
+  // Secrets come back as "" plus a `<key>Set` flag (see settingsApi.ts)
+  app.get('/api/settings', async () => redactSettings(await readConfig()))
 
-  app.put<{ Body: Config }>('/api/settings', async (req, reply) => {
+  app.put<{ Body: unknown }>('/api/settings', async (req, reply) => {
     const before = await readConfig()
-    await writeConfig(req.body)
-    initDrivers(req.body.bins)
-    setLogLevel(req.body.logLevel)
-    if (before.logLevel !== req.body.logLevel && isLogLevel(req.body.logLevel)) log.info('settings', `Log level set to ${req.body.logLevel}`)
-    if (['libraryPath', 'inboxPath', 'backupPath'].some(k => before[k as keyof Config] !== req.body[k as keyof Config])) {
-      log.info('settings', 'Folders changed', { details: { library: req.body.libraryPath, inbox: req.body.inboxPath, backup: req.body.backupPath } })
-      for (const p of await folderProblems(req.body)) log.error('settings', p.problem, { path: p.path })
+    let next: Config
+    try {
+      next = settingsFromUpdate(req.body, before)
+    } catch (e) {
+      if (!(e instanceof SettingsError)) throw e
+      log.warn('security', `Settings not saved: ${e.message}`)
+      return reply.code(400).send({ error: e.message })
+    }
+    await writeConfig(next)
+    initDrivers(next.bins)
+    setLogLevel(next.logLevel)
+    if (before.logLevel !== next.logLevel && isLogLevel(next.logLevel)) log.info('settings', `Log level set to ${next.logLevel}`)
+    if (['libraryPath', 'inboxPath', 'backupPath'].some(k => before[k as keyof Config] !== next[k as keyof Config])) {
+      log.info('settings', 'Folders changed', { details: { library: next.libraryPath, inbox: next.inboxPath, backup: next.backupPath } })
+      for (const p of await folderProblems(next)) log.error('settings', p.problem, { path: p.path })
     }
     reply.code(204).send()
   })
@@ -169,7 +190,9 @@ async function start() {
   // --- Filesystem browser ---
 
   app.get<{ Querystring: { path?: string; showHidden?: string } }>('/api/fs/ls', async (req, reply) => {
-    const dirPath = req.query.path || config.libraryPath || '/'
+    // Not confined to the library/inbox: the Settings pickers browse anywhere.
+    // Returns names and types only, never file contents.
+    const dirPath = req.query.path || (await readConfig()).libraryPath || '/'
     const showHidden = req.query.showHidden === 'true'
     try {
       const entries = await fs.readdir(dirPath, { withFileTypes: true })
@@ -201,6 +224,7 @@ async function start() {
   app.get<{ Querystring: { path: string; index?: string } }>('/api/art', async (req, reply) => {
     const { path: filePath, index: indexStr } = req.query
     if (!filePath) return reply.code(400).send({ error: 'path required' })
+    await guardPath(filePath)
 
     const ext = path.extname(filePath).toLowerCase()
     const hasIndex = indexStr !== undefined
@@ -237,6 +261,7 @@ async function start() {
   app.get<{ Querystring: { folder: string; sampleTrack?: string } }>('/api/art/list', async (req, reply) => {
     const { folder, sampleTrack } = req.query
     if (!folder) return reply.code(400).send({ error: 'folder required' })
+    await guardPath(folder, ...(sampleTrack ? [sampleTrack] : []))
 
     const embedded: Array<{
       index: number; mimeType: string; pictureType: number
@@ -279,6 +304,8 @@ async function start() {
     const { trackPaths, data, fromFilePath, mimeType, pictureType = 3 } = req.body
     if (!trackPaths?.length) return reply.code(400).send({ error: 'trackPaths required' })
     if (!data && !fromFilePath) return reply.code(400).send({ error: 'data or fromFilePath required' })
+    await guardPaths(trackPaths)
+    if (fromFilePath) await guardPath(fromFilePath)
 
     const config = await readConfig()
     let imageData: Buffer
@@ -317,6 +344,7 @@ async function start() {
   app.delete<{ Body: { trackPaths: string[] } }>('/api/art/embed', async (req, reply) => {
     const { trackPaths } = req.body
     if (!trackPaths?.length) return reply.code(400).send({ error: 'trackPaths required' })
+    await guardPaths(trackPaths)
     const config = await readConfig()
     const results = await Promise.allSettled(
       trackPaths.map(p => removeEmbeddedArt(p, config.bins))
@@ -332,6 +360,7 @@ async function start() {
   app.get<{ Querystring: { path: string } }>('/api/art/file', async (req, reply) => {
     const { path: filePath } = req.query
     if (!filePath) return reply.code(400).send({ error: 'path required' })
+    await guardPath(filePath)
     try {
       const data = await fs.readFile(filePath)
       const ext = path.extname(filePath).toLowerCase()
@@ -354,6 +383,7 @@ async function start() {
     if (!safeName) return reply.code(400).send({ error: 'invalid filename' })
     const base64 = data.replace(/^data:[^;]+;base64,/, '')
     const filePath = path.join(folder, safeName)
+    await guardPath(filePath)
     await fs.writeFile(filePath, Buffer.from(base64, 'base64'))
     reply.code(201).send({ filePath, name: safeName })
   })
@@ -361,6 +391,7 @@ async function start() {
   app.delete<{ Body: { filePath: string } }>('/api/art/file', async (req, reply) => {
     const { filePath } = req.body
     if (!filePath) return reply.code(400).send({ error: 'filePath required' })
+    await guardPath(filePath)
     await fs.unlink(filePath)
     reply.code(204).send()
   })
@@ -428,6 +459,7 @@ async function start() {
   app.get<{ Querystring: { path: string } }>('/api/tags', async (req, reply) => {
     const { path: filePath } = req.query
     if (!filePath) return reply.code(400).send({ error: 'path required' })
+    await guardPath(filePath)
     const driver = driverFor(filePath)
     const [tags, info] = await Promise.all([
       driver.readTags(filePath),
@@ -442,6 +474,7 @@ async function start() {
     async (req, reply) => {
       const { path: filePath } = req.query
       if (!filePath) return reply.code(400).send({ error: 'path required' })
+      await guardPath(filePath)
       const blocked = blockedReadOnlyKeys(getDb(), Object.keys(req.body ?? {}))
       if (blocked.length > 0) {
         return reply.code(400).send({ error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') })
@@ -499,9 +532,12 @@ async function start() {
 
   app.post<{ Body: { paths: string[]; folderName: string } }>('/api/inbox/cluster', async (req, reply) => {
     const { paths: filePaths, folderName } = req.body
-    if (!filePaths?.length || !folderName?.trim()) return reply.code(400).send({ error: 'paths and folderName required' })
+    if (!filePaths?.length || typeof folderName !== 'string' || !folderName.trim()) return reply.code(400).send({ error: 'paths and folderName required' })
+    await guardPaths(filePaths)
     const config = await readConfig()
+    if (!config.inboxPath) return reply.code(400).send({ error: 'inboxPath not configured' })
     const destDir = path.join(config.inboxPath, folderName.trim())
+    await assertWithinRoots(destDir, [config.inboxPath])
     await fs.mkdir(destDir, { recursive: true })
     const results = await Promise.allSettled(
       filePaths.map(p => fs.rename(p, path.join(destDir, path.basename(p))))
@@ -514,8 +550,9 @@ async function start() {
   // --- Inbox ingest ---
 
   app.post<{ Body: { url: string } }>('/api/inbox/add-url', async (req, reply) => {
-    const { url } = req.body
-    if (!url) { reply.code(400); return { error: 'url required' } }
+    const { url } = req.body ?? {}
+    if (!url || typeof url !== 'string') { reply.code(400); return { error: 'url required' } }
+    if (!/^https?:\/\//i.test(url)) { reply.code(400); return { error: 'only http and https URLs can be downloaded' } }
 
     reply.hijack()
     const raw = reply.raw
@@ -577,6 +614,7 @@ async function start() {
   app.post<{ Body: { path: string; tags: Record<string, string> } }>('/api/inbox/apply-tags', async (req, reply) => {
     const { path: filePath, tags } = req.body
     if (!filePath || !tags) { reply.code(400); return { error: 'path and tags required' } }
+    await guardPath(filePath)
     const blocked = blockedReadOnlyKeys(getDb(), Object.keys(tags ?? {}))
     if (blocked.length) { reply.code(400); return { error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') } }
     try {
@@ -601,6 +639,7 @@ async function start() {
   app.post<{ Body: { paths: string[]; autoProcess?: boolean } }>('/api/inbox/process', async (req, reply) => {
     const { paths, autoProcess } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(paths)
 
     reply.hijack()
     const raw = reply.raw
@@ -631,6 +670,7 @@ async function start() {
   app.post<{ Body: { paths: string[] } }>('/api/library/replaygain', async (req, reply) => {
     const { paths: filePaths } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(filePaths)
     try {
       const config = await readConfig()
       // Group by directory so each album is scanned together for correct album gain
@@ -713,6 +753,7 @@ async function start() {
   app.post<{ Body: { paths: string[] } }>('/api/library/identify', async (req, reply) => {
     const { paths: filePaths } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(filePaths)
     const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
     try {
       const config = await readConfig()
@@ -760,6 +801,7 @@ async function start() {
   app.post<{ Body: { paths: string[]; recordingIds?: Record<string, string> } }>('/api/library/acoustid-submit', async (req, reply) => {
     const { paths: filePaths, recordingIds } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(filePaths)
     const db = getDb()
 
     try {
@@ -856,6 +898,7 @@ async function start() {
   app.post<{ Body: { paths: string[] } }>('/api/library/musicbrainz/lookup', async (req, reply) => {
     const { paths: filePaths } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(filePaths)
     const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
     try {
       const config = await readConfig()
@@ -929,6 +972,7 @@ async function start() {
   } }>('/api/library/musicbrainz/apply', async (req, reply) => {
     const { assignments, allPaths, releaseId } = req.body
     if (!assignments?.length) { reply.code(400); return { error: 'assignments required' } }
+    await guardPaths([...assignments.map(a => a?.path), ...(allPaths ?? [])])
     try {
       const config = await readConfig()
       const creds = config.musicbrainz?.username
@@ -1067,6 +1111,7 @@ async function start() {
     const { paths: filePaths, releaseId } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
     if (!releaseId) { reply.code(400); return { error: 'releaseId required' } }
+    await guardPaths(filePaths)
     try {
       const config = await readConfig()
       const creds = config.musicbrainz?.username
@@ -1302,6 +1347,7 @@ async function start() {
     prefsToClear?: Array<{ path: string; tagKey: string }>
   } }>('/api/library/musicbrainz/apply-tags', async (req, reply) => {
     const { writes, prefsToSet, prefsToClear } = req.body
+    await guardPaths((writes ?? []).map(w => w?.path))
     for (const w of writes ?? []) {
       const blocked = blockedReadOnlyKeys(getDb(), Object.keys(w.tags ?? {}))
       if (blocked.length) { reply.code(400); return { error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') } }
@@ -1326,6 +1372,7 @@ async function start() {
   app.post<{ Body: { paths: string[] } }>('/api/inbox/replaygain', async (req, reply) => {
     const { paths: filePaths } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(filePaths)
     try {
       const config = await readConfig()
       await runReplayGain(filePaths, config.bins.rsgain, config.replaygainStandard)
@@ -1344,6 +1391,7 @@ async function start() {
   app.post<{ Body: { paths: string[]; copy?: string[] } }>('/api/inbox/promote', async (req, reply) => {
     const { paths: filePaths, copy } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(filePaths)
 
     const config = await readConfig()
     if (!config.libraryPath) { reply.code(400); return { error: 'libraryPath not configured' } }
@@ -1361,6 +1409,7 @@ async function start() {
   app.post<{ Body: { paths: string[]; replaygain?: boolean; promote?: boolean; copy?: boolean } }>('/api/inbox/batch', async (req, reply) => {
     const { paths, replaygain = true, promote = true, copy = false } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(paths)
     const config = await readConfig()
     if (promote && !config.libraryPath) { reply.code(400); return { error: 'libraryPath not configured' } }
     const job = startBatchJob(paths, config, { replaygain, promote, copy })
@@ -1386,6 +1435,7 @@ async function start() {
   app.get<{ Querystring: { path: string } }>('/api/fingerprint', async (req, reply) => {
     const { path: filePath } = req.query
     if (!filePath) return reply.code(400).send({ error: 'path required' })
+    await guardPath(filePath)
     const config = await readConfig()
     try {
       return await generateFingerprint(filePath, config.bins.fpcalc)
@@ -1398,6 +1448,7 @@ async function start() {
   app.post<{ Body: { paths: string[] } }>('/api/fingerprint/batch', async (req, reply) => {
     const { paths } = req.body
     if (!paths?.length) return reply.code(400).send({ error: 'paths required' })
+    await guardPaths(paths)
     const config = await readConfig()
     const resultMap = await generateFingerprintsBatch(paths, config.bins.fpcalc)
     const results: Record<string, { duration: number; fingerprint: string } | { error: string }> = {}
@@ -1549,6 +1600,7 @@ async function start() {
         new Set(moves.map(m => m.path)).size !== moves.length) {
       reply.code(400); return { error: 'moves must contain unique paths and reviewed destinations' }
     }
+    await guardPaths(moves.flatMap(m => [m.path, m.destination]))
     const results = await organizeLibrary(moves, await readConfig())
     for (const r of results) {
       if (r.error) log.error('organize', `Not renamed: ${r.error}`, { path: r.path, details: { destination: moves.find(m => m.path === r.path)?.destination } })
@@ -1566,6 +1618,7 @@ async function start() {
     if (repair && !paths?.length) {
       reply.code(400); return { error: 'paths required for repair' }
     }
+    if (paths) await guardPaths(paths)
     return { results: await auditTags(paths ? [...new Set(paths)] : undefined, repair) }
   })
 
@@ -1573,6 +1626,7 @@ async function start() {
   app.post<{ Body: { paths: string[]; dryRun?: boolean; minScore?: number } }>('/api/library/refetch-albums', async (req, reply) => {
     const { paths, dryRun = false, minScore } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(paths)
     if (minScore !== undefined && (!Number.isFinite(minScore) || minScore < 0 || minScore >= 100)) {
       reply.code(400); return { error: 'minScore must be at least 0 and less than 100' }
     }
@@ -1612,6 +1666,7 @@ async function start() {
   app.post<{ Body: { paths: string[] } }>('/api/library/fix', async (req, reply) => {
     const { paths } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
+    await guardPaths(paths)
 
     reply.hijack()
     const raw = reply.raw
@@ -1748,10 +1803,13 @@ async function start() {
     const config = await readConfig()
     const { deleted, errors } = await deleteLibraryFiles(filePaths, config, getDb())
     if (deleted.length) log.info('library', `Deleted ${deleted.length} file(s)`, { details: { files: deleted } })
-    for (const e of errors) log.error('library', `Not deleted: ${e.error}`, { path: e.path })
+    for (const e of errors) {
+      if (e.refused) log.warn('security', `Refused delete: ${e.error}`, { path: e.path })
+      else log.error('library', `Not deleted: ${e.error}`, { path: e.path })
+    }
 
     if (errors.length > 0 && deleted.length === 0) {
-      reply.code(500)
+      reply.code(errors.every(e => e.refused) ? 403 : 500)
       return { error: errors[0].error, errors }
     }
     return { deleted, errors }
