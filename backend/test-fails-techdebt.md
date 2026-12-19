@@ -21,6 +21,8 @@ ERROR: you may only specify one FLAC file when using '--import-tags-from=-'
 
 **File changed:** `src/drivers/CliTagDriver.ts` — `writeTagsBatch` method
 
+`writeTagsBatch` was later removed because nothing called it.
+
 ---
 
 ## Fixed: `readDurationsBatch` — multi-file metaflac output format not parsed
@@ -69,7 +71,7 @@ ERROR: you may only specify one FLAC file when using '--import-tags-from=-'
 
 ## Fixed: Fingerprint tests — fpcalc requires >7 seconds of audio
 
-**Tests:** All tests in `generateFingerprint` and `generateFingerprintsBatch` (`src/__tests__/fingerprint.test.ts`)
+**Tests:** All tests in `generateFingerprint` and `generateFingerprintsBatch` (`src/__tests__/fingerprint.test.ts`; `generateFingerprintsBatch` was later removed because nothing called it)
 
 **Error:** `ERROR: Empty fingerprint` returned by fpcalc for 1-second audio files.
 

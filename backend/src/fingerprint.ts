@@ -20,17 +20,3 @@ export async function generateFingerprint(
   return { duration: parsed.duration, fingerprint: parsed.fingerprint }
 }
 
-export async function generateFingerprintsBatch(
-  filePaths: string[],
-  fpcalcBin: string
-): Promise<Map<string, FingerprintResult | Error>> {
-  const results = await Promise.allSettled(
-    filePaths.map(p => generateFingerprint(p, fpcalcBin))
-  )
-  const map = new Map<string, FingerprintResult | Error>()
-  for (let i = 0; i < filePaths.length; i++) {
-    const r = results[i]
-    map.set(filePaths[i], r.status === 'fulfilled' ? r.value : r.reason)
-  }
-  return map
-}

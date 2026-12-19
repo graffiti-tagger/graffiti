@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { findExactReleaseCandidate, findConfidentReleaseCandidate, explainReleaseRejection, preserveMorePreciseDate, groupByAlbum, lookupReleasesForRefetch } from '../refetchAlbums.js'
+import { findExactReleaseCandidate, findConfidentReleaseCandidate, explainReleaseRejection, preserveMorePreciseDate, groupByAlbum } from '../refetchAlbums.js'
+import { lookupReleasesTextWithRetry } from '../musicbrainz.js'
 import type { MBReleaseCandidate } from '../musicbrainz.js'
 
 function candidate(overrides: Partial<MBReleaseCandidate> = {}): MBReleaseCandidate {
@@ -72,7 +73,7 @@ describe('album refetch search retries', () => {
         const status = scenario.statuses[calls++]
         return status === 200 ? Response.json({ releases: [] }) : new Response(null, { status })
       })
-      const search = () => lookupReleasesForRefetch('Artist', 'Album', undefined, 100, async () => { order.push('limit') })
+      const search = () => lookupReleasesTextWithRetry('Artist', 'Album', undefined, 100, async () => { order.push('limit') })
       if (scenario.error) await assert.rejects(search, scenario.error)
       else assert.deepEqual(await search(), [])
       assert.equal(calls, scenario.statuses.length)

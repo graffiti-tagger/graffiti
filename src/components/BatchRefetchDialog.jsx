@@ -79,7 +79,6 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
   React.useEffect(() => {
     if (!running && started && events.length > 0) {
       window.dispatchEvent(new CustomEvent('gt:library-refresh'))
-      window.dispatchEvent(new CustomEvent('gt:recompute-health'))
       callbackRef.current?.()
     }
   }, [running, started, events.length])
