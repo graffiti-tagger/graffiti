@@ -8,16 +8,6 @@ import { BaseTagDriver, TagMap, FileInfo } from './ITagDriver.js'
 
 const execFileP = promisify(execFile)
 
-// Tags that appear exactly once per file — seeing a second occurrence signals
-// a new file has started in multi-file metaflac output.
-// Artist/album tags are listed first because metaflac often outputs them before
-// title/tracknumber, so they fire the boundary earlier and prevent those leading
-// tags from being mis-assigned to the previous file's block.
-const FLAC_BOUNDARY_ANCHORS = new Set([
-  'artist', 'albumartist', 'album', 'date', 'genre',
-  'title', 'tracknumber', 'musicbrainz_trackid', 'musicbrainz_releasetrackid', 'isrc',
-])
-
 // Internal key → node-id3 Tags property name
 const KEY_TO_NODE_ID3: Record<string, string> = {
   title:         'title',
@@ -167,16 +157,17 @@ export class CliTagDriver extends BaseTagDriver {
         byDir.get(dir)!.push(f)
       }
       for (const [, files] of byDir) {
+        // --show-md5sum prints "<file>:<md5>" before each file's tags, which
+        // marks where each file starts. Tag order never decides boundaries.
         const { stdout } = await execFileP(
-          this.bins.metaflac, ['--export-tags-to=-', ...files],
+          this.bins.metaflac, ['--with-filename', '--show-md5sum', '--export-tags-to=-', ...files],
           { maxBuffer: MAX_BUFFER, encoding: 'utf8', env: METAFLAC_ENV }
         )
-        const tagMaps = this.parseMultiFlacOutput(stdout, files.length)
+        const tagMaps = this.parseMultiFlacOutput(stdout, files)
 
-        if (tagMaps.length !== files.length) {
-          // Boundary detection yielded the wrong number of blocks — fall back to
-          // individual reads so no file silently gets an empty tag map.
-          console.warn(`metaflac batch parse mismatch in ${path.dirname(files[0])}: expected ${files.length}, got ${tagMaps.length}. Falling back to per-file reads.`)
+        if (!tagMaps) {
+          // Markers missing or out of order: read files one by one instead.
+          console.warn(`metaflac batch output not understood in ${path.dirname(files[0])}. Falling back to per-file reads.`)
           const fallback = await Promise.all(
             files.map(f => this.readFlac(f).catch(() => ({}) as TagMap))
           )
@@ -465,40 +456,21 @@ export class CliTagDriver extends BaseTagDriver {
 
   // --- Parsers ---
 
-  // Parse concatenated multi-file metaflac output. Detects file boundaries by
-  // watching for a second occurrence of any single-value anchor tag.
-  private parseMultiFlacOutput(output: string, expectedCount: number): TagMap[] {
-    const blocks: TagMap[] = []
-    let current: TagMap = {}
-
+  // Parse the output of `metaflac --with-filename --show-md5sum
+  // --export-tags-to=- f1 f2 …`: for each file, a "<file>:<32 hex>" line, then
+  // its tags. Returns null unless every file's marker appears, in order.
+  private parseMultiFlacOutput(output: string, files: string[]): TagMap[] | null {
+    const blocks: string[][] = []
+    const isMarker = (line: string, file: string | undefined) =>
+      file !== undefined && line.length === file.length + 33 && line.startsWith(`${file}:`) &&
+      /^[0-9a-f]{32}$/.test(line.slice(file.length + 1))
     for (const line of output.split('\n')) {
-      const eq = line.indexOf('=')
-      if (eq === -1) continue
-      const key = line.slice(0, eq).toLowerCase().trim()
-      const value = line.slice(eq + 1)
-      if (!key) continue
-
-      if (FLAC_BOUNDARY_ANCHORS.has(key) && key in current) {
-        blocks.push(current)
-        current = {}
-      }
-
-      const existing = current[key]
-      if (existing !== undefined) {
-        current[key] = Array.isArray(existing) ? [...existing, value] : [existing as string, value]
-      } else {
-        current[key] = value
-      }
+      if (isMarker(line, files[blocks.length])) { blocks.push([]); continue }
+      if (blocks.length === 0) { if (line) return null; continue }
+      blocks[blocks.length - 1].push(line)
     }
-
-    if (Object.keys(current).length > 0) blocks.push(current)
-
-    // Safety: if boundary detection yielded the wrong count, fall back to what we have
-    if (blocks.length !== expectedCount) {
-      console.warn(`metaflac batch parse: expected ${expectedCount} blocks, got ${blocks.length}`)
-    }
-
-    return blocks
+    if (blocks.length !== files.length) return null
+    return blocks.map(lines => this.parseVorbisComments(lines.join('\n')))
   }
 
   private parseVorbisComments(output: string): TagMap {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BINS, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
+import { BINS, execFileP, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
 import { CliTagDriver } from '../CliTagDriver.js'
 
 const driver = new CliTagDriver({ metaflac: BINS.metaflac })
@@ -95,6 +95,41 @@ describe('CliTagDriver — readTagsBatch (FLAC)', () => {
     assert.equal(batch.get(f1)?.title, 'A')
     assert.equal(batch.get(f2)?.title, 'B')
     assert.equal(batch.get(f3)?.title, 'C')
+  })
+
+  test('never moves tags between files when tag order is unusual', async () => {
+    // A file with two ARTIST values followed by a file with no tags used to
+    // be split on the repeated ARTIST, so the second file got ARTIST=Y.
+    if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
+
+    const f1 = await newFlac('order1.flac')
+    const f2 = await newFlac('order2.flac')
+    await execFileP(BINS.metaflac, ['--remove-all-tags', f1, f2])
+    await execFileP(BINS.metaflac, ['--set-tag=ARTIST=X', '--set-tag=ARTIST=Y', f1])
+
+    const batch = await driver.readTagsBatch([f1, f2])
+
+    assert.deepEqual(batch.get(f1), { artist: ['X', 'Y'] })
+    assert.deepEqual(batch.get(f2), {})
+  })
+
+  test('keeps file boundaries with untagged files and odd file names', async () => {
+    if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
+
+    const f1 = await newFlac('odd1.flac')
+    const f2 = await newFlac('odd2: colon é.flac')
+    const f3 = await newFlac('odd3.flac')
+    const f4 = await newFlac('odd4.flac')
+    await execFileP(BINS.metaflac, ['--remove-all-tags', f1, f2, f3, f4])
+    await execFileP(BINS.metaflac, ['--set-tag=TITLE=One', '--set-tag=TITLE=Uno', f1])
+    await execFileP(BINS.metaflac, ['--set-tag=TITLE=Three', '--set-tag=ARTIST=Z', f3])
+
+    const batch = await driver.readTagsBatch([f1, f2, f3, f4])
+
+    assert.deepEqual(batch.get(f1), { title: ['One', 'Uno'] })
+    assert.deepEqual(batch.get(f2), {})
+    assert.deepEqual(batch.get(f3), { title: 'Three', artist: 'Z' })
+    assert.deepEqual(batch.get(f4), {})
   })
 
   test('returns empty map for empty input', async () => {
