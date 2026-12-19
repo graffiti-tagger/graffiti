@@ -10,7 +10,7 @@ import { fetchCoverArt } from './coverart.js'
 import { driverFor } from '../drivers/index.js'
 import { getDb, getAllTracks } from '../db.js'
 import type { Config } from '../config.js'
-import { log } from '../eventLog.js'
+import { errorDetails, log } from '../eventLog.js'
 import { logicalTagKey } from '../tagKeys.js'
 import { configRoots, isSymlinkedOut, SYMLINK_COPY_ONLY } from '../pathGuard.js'
 
@@ -227,7 +227,8 @@ export async function hasEmbeddedArt(filePath: string): Promise<boolean> {
     if (ext === 'mp3') return (await extractAllMp3Art(filePath)).length > 0
     // OGG and M4A art is not checked yet (see ROADMAP.md); count it as present
     return true
-  } catch {
+  } catch (err) {
+    log.warn('art', `Could not check for embedded cover art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
     return false
   }
 }
@@ -509,7 +510,10 @@ export async function processFiles(
               await addEmbeddedArt(filePath, cover.data, cover.mimeType, 3, config.bins)
               hasArt = true
             }
-          } catch { /* cover art is best-effort */ }
+          } catch (e: unknown) {
+            // Cover art is best-effort: processing goes on without it
+            log.warn('process', `Cover art not added: ${(e as Error).message}`, { path: filePath, details: { releaseId: rel.id, ...errorDetails(e) } })
+          }
         }
         result.artPresent = hasArt
         emit({

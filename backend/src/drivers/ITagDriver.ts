@@ -1,3 +1,5 @@
+import { errorDetails, log } from '../eventLog.js'
+
 export type TagValue = string | string[]
 export type TagMap = Record<string, TagValue>
 
@@ -18,6 +20,7 @@ export interface ITagDriver {
   /** Deletes these tags from the file (names compared case-insensitively). */
   removeTags(filePath: string, keys: string[]): Promise<void>
   readFileInfo(filePath: string): Promise<FileInfo>
+  /** Files whose tags can't be read are logged and left out of the map. */
   readTagsBatch(filePaths: string[]): Promise<Map<string, TagMap>>
   readDurationsBatch(filePaths: string[]): Promise<Map<string, string | null>>
 }
@@ -37,12 +40,20 @@ export abstract class BaseTagDriver implements ITagDriver {
     const result = new Map<string, TagMap>()
     for (let i = 0; i < filePaths.length; i += CONCURRENCY) {
       const chunk = filePaths.slice(i, i + CONCURRENCY)
-      const maps = await Promise.all(
-        chunk.map(p => this.readTags(p).catch(() => ({}) as TagMap))
-      )
-      chunk.forEach((p, j) => result.set(p, maps[j]))
+      const maps = await Promise.all(chunk.map(p => this.readTagsOrWarn(p)))
+      chunk.forEach((p, j) => { if (maps[j]) result.set(p, maps[j]) })
     }
     return result
+  }
+
+  /** The file's tags, or null (with a warning in the event log) when they can't be read. */
+  protected async readTagsOrWarn(filePath: string): Promise<TagMap | null> {
+    try {
+      return await this.readTags(filePath)
+    } catch (err) {
+      log.warn('tags', `Tags not read: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+      return null
+    }
   }
 
   async readDurationsBatch(filePaths: string[]): Promise<Map<string, string | null>> {

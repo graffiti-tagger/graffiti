@@ -5,6 +5,7 @@ import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, FileInfo } from './ITagDriver.js'
 import { SUPPORTED_AUDIO_EXTS } from '../audioFormats.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS, TAG_TOOL_PER_FILE_MS } from '../runTool.js'
+import { log } from '../eventLog.js'
 
 // One metaflac call over a whole folder gets more time per file
 const batchTimeout = (files: string[]) => TAG_TOOL_TIMEOUT_MS + files.length * TAG_TOOL_PER_FILE_MS
@@ -195,11 +196,9 @@ export class CliTagDriver extends BaseTagDriver {
 
         if (!tagMaps) {
           // Output not understood: read files one by one instead.
-          console.warn(`metaflac batch output not understood in ${path.dirname(files[0])}. Falling back to per-file reads.`)
-          const fallback = await Promise.all(
-            files.map(f => this.readFlac(f).catch(() => ({}) as TagMap))
-          )
-          files.forEach((f, i) => result.set(f, fallback[i]))
+          log.warn('tags', 'metaflac batch output not understood; reading the files one by one', { path: path.dirname(files[0]) })
+          const fallback = await Promise.all(files.map(f => this.readTagsOrWarn(f)))
+          files.forEach((f, i) => { if (fallback[i]) result.set(f, fallback[i]) })
         } else {
           files.forEach((f, i) => result.set(f, tagMaps[i]))
         }
@@ -210,10 +209,8 @@ export class CliTagDriver extends BaseTagDriver {
     const CONCURRENCY = 8
     for (let i = 0; i < otherFiles.length; i += CONCURRENCY) {
       const chunk = otherFiles.slice(i, i + CONCURRENCY)
-      const maps = await Promise.all(
-        chunk.map(p => this.readTags(p).catch(() => ({}) as TagMap))
-      )
-      chunk.forEach((p, j) => result.set(p, maps[j]))
+      const maps = await Promise.all(chunk.map(p => this.readTagsOrWarn(p)))
+      chunk.forEach((p, j) => { if (maps[j]) result.set(p, maps[j]) })
     }
 
     return result
@@ -286,7 +283,7 @@ export class CliTagDriver extends BaseTagDriver {
     const tags = this.parseFlacCommentList(await this.listFlacComments([filePath], TAG_TOOL_TIMEOUT_MS, filePath), [filePath])
     if (tags) return tags[0]
     // Not expected; keep the old line-based read rather than fail the file.
-    console.warn(`metaflac --list output not understood for ${filePath}; multi-line values may be cut`)
+    log.warn('tags', 'metaflac --list output not understood; multi-line values may be cut', { path: filePath })
     const { stdout } = await runTool(
       this.bins.metaflac, ['--export-tags-to=-', filePath],
       { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: filePath }

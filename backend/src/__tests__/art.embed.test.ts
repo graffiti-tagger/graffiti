@@ -6,6 +6,10 @@ import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentFlac, makeSilentMp3 } from './helpers.js'
 import { CliTagDriver } from '../drivers/CliTagDriver.js'
 import { addEmbeddedArt, removeEmbeddedArt, extractAllFlacArt, extractAllMp3Art } from '../art.js'
+import { getDb } from '../db.js'
+import { queryEvents } from '../eventLog.js'
+
+process.env.GT_DATA_DIR = await mkdtemp(join(tmpdir(), 'gt-art-db-'))
 
 const FRONT = 3
 const BACK = 4
@@ -22,7 +26,7 @@ before(async () => {
     images[colour] = await readFile(file)
   }
 })
-after(() => rm(dir, { recursive: true, force: true }))
+after(async () => { getDb().close(); await rm(dir, { recursive: true, force: true }) })
 
 // Embedding three times: front (red), back (green), then a new front (blue).
 async function embedThree(file: string) {
@@ -90,4 +94,13 @@ test('FLAC and MP3: concurrent art writes to one file do not collide', async t =
     ])
   }
   assert.deepEqual(await leftovers(), [])
+})
+
+test('a file whose art cannot be read gives no art and a warning, not silence', async () => {
+  const missing = join(dir, 'missing.flac')
+  assert.deepEqual(await extractAllFlacArt(missing), [])
+  assert.deepEqual(await extractAllMp3Art(join(dir, 'missing.mp3')), [])
+  const event = queryEvents(getDb(), { source: 'art' }).events.find(e => e.path === missing)
+  assert.equal(event?.level, 'warn')
+  assert.equal(event?.details?.code, 'ENOENT')
 })
