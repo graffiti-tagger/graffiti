@@ -1,6 +1,8 @@
 import React from 'react'
 import ProcessPanel from './ProcessPanel.jsx'
 import { TAG_BY_KEY } from '../data/tags.js'
+import { sendJSON, errorMessage } from '../lib/api.js'
+import { toast } from './Toast.jsx'
 
 const TAG_LABEL = key => {
   if (key === 'cover_art') return 'Cover Art'
@@ -33,22 +35,26 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
   const [fixComplete, setFixComplete] = React.useState(false)
   const [completedCount, setCompletedCount] = React.useState(0)
   const [issues, setIssues] = React.useState(null) // null = loading
+  const [issuesError, setIssuesError] = React.useState(null)
 
-  React.useEffect(() => {
-    fetch('/api/library/health-issues', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paths }),
-    })
-      .then(r => r.json())
-      .then(data => setIssues(data.issues ?? []))
-      .catch(() => setIssues([]))
+  const loadIssues = React.useCallback(() => {
+    setIssues(null)
+    setIssuesError(null)
+    sendJSON('/api/library/health-issues', 'POST', { paths })
+      .then(data => {
+        if (!Array.isArray(data?.issues)) throw new Error('Unexpected response from /api/library/health-issues')
+        setIssues(data.issues)
+      })
+      .catch(e => setIssuesError(errorMessage(e)))
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  React.useEffect(() => { loadIssues() }, [loadIssues])
+
   const handleFixComplete = React.useCallback(async (donePaths) => {
     setCompletedCount(donePaths.length)
-    await fetch('/api/library/recompute-health', { method: 'POST' }).catch(() => {})
+    await sendJSON('/api/library/recompute-health', 'POST')
+      .catch(e => toast(`Health scores were not recalculated: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 }))
     window.dispatchEvent(new CustomEvent('gt:library-refresh'))
     setFixComplete(true)
   }, [])
@@ -115,7 +121,12 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
                 <div style={{ fontSize: 10, fontFamily: 'var(--f-mono)', color: 'var(--ink-4)', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 7 }}>
                   Issues
                 </div>
-                {issues === null ? (
+                {issuesError ? (
+                  <div role="alert" style={{ fontSize: 11, color: 'var(--pink)' }}>
+                    Could not load issues: {issuesError}{' '}
+                    <button className="btn sm" onClick={loadIssues}>Retry</button>
+                  </div>
+                ) : issues === null ? (
                   <div style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)' }}>Loading…</div>
                 ) : issues.length === 0 ? (
                   <div style={{ fontSize: 11, color: 'var(--green)', display: 'flex', alignItems: 'center', gap: 5 }}>

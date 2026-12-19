@@ -1,17 +1,19 @@
 import React from 'react'
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import DashboardView from './views/DashboardView.jsx'
 import LibraryTree from './views/LibraryTree.jsx'
 import LibraryGrid from './views/LibraryGrid.jsx'
 import SettingsView from './views/SettingsView.jsx'
 import AddMusicDialog from './components/AddMusicDialog.jsx'
 import { ToastHost } from './components/Toast.jsx'
+import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { hydrateTagSchema } from './data/tags.js'
 import { hydrateId3Genres } from './data/id3genres.js'
 import EventsView from './views/EventsView.jsx'
 
 export default function App() {
   const [addMusicOpen, setAddMusicOpen] = React.useState(false)
+  const location = useLocation()
 
   const openAddMusic = () => setAddMusicOpen(true)
 
@@ -32,6 +34,8 @@ export default function App() {
   return (
     <>
       <ToastHost />
+      {/* Keyed by path so each page gets its own boundary and a crash clears on navigation. */}
+      <ErrorBoundary key={location.pathname}>
       <Routes>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
         <Route path="/dashboard" element={<DashboardView onAddMusic={openAddMusic} />} />
@@ -41,6 +45,7 @@ export default function App() {
         <Route path="/settings" element={<SettingsView onAddMusic={openAddMusic} />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
+      </ErrorBoundary>
       {addMusicOpen && <AddMusicDialog onClose={() => setAddMusicOpen(false)} />}
     </>
   )
