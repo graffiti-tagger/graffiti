@@ -335,7 +335,11 @@ const SettingsView = ({ onAddMusic }) => {
     setRebuilding(true)
     setRebuildResult(null)
     try {
-      await fetch('/api/library/rebuild', { method: 'POST' })
+      const r = await fetch('/api/library/rebuild', { method: 'POST' })
+      if (!r.ok && r.status !== 409) {
+        const data = await r.json().catch(() => ({}))
+        throw new Error(data.error || `Rebuild failed (${r.status})`)
+      }
       pollRebuildStatus()
     } catch (e) {
       setRebuildResult({ error: e.message })
