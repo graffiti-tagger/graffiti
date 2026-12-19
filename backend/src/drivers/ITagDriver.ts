@@ -17,7 +17,6 @@ export interface ITagDriver {
   writeTags(filePath: string, tags: TagMap): Promise<void>
   readFileInfo(filePath: string): Promise<FileInfo>
   readTagsBatch(filePaths: string[]): Promise<Map<string, TagMap>>
-  writeTagsBatch(filePaths: string[], tags: TagMap): Promise<void>
   readDurationsBatch(filePaths: string[]): Promise<Map<string, string | null>>
 }
 
@@ -41,10 +40,6 @@ export abstract class BaseTagDriver implements ITagDriver {
       chunk.forEach((p, j) => result.set(p, maps[j]))
     }
     return result
-  }
-
-  async writeTagsBatch(filePaths: string[], tags: TagMap): Promise<void> {
-    await Promise.all(filePaths.map(p => this.writeTags(p, tags)))
   }
 
   async readDurationsBatch(filePaths: string[]): Promise<Map<string, string | null>> {

@@ -1,8 +1,10 @@
 import React from 'react'
-import { TopNav, StatusBar } from '../components/shell.jsx'
+import { useNavigate } from 'react-router-dom'
+import { TopNav, StatusBar, Marker } from '../components/shell.jsx'
 import { FileBrowser } from '../components/FileBrowser.jsx'
 import { PATH_PLACEHOLDER_TAGS, TAG_GROUPS, TAGS_BY_GROUP, useTagSchemaVersion, refreshTagSchema } from '../data/tags.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
+import { useEventMarker } from '../hooks/useEventMarker.js'
 import { previewPath } from './pathPreview.js'
 
 const SettingRow = ({ label, hint, children, style }) => {
@@ -130,7 +132,7 @@ const TagManagerPanel = () => {
 
   if (!open) return (
     <div style={{ marginBottom: 20 }}>
-      <button className="btn sm" onClick={() => setOpen(true)}>Manage tags, groups & vocabularies…</button>
+      <button className="btn sm" onClick={() => setOpen(true)}>Manage tags & vocabularies…</button>
     </div>
   )
 
@@ -189,6 +191,8 @@ const TagManagerPanel = () => {
 const SettingsView = ({ onAddMusic }) => {
   useTagSchemaVersion()
   const isMobile = useIsMobile()
+  const navigate = useNavigate()
+  const eventMarker = useEventMarker()
   const [config, setConfig] = React.useState(null)
   const [saveState, setSaveState] = React.useState("idle") // idle | saving | saved | error
   const [section, setSection] = React.useState("folders")
@@ -351,7 +355,8 @@ const SettingsView = ({ onAddMusic }) => {
     { id: "tags",       label: "Tags" },
     { id: "tools",      label: "Backend Tools" },
     { id: "logging",    label: "Logging" },
-    { id: "appearance", label: "Appearance" },
+    // Opens the event log page (/events) rather than a section here
+    { id: "events",     label: "Events", path: "/events", marker: eventMarker },
   ]
 
   const placeholders = [...PATH_PLACEHOLDER_TAGS.map(t => t.placeholder), "%disc%", "%extension%"]
@@ -393,7 +398,10 @@ const SettingsView = ({ onAddMusic }) => {
             {isMobile && <div style={{ padding: "14px 16px 6px", fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.06em", borderBottom: "1.5px solid var(--line)" }}>SETTINGS</div>}
             <div style={isMobile ? { flex: 1, overflowY: "auto" } : {}}>
               {sections.map(s => (
-                <div key={s.id} onClick={() => { setSection(s.id); if (isMobile) setMobileShowContent(true) }} style={{
+                <div key={s.id} onClick={() => {
+                  if (s.path) { navigate(s.path); return }
+                  setSection(s.id); if (isMobile) setMobileShowContent(true)
+                }} style={{
                   padding: isMobile ? "14px 20px" : "8px 16px",
                   fontSize: 13, fontWeight: section === s.id && !isMobile ? 700 : 500,
                   background: section === s.id && !isMobile ? "color-mix(in oklch, var(--green) 12%, transparent)" : "transparent",
@@ -403,8 +411,8 @@ const SettingsView = ({ onAddMusic }) => {
                   cursor: "pointer",
                   display: "flex", alignItems: "center", justifyContent: "space-between",
                 }}>
-                  {s.label}
-                  {isMobile && <span style={{ color: "var(--ink-4)", fontSize: 16 }}>›</span>}
+                  <span>{s.label}<Marker tone={s.marker} /></span>
+                  {(isMobile || s.path) && <span style={{ color: "var(--ink-4)", fontSize: 16 }}>›</span>}
                 </div>
               ))}
             </div>
@@ -436,14 +444,13 @@ const SettingsView = ({ onAddMusic }) => {
               {section === "processing" && <>PROCESS<span style={{ color: "var(--yellow)" }}>ING</span></>}
               {section === "tags"       && <>TAG <span style={{ color: "var(--yellow)" }}>SETTINGS</span></>}
               {section === "tools"      && <>BACKEND <span style={{ color: "var(--cyan)" }}>TOOLS</span></>}
-              {section === "appearance" && <>LOOK & <span style={{ color: "var(--green)" }}>FEEL</span></>}
               {section === "logging"    && <>EVENT <span style={{ color: "var(--pink)" }}>LOG</span></>}
             </h1>
           </div>
 
           {section === "logging" && (
             <div style={{ maxWidth: isMobile ? '100%' : 720 }}>
-              <SettingRow label="Log level" hint="Lowest level kept in the event log (Events in the top bar). Info records imports, promotes and jobs; Debug adds every pipeline step and is meant for tracking down a problem.">
+              <SettingRow label="Log level" hint="Lowest level kept in the event log (Settings → Events). Info records imports, promotes and jobs; Debug adds every pipeline step and is meant for tracking down a problem.">
                 <select className="field" value={config.logLevel ?? "info"} onChange={e => set("logLevel")(e.target.value)}>
                   <option value="debug">Debug</option>
                   <option value="info">Info</option>
@@ -464,9 +471,6 @@ const SettingsView = ({ onAddMusic }) => {
               </SettingRow>
               <SettingRow label="Inbox folder" hint="Staging area for incoming, unverified files.">
                 <PathField value={config.inboxPath} onChange={set("inboxPath")} mode="dir" />
-              </SettingRow>
-              <SettingRow label="Backup folder" hint="Originals copied here before any tag write.">
-                <PathField value={config.backupPath} onChange={set("backupPath")} mode="dir" />
               </SettingRow>
               <SettingRow label="Watch folders" hint="Auto-process new files dropped in the inbox (including subfolders).">
                 <Toggle on={config.watchFolders} onChange={set("watchFolders")} />
@@ -538,10 +542,7 @@ const SettingsView = ({ onAddMusic }) => {
                 </div>
               </div>
 
-              <SettingRow label="Sanitize illegal characters" hint="Replace : / \\ ? * etc. with safe equivalents." style={{ marginTop: 22 }}>
-                <Toggle on={config.sanitizeChars} onChange={set("sanitizeChars")} />
-              </SettingRow>
-              <SettingRow label="Lowercase extension" hint="e.g. .FLAC → .flac; when off, preserves the existing case.">
+              <SettingRow label="Lowercase extension" style={{ marginTop: 22 }} hint="e.g. .FLAC → .flac; when off, preserves the existing case.">
                 <Toggle on={config.lowercaseExtension} onChange={set("lowercaseExtension")} />
               </SettingRow>
               <SettingRow label="Pad track number to 2 digits" hint="03 instead of 3">
@@ -559,13 +560,6 @@ const SettingsView = ({ onAddMusic }) => {
                 <div style={{ fontSize: 12, color: "var(--ink-3)" }}>Metadata database used for tag lookups and release enrichment.</div>
               </div>
 
-              <SettingRow label="Server address" hint="Default: musicbrainz.org">
-                <input className="field" value={config.musicbrainz.server} onChange={e => setMb("server")(e.target.value)} />
-              </SettingRow>
-              <SettingRow label="Port" hint="Default: 443 (HTTPS)">
-                <input className="field" value={config.musicbrainz.port} onChange={e => setMb("port")(Number(e.target.value))} style={{ width: 120 }} />
-              </SettingRow>
-
               <div style={{ marginTop: 18, marginBottom: 12 }}>
                 <div className="label">Account (optional)</div>
                 <div style={{ fontSize: 12, color: "var(--ink-3)" }}>Required for accessing your MusicBrainz collections.</div>
@@ -577,17 +571,6 @@ const SettingsView = ({ onAddMusic }) => {
               <SettingRow label="Password">
                 <input type="password" className="field" value={config.musicbrainz.password} onChange={e => setMb("password")(e.target.value)} />
               </SettingRow>
-
-              <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-                <button className="btn">Test connection</button>
-                <button className="btn">Authorize OAuth…</button>
-                {config.musicbrainz.username && (
-                  <>
-                    <span style={{ flex: 1 }} />
-                    <span style={{ fontSize: 12, color: "var(--green)", alignSelf: "center" }}>● connected as {config.musicbrainz.username}</span>
-                  </>
-                )}
-              </div>
 
               {/* ── AcoustID ── */}
               <div style={{ marginTop: 32, paddingTop: 24, borderTop: "1px dashed var(--line)", marginBottom: 14 }}>
@@ -601,13 +584,6 @@ const SettingsView = ({ onAddMusic }) => {
               >
                 <input className="field" value={config.musicbrainz.acoustidUserKey ?? ''} onChange={e => setMb("acoustidUserKey")(e.target.value)} placeholder="Leave blank if not submitting" />
               </SettingRow>
-              <SettingRow
-                label="Submit unmatched fingerprints"
-                hint="When a track isn't found in AcoustID, automatically submit it to help grow the database. Requires a user API key."
-                style={{ opacity: config.musicbrainz.acoustidUserKey ? 1 : 0.45 }}
-              >
-                <Toggle on={config.musicbrainz.submitFingerprints} onChange={setMb("submitFingerprints")} disabled={!config.musicbrainz.acoustidUserKey} />
-              </SettingRow>
 
             </div>
           )}
@@ -620,7 +596,7 @@ const SettingsView = ({ onAddMusic }) => {
                 </div>
               </div>
 
-              <SettingRow label="Start processing on add" hint="Automatically run the pipeline when files are added to the Inbox. Acceptance is always threshold-based regardless of this setting.">
+              <SettingRow label="Auto-process after adding" hint="Whether the &quot;Auto-process after adding&quot; box in Add Music starts ticked. You can still change it there each time.">
                 <Toggle on={config.autoProcess} onChange={set("autoProcess")} />
               </SettingRow>
 
@@ -815,14 +791,6 @@ const SettingsView = ({ onAddMusic }) => {
                   </div>
                 )
               })}
-            </div>
-          )}
-
-          {section === "appearance" && (
-            <div style={{ maxWidth: isMobile ? '100%' : 600 }}>
-              <SettingRow label="Use Tweaks panel" hint="Toggle the live tweaks panel from the toolbar.">
-                <span style={{ fontSize: 12, color: "var(--ink-3)" }}>Available via the Tweaks toggle in the toolbar.</span>
-              </SettingRow>
             </div>
           )}
 

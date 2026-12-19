@@ -224,7 +224,7 @@ export async function hasEmbeddedArt(filePath: string): Promise<boolean> {
   try {
     if (ext === 'flac') return (await extractAllFlacArt(filePath)).length > 0
     if (ext === 'mp3') return (await extractAllMp3Art(filePath)).length > 0
-    // OGG/M4A/WAV: skip art check for now
+    // OGG and M4A art is not checked yet (see ROADMAP.md); count it as present
     return true
   } catch {
     return false

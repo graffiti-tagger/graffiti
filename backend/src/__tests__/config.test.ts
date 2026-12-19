@@ -27,7 +27,7 @@ describe('config — readConfig', () => {
     assert.ok(cfg.libraryPath, 'libraryPath should have a default')
     assert.ok(cfg.inboxPath, 'inboxPath should have a default')
     assert.ok(cfg.bins.metaflac, 'bins.metaflac should have a default')
-    assert.equal(cfg.autoProcess, true)
+    assert.equal(cfg.autoProcess, false)
     assert.equal(cfg.batchFlac, true)
     assert.equal(cfg.replaygainStandard, 'r128')
     assert.equal(cfg.acoustidConfidenceThreshold, 0.85)
@@ -40,6 +40,27 @@ describe('config — readConfig', () => {
     assert.equal(cfg.libraryPath, '/custom/music')
     assert.equal(cfg.batchFlac, false)
     // defaults for unset keys are preserved
+    assert.equal(cfg.autoProcess, false)
+  })
+})
+
+// Automatic modes are opt-in (see CONTRIBUTING.md). A saved opt-in must
+// survive any change to these defaults.
+describe('config — automatic modes', () => {
+  test('are off by default', async () => {
+    await rm(join(tmpDir, 'config.json'), { force: true })
+    const cfg = await readConfig()
+    assert.equal(cfg.watchFolders, false)
+    assert.equal(cfg.autoProcess, false)
+  })
+
+  test('stay on in a saved config that turned them on', async () => {
+    await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
+      watchFolders: true,
+      autoProcess: true,
+    }))
+    const cfg = await readConfig()
+    assert.equal(cfg.watchFolders, true)
     assert.equal(cfg.autoProcess, true)
   })
 })
@@ -110,5 +131,21 @@ describe('config — writeConfig / round-trip', () => {
     } finally {
       process.env.GT_CONFIG_DIR = tmpDir
     }
+  })
+})
+
+describe('config — removed settings', () => {
+  test('an old config with removed keys still loads, without those keys', async () => {
+    await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
+      libraryPath: '/old/music',
+      backupPath: '/old/backup',
+      sanitizeChars: false,
+      musicbrainz: { server: 'mb.local', port: 5000, username: 'u', password: 'p', acoustidUserKey: 'k', submitFingerprints: true },
+    }))
+    const cfg = await readConfig() as unknown as Record<string, unknown>
+    assert.equal(cfg.libraryPath, '/old/music')
+    assert.ok(!('backupPath' in cfg))
+    assert.ok(!('sanitizeChars' in cfg))
+    assert.deepEqual(cfg.musicbrainz, { username: 'u', password: 'p', acoustidUserKey: 'k' })
   })
 })

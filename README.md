@@ -2,9 +2,9 @@
 
 ![Graffiti Tagger Logo](graffiti-tagger.png)
 
-**Self-hosted music library management with automatic metadata tagging.**
+**Self-hosted music library management. You manage your tags; MusicBrainz and AcoustID help when you ask them to.**
 
-Add music, fingerprint it, pull accurate tags from MusicBrainz, review anything ambiguous, and commit clean files to your library. All in one workflow. Has a very modern web-based user interface.
+Add music, fingerprint it, look it up on MusicBrainz, review the result, and commit clean files to your library. All in one workflow. Your tags stay the source of truth: MusicBrainz is a helper, not the target. Has a very modern web-based user interface.
 
 ---
 
@@ -12,7 +12,7 @@ Add music, fingerprint it, pull accurate tags from MusicBrainz, review anything 
 
 Most music taggers make you do the work. Graffiti Tagger runs an automated pipeline that handles the tedious parts and only asks for your input when it genuinely needs it.
 
-Drop in a file, a ZIP, or a Bandcamp link. The pipeline checks file integrity, identifies tracks by acoustic fingerprint, looks up metadata from MusicBrainz, flags duplicates, and embeds cover art. If there's only one confident match, it applies tags automatically. If there are multiple candidates or gaps in the data, it surfaces a review screen so you can pick the right release and adjust anything before it touches your files.
+Drop in a file, a ZIP, or a Bandcamp link. The pipeline checks file integrity, identifies tracks by acoustic fingerprint, looks up metadata from MusicBrainz, flags duplicates, and embeds cover art. If there's one confident match, it fills in tags the file is missing (it doesn't replace ones you already have) and writes the MusicBrainz and AcoustID IDs. If there are multiple candidates or gaps in the data, it surfaces a review screen so you can pick the right release and adjust anything before it touches your files.
 
 The dashboard gives you library health at a glance — incomplete metadata, suspicious tags, format breakdown, genre distribution, catalog timeline, with one-click fixes for common issues.
 
@@ -22,15 +22,14 @@ The dashboard gives you library health at a glance — incomplete metadata, susp
 
 - **Three ways to add music** — paste a URL (Bandcamp, direct CDN links, ZIP archives), upload from your machine, or browse a server-side inbox folder
 - **Acoustic fingerprinting** via Chromaprint/AcoustID — identifies tracks even without any existing tags
-- **MusicBrainz lookup** — pulls authoritative artist, album, release, and track metadata
+- **MusicBrainz lookup** — suggests artist, album, release, and track metadata for you to accept or ignore
 - **Cover art detection and embedding**
 - **Duplicate detection** — flags tracks already in your library before tagging
 - **Per-track tag editing** — review and override any field before writing
 - **Tag policy configuration** — mark fields as mandatory, optional, or ignored to match your standards
 - **Library browser** — tree view (artist → album → track) and grid view with cover art
-- **Library health reports** — albums with missing or suspect metadata, with suggested fixes
-- **Format support** — FLAC, MP3, M4A, OGG, WAV, AIFF, AAC
-- **Graffiti-inspired UI** — customizable visual intensity, accent colors, and density
+- **Library health reports** — albums missing the tags you marked mandatory, with suggested fixes
+- **Format support** — FLAC, MP3, M4A, OGG
 
 ---
 
@@ -137,13 +136,12 @@ Under **Settings** you can:
 - Configure paths to your CLI tools (if not on `$PATH`)
 - Set tag policies — which fields are mandatory vs. optional
 - Adjust library and inbox paths
-- Tune the visual theme (intensity, accent color, density)
 
 ---
 
 ## Configuration
 
-Settings (tag policies, tool paths, library and inbox paths) are stored in `config.json` in the `/config` volume and are editable through the UI. The library index (SQLite) lives in the `/data` volume. Environment variables `GT_LIBRARY_PATH`, `GT_INBOX_PATH` and `GT_BACKUP_PATH` set the initial path defaults. `PUID`/`PGID` (and optional `UMASK`) make the app run as that user/group so files written to `/music` and `/inbox` have the right ownership for other services; `/config` and `/data` are chowned to match on start.
+Settings (tag policies, tool paths, library and inbox paths) are stored in `config.json` in the `/config` volume and are editable through the UI. The library index (SQLite) lives in the `/data` volume. Environment variables `GT_LIBRARY_PATH` and `GT_INBOX_PATH` set the initial path defaults. `PUID`/`PGID` (and optional `UMASK`) make the app run as that user/group so files written to `/music` and `/inbox` have the right ownership for other services; `/config` and `/data` are chowned to match on start.
 
 ---
 
@@ -184,11 +182,10 @@ Every endpoint takes audio file paths, not folders. Only `process` streams progr
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/inbox/process` `{paths, autoProcess?}` | Run the processing pipeline (SSE) |
+| `POST /api/inbox/process` `{paths}` | Run the processing pipeline (SSE) |
 | `POST /api/inbox/apply-tags` `{path, tags}` | Write tags to an inbox file |
 | `POST /api/inbox/replaygain` `{paths}` | Compute ReplayGain |
 | `POST /api/inbox/promote` `{paths}` | Move files into the library |
-| `POST /api/inbox/cluster` `{paths, folderName}` | Group files into a folder |
 
 ### Use case 3: Keep the library index and quality up to date
 
@@ -212,19 +209,14 @@ curl http://localhost:3001/api/library/tree                # artist → album �
 curl "http://localhost:3001/api/tags?path=/music/A/B/01.flac"
 curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
   "http://localhost:3001/api/tags?path=/music/A/B/01.flac"
-curl -X POST -H 'Content-Type: application/json' \
-  -d '{"paths":["/music/A/B/01.flac"]}' http://localhost:3001/api/library/tag-status
 ```
 
 ### Use case 5: Metadata lookups and cover art
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/library/identify` `{paths}` | Identify tracks by AcoustID fingerprint |
 | `POST /api/library/musicbrainz/search` `{artist?, album?}` | Search MusicBrainz releases |
 | `POST /api/library/musicbrainz/release-tracklist` `{releaseId}` | Fetch a release tracklist |
-| `POST /api/library/musicbrainz/apply-from-release` `{paths, releaseId}` | Apply a release's tags |
-| `GET /api/fingerprint?path=` / `POST /api/fingerprint/batch` `{paths}` | Chromaprint fingerprints |
 | `GET /api/art?path=` / `GET /api/art/list?folder=` | Read embedded or folder cover art |
 | `GET /api/art/fetch?releaseId=&releaseGroupId=&size=` | Fetch front cover from the Cover Art Archive (release, then release group); returns the image. Embed it via `POST /api/art/embed` |
 | `POST /api/art/embed`, `DELETE /api/art/embed` `{trackPaths}` | Embed or remove cover art |

@@ -25,7 +25,6 @@ html, body, #root {
   --cyan: oklch(0.82 0.18 210);
   --yellow: oklch(0.92 0.2 95);
   --orange: oklch(0.78 0.2 45);
-  --hero: var(--pink);
 
   /* Type — readable first, terminal only where it adds value */
   --f-marker: "Permanent Marker", cursive;
@@ -33,11 +32,6 @@ html, body, #root {
   --f-ui: "Inter", system-ui, -apple-system, sans-serif;
   --f-mono: "JetBrains Mono", "SFMono-Regular", "Menlo", monospace;
 }
-
-/* Theme: re-bind --pink to chosen accent so existing references re-theme */
-html[data-accent="pink"]  { --pink: oklch(0.72 0.25 0); }
-html[data-accent="green"] { --pink: oklch(0.85 0.25 145); }
-html[data-accent="cyan"]  { --pink: oklch(0.82 0.18 210); }
 
 * { box-sizing: border-box; }
 body { margin: 0; font-family: var(--f-ui); color: var(--ink); background: var(--bg-0); -webkit-font-smoothing: antialiased; font-size: 13px; }
@@ -54,7 +48,7 @@ body { margin: 0; font-family: var(--f-ui); color: var(--ink); background: var(-
 }
 
 /* ============================================================
-   Stickers + tape — used sparingly
+   Stickers — used sparingly
    ============================================================ */
 .sticker {
   display: inline-flex; align-items: center; gap: 6px;
@@ -73,20 +67,6 @@ body { margin: 0; font-family: var(--f-ui); color: var(--ink); background: var(-
 .sticker.pink { background: var(--pink); color: oklch(0.15 0 0); border-color: oklch(0.15 0 0); }
 .sticker.green { background: var(--green); color: oklch(0.15 0 0); border-color: oklch(0.15 0 0); }
 .sticker.cyan { background: var(--cyan); color: oklch(0.15 0 0); border-color: oklch(0.15 0 0); }
-
-.tape {
-  display: inline-block;
-  padding: 3px 14px;
-  background: oklch(0.92 0.13 95 / 0.9);
-  color: oklch(0.2 0 0);
-  font-family: var(--f-ui);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  transform: rotate(-1.5deg);
-  box-shadow: 0 2px 6px oklch(0 0 0 / 0.5);
-}
 
 /* ============================================================
    Buttons / chrome
@@ -193,39 +173,10 @@ select.field { appearance: none; background-image: url("data:image/svg+xml;utf8,
 ::selection { background: var(--pink); color: oklch(0.1 0 0); }
 
 /* ============================================================
-   Tweaks: graffiti intensity
+   Tables: compact rows everywhere
    ============================================================ */
-html[data-vibe="subtle"] .sticker {
-  transform: rotate(0deg) !important;
-  box-shadow: none !important;
-  border-width: 1px !important;
-  background: var(--bg-2) !important;
-  color: var(--ink-2) !important;
-}
-html[data-vibe="subtle"] .tape {
-  transform: rotate(0deg) !important;
-  box-shadow: none !important;
-  background: var(--bg-3) !important;
-  color: var(--ink-2) !important;
-}
-html[data-vibe="subtle"] .wordmark {
-  font-family: var(--f-display) !important;
-  text-shadow: none !important;
-  transform: rotate(0deg) !important;
-  letter-spacing: 0.04em !important;
-}
-html[data-vibe="heavy"] .sticker { transform: rotate(-4deg) scale(1.04); }
-html[data-vibe="heavy"] .tape { transform: rotate(-3deg); }
-html[data-vibe="heavy"] .wordmark {
-  text-shadow: 3px 3px 0 oklch(0 0 0), -2px 2px 0 var(--cyan), 0 0 28px var(--pink) !important;
-}
-
-/* density */
-html[data-density="compact"] table td,
-html[data-density="compact"] table th { padding: 3px 10px !important; font-size: 12px; }
-html[data-density="roomy"] table td,
-html[data-density="roomy"] table th { padding: 11px 12px !important; }
-
+table td,
+table th { padding: 3px 10px; font-size: 12px; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes indeterminate { 0% { left: -45%; width: 45%; } 100% { left: 100%; width: 45%; } }

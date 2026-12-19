@@ -2,7 +2,6 @@ import Fastify from 'fastify'
 import cors from '@fastify/cors'
 import fastifyStatic from '@fastify/static'
 import fs from 'fs/promises'
-import os from 'os'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import {
@@ -17,12 +16,13 @@ import { getVersion } from './version.js'
 import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
 import { initDrivers, driverFor } from './drivers/index.js'
 import { CliTagDriver } from './drivers/CliTagDriver.js'
-import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagGroup, deleteTagGroup, upsertTagVocabularyValue, deleteTagVocabularyValue } from './db.js'
+import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagVocabularyValue } from './db.js'
 import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
 import { toFileKeys, toLogicalTags } from './tagKeys.js'
-import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js'
+import { generateFingerprint } from './fingerprint.js'
+import { isSupportedAudio, SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
@@ -32,7 +32,7 @@ import { auditTags } from './pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from './pipeline/organizeLibrary.js'
 import { startBatchJob, waitForBatchJob, snapshotJob, listBatchJobs, getBatchJob, dismissBatchJob } from './batch.js'
 import { computeHealth } from './pipeline/health.js'
-import { lookupAcoustID, submitAcoustID, batchSubmitAcoustID, getSubmissionStatus, listAcoustIDsByMbid } from './pipeline/acoustid.js'
+import { lookupAcoustID, batchSubmitAcoustID, getSubmissionStatus, listAcoustIDsByMbid } from './pipeline/acoustid.js'
 import { ACOUSTID_APP_KEY } from './constants.js'
 import { fetchReleaseTracklist, lookupRecording, lookupReleasesText } from './pipeline/musicbrainz.js'
 import { fetchCoverArt } from './pipeline/coverart.js'
@@ -56,7 +56,7 @@ async function start() {
   setLogLevel(config.logLevel)
   log.info('system', `Graffiti ${getVersion()} started`, { details: {
     uid: process.getuid?.(), gid: process.getgid?.(), groups: process.getgroups?.(),
-    library: config.libraryPath, inbox: config.inboxPath, backup: config.backupPath, logLevel: getLogLevel(),
+    library: config.libraryPath, inbox: config.inboxPath, logLevel: getLogLevel(),
   } })
   for (const p of await folderProblems(config)) log.error('system', p.problem, { path: p.path })
 
@@ -135,8 +135,8 @@ async function start() {
     initDrivers(req.body.bins)
     setLogLevel(req.body.logLevel)
     if (before.logLevel !== req.body.logLevel && isLogLevel(req.body.logLevel)) log.info('settings', `Log level set to ${req.body.logLevel}`)
-    if (['libraryPath', 'inboxPath', 'backupPath'].some(k => before[k as keyof Config] !== req.body[k as keyof Config])) {
-      log.info('settings', 'Folders changed', { details: { library: req.body.libraryPath, inbox: req.body.inboxPath, backup: req.body.backupPath } })
+    if (['libraryPath', 'inboxPath'].some(k => before[k as keyof Config] !== req.body[k as keyof Config])) {
+      log.info('settings', 'Folders changed', { details: { library: req.body.libraryPath, inbox: req.body.inboxPath } })
       for (const p of await folderProblems(req.body)) log.error('settings', p.problem, { path: p.path })
     }
     reply.code(204).send()
@@ -373,12 +373,12 @@ async function start() {
 
   // --- Runtime tag schema management ---
 
-  app.put<{ Body: { key: string; label: string; group: string; sortOrder?: number; coreField?: boolean; gridDefault?: boolean; readOnly?: boolean; placeholder?: string | null; multi?: { vorbis: boolean; id3: boolean; mp4: boolean }; standard?: { vorbis: boolean; id3: boolean; mp4: boolean }; nativeKey?: { vorbis: string; id3: string; mp4: string }; notes?: string } }>('/api/tags/schema/definitions', async (req, reply) => {
+  app.put<{ Body: { key: string; label: string; group: string; sortOrder?: number; coreField?: boolean; gridDefault?: boolean; readOnly?: boolean; placeholder?: string | null; notes?: string } }>('/api/tags/schema/definitions', async (req, reply) => {
     const b = req.body
     if (!b?.key || !b?.label || !b?.group) return reply.code(400).send({ error: 'key, label, group required' })
     if (!getTagSchema(getDb()).groups.some(g => g.key === b.group)) return reply.code(400).send({ error: `unknown group "${b.group}"` })
     try {
-      upsertTagDefinition(getDb(), { key: b.key, label: b.label, group: b.group, sortOrder: b.sortOrder, coreField: b.coreField, gridDefault: b.gridDefault, readOnly: b.readOnly, placeholder: b.placeholder, multi: b.multi, standard: b.standard, nativeKey: b.nativeKey, notes: b.notes })
+      upsertTagDefinition(getDb(), { key: b.key, label: b.label, group: b.group, sortOrder: b.sortOrder, coreField: b.coreField, gridDefault: b.gridDefault, readOnly: b.readOnly, placeholder: b.placeholder, notes: b.notes })
     } catch (e) {
       if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
       throw e
@@ -395,33 +395,10 @@ async function start() {
     reply.code(204).send()
   })
 
-  app.put<{ Body: { key: string; label: string; sortOrder?: number } }>('/api/tags/schema/groups', async (req, reply) => {
-    const b = req.body
-    if (!b?.key || !b?.label) return reply.code(400).send({ error: 'key, label required' })
-    upsertTagGroup(getDb(), { key: b.key, label: b.label, sortOrder: b.sortOrder })
-    reply.code(204).send()
-  })
-
-  app.delete<{ Body: { key: string } }>('/api/tags/schema/groups', async (req, reply) => {
-    if (!req.body?.key) return reply.code(400).send({ error: 'key required' })
-    try { deleteTagGroup(getDb(), req.body.key) } catch (e) {
-      if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
-      throw e
-    }
-    reply.code(204).send()
-  })
-
   app.put<{ Body: { vocabKey: string; value: string } }>('/api/tags/schema/vocabularies', async (req, reply) => {
     const b = req.body
     if (!b?.vocabKey || !b?.value) return reply.code(400).send({ error: 'vocabKey, value required' })
     upsertTagVocabularyValue(getDb(), b.vocabKey, b.value)
-    reply.code(204).send()
-  })
-
-  app.delete<{ Body: { vocabKey: string; value: string } }>('/api/tags/schema/vocabularies', async (req, reply) => {
-    const b = req.body
-    if (!b?.vocabKey || !b?.value) return reply.code(400).send({ error: 'vocabKey, value required' })
-    deleteTagVocabularyValue(getDb(), b.vocabKey, b.value)
     reply.code(204).send()
   })
 
@@ -465,8 +442,6 @@ async function start() {
     const config = await readConfig()
     if (!config.inboxPath) return reply.code(400).send({ error: 'inboxPath not configured' })
 
-    const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a', '.aac', '.wav', '.aiff'])
-
     interface InboxEntry {
       name: string; path: string; type: 'file' | 'dir'; ext?: string; children?: InboxEntry[]
     }
@@ -483,9 +458,8 @@ async function start() {
           const children = await walk(fullPath)
           if (children.length) result.push({ name: e.name, path: fullPath, type: 'dir', children })
         } else {
-          const ext = path.extname(e.name).toLowerCase()
-          if (AUDIO_EXTS.has(ext))
-            result.push({ name: e.name, path: fullPath, type: 'file', ext: ext.slice(1) })
+          if (isSupportedAudio(e.name))
+            result.push({ name: e.name, path: fullPath, type: 'file', ext: path.extname(e.name).toLowerCase().slice(1) })
         }
       }
       return result.sort((a, b) => {
@@ -495,20 +469,6 @@ async function start() {
     }
 
     return { inboxPath: config.inboxPath, entries: await walk(config.inboxPath) }
-  })
-
-  app.post<{ Body: { paths: string[]; folderName: string } }>('/api/inbox/cluster', async (req, reply) => {
-    const { paths: filePaths, folderName } = req.body
-    if (!filePaths?.length || !folderName?.trim()) return reply.code(400).send({ error: 'paths and folderName required' })
-    const config = await readConfig()
-    const destDir = path.join(config.inboxPath, folderName.trim())
-    await fs.mkdir(destDir, { recursive: true })
-    const results = await Promise.allSettled(
-      filePaths.map(p => fs.rename(p, path.join(destDir, path.basename(p))))
-    )
-    const failed = results.filter(r => r.status === 'rejected') as PromiseRejectedResult[]
-    if (failed.length) return reply.code(500).send({ error: `Failed to move ${failed.length} file(s): ${failed[0].reason?.message}` })
-    reply.code(204).send()
   })
 
   // --- Inbox ingest ---
@@ -531,6 +491,7 @@ async function start() {
 
     const sendAndLog = (event: IngestEvent) => {
       if (event.phase === 'done') log.info('ingest', `Downloaded ${event.files.length} file(s) to the inbox`, { details: { url, files: event.files } })
+      if (event.phase === 'warning') log.warn('ingest', event.message, { details: { url } })
       if (event.phase === 'error') log.error('ingest', `Download failed: ${event.message}`, { details: { url } })
       send(event)
     }
@@ -539,7 +500,10 @@ async function start() {
       log.info('ingest', 'Downloading to the inbox', { details: { url } })
       await downloadUrlToInbox(url, config.inboxPath, sendAndLog)
     } catch (err: unknown) {
-      sendAndLog({ phase: 'error', message: (err as Error).message })
+      if (err instanceof UnsupportedFormatError) {
+        log.warn('ingest', `Download refused: ${err.message}`, { details: { url } })
+        send({ phase: 'error', message: err.message })
+      } else sendAndLog({ phase: 'error', message: (err as Error).message })
     } finally {
       if (!raw.writableEnded) raw.end()
     }
@@ -549,27 +513,33 @@ async function start() {
     const config = await readConfig()
     const files: string[] = []
     const errors: string[] = []
+    // Files left out on purpose (unsupported formats, zip limits); the rest went in
+    const warnings: string[] = []
 
     for await (const part of req.parts()) {
       if (part.type !== 'file') continue
       const ext = path.extname(part.filename).toLowerCase()
       try {
         if (ext === '.zip') {
-          const extracted = await saveUploadedZip(part.file, config.inboxPath, () => {})
+          const extracted = await saveUploadedZip(part.file, config.inboxPath, e => {
+            if (e.phase === 'warning') warnings.push(`${part.filename}: ${e.message}`)
+          })
           files.push(...extracted)
         } else {
           const saved = await saveUploadedFile(part.file, part.filename, config.inboxPath)
           if (saved) files.push(saved)
-          else { await part.file.resume(); errors.push(`${part.filename}: unsupported type`) }
+          else { await part.file.resume(); warnings.push(unsupportedFormatMessage(part.filename)) }
         }
       } catch (e: unknown) {
-        errors.push(`${part.filename}: ${(e as Error).message}`)
+        if (e instanceof UnsupportedFormatError) warnings.push(`${part.filename}: ${e.message}`)
+        else errors.push(`${part.filename}: ${(e as Error).message}`)
       }
     }
 
     if (files.length) log.info('ingest', `Uploaded ${files.length} file(s) to the inbox`, { details: { files } })
+    for (const w of warnings) log.warn('ingest', `Upload: ${w}`)
     for (const e of errors) log.error('ingest', `Upload failed: ${e}`)
-    return { files, errors }
+    return { files, errors, warnings }
   })
 
   // --- Inbox tag application ---
@@ -598,8 +568,8 @@ async function start() {
 
   // --- Inbox processing pipeline ---
 
-  app.post<{ Body: { paths: string[]; autoProcess?: boolean } }>('/api/inbox/process', async (req, reply) => {
-    const { paths, autoProcess } = req.body
+  app.post<{ Body: { paths: string[] } }>('/api/inbox/process', async (req, reply) => {
+    const { paths } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
 
     reply.hijack()
@@ -615,10 +585,7 @@ async function start() {
     }
 
     try {
-      const config = await readConfig()
-      // Per-session autoProcess override
-      const effectiveConfig = autoProcess !== undefined ? { ...config, autoProcess } : config
-      await processFiles(paths, effectiveConfig, send)
+      await processFiles(paths, await readConfig(), send)
     } catch (err: unknown) {
       send({ path: '', phase: 'error', error: (err as Error).message })
     } finally {
@@ -684,73 +651,6 @@ async function start() {
       else log.info('replaygain', rgSummary)
     })()
     return { ok: true, total }
-  })
-
-  // Identify library tracks: fingerprint → AcoustID → MusicBrainz → write tags → rescan
-  // Identify library tracks: fingerprint → AcoustID lookup → write acoustid_id tag → rescan
-  // Check which tag groups are fully present across a set of paths
-  app.post<{ Body: { paths: string[] } }>('/api/library/tag-status', async (req, reply) => {
-    const { paths: filePaths } = req.body
-    if (!filePaths?.length) return { rg: false, acoustid: false, mb: false }
-    const db = getDb()
-    const placeholders = filePaths.map(() => '?').join(',')
-    const rows = db.prepare(`SELECT path, tags_json FROM tracks WHERE path IN (${placeholders})`).all(...filePaths) as { path: string; tags_json: string }[]
-    // Only consider paths that exist in the DB
-    const found = new Map(rows.map(r => [r.path, JSON.parse(r.tags_json || '{}') as Record<string, unknown>]))
-    const allHave = (key: string) => filePaths.every(p => {
-      const tags = found.get(p)
-      return tags && tags[key] != null && tags[key] !== ''
-    })
-    return {
-      rg:      allHave('replaygain_track_gain'),
-      acoustid: allHave('acoustid_id'),
-      mb:      ['musicbrainz_recordingid', 'musicbrainz_releaseid', 'musicbrainz_artistid',
-                'musicbrainz_releasegroupid', 'musicbrainz_releasetrackid'].every(k => allHave(k)),
-    }
-  })
-
-  // Identify: fingerprint → AcoustID lookup → write acoustid_id tag → rescan
-  app.post<{ Body: { paths: string[] } }>('/api/library/identify', async (req, reply) => {
-    const { paths: filePaths } = req.body
-    if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
-    const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
-    try {
-      const config = await readConfig()
-      const userKey = config.musicbrainz?.acoustidUserKey ?? ''
-      const canSubmit = !!(userKey && config.musicbrainz?.submitFingerprints)
-      const matchedPaths: string[] = []
-      const submittedPaths: string[] = []
-      const unmatchedPaths: string[] = []
-      for (const filePath of filePaths) {
-        const fp = await generateFingerprint(filePath, config.bins.fpcalc)
-        const matches = await lookupAcoustID(fp.fingerprint, fp.duration, ACOUSTID_APP_KEY)
-        if (matches.length) {
-          const driver = driverFor(filePath)
-          const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
-          await driver.writeTags(filePath, { ...existing as Record<string, string>, acoustid_id: matches[0].acoustidId })
-          await rescanFile(filePath, driver)
-          matchedPaths.push(filePath)
-        } else if (canSubmit) {
-          await submitAcoustID(fp.fingerprint, fp.duration, ACOUSTID_APP_KEY, userKey).catch(e =>
-            log.warn('acoustid', `AcoustID submission failed: ${e.message}`, { path: filePath })
-          )
-          submittedPaths.push(filePath)
-        } else {
-          unmatchedPaths.push(filePath)
-        }
-        await sleep(400)
-      }
-      return {
-        ok: true,
-        matched:  matchedPaths.length,
-        submitted: submittedPaths.length,
-        unmatchedPaths,
-        hasUserKey: !!userKey,
-      }
-    } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
-    }
   })
 
   // AcoustID submit: batch-fingerprint paths, submit to AcoustID, store submission IDs in the
@@ -919,110 +819,6 @@ async function start() {
     }
   })
 
-  // MusicBrainz apply: write the user-chosen release ID to each path.
-  // allPaths + releaseId are optional: when provided, any path not covered by
-  // assignments is position-matched against the release tracklist as a fallback.
-  app.post<{ Body: {
-    assignments: Array<{ path: string; acoustidId: string; recordingId: string; artistId: string; releaseId: string; releaseGroupId: string; releaseTrackId: string }>
-    allPaths?: string[]
-    releaseId?: string
-  } }>('/api/library/musicbrainz/apply', async (req, reply) => {
-    const { assignments, allPaths, releaseId } = req.body
-    if (!assignments?.length) { reply.code(400); return { error: 'assignments required' } }
-    try {
-      const config = await readConfig()
-      const creds = config.musicbrainz?.username
-        ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-        : undefined
-      const mbHeaders: Record<string, string> = {
-        'User-Agent': 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )',
-        Accept: 'application/json',
-      }
-      if (creds?.username && creds?.password) {
-        mbHeaders['Authorization'] = 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64')
-      }
-
-      // Always fetch the release when we have a releaseId — it's the single source
-      // of truth for releaseGroupId and track IDs. Some recordings appear on many
-      // releases so the per-recording lookup may not include this specific release,
-      // leaving releaseGroupId/releaseTrackId empty in the assignment data.
-      type ReleaseTrack = { recordingId: string; trackId: string }
-      let releaseTracks: ReleaseTrack[] = []
-      let releaseArtistId = ''
-      let releaseGroupId = ''
-
-      if (releaseId) {
-        const res = await fetch(
-          `https://musicbrainz.org/ws/2/release/${releaseId}?inc=recordings+artist-credits+release-groups&fmt=json`,
-          { headers: mbHeaders }
-        )
-        if (res.ok) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const rel = await res.json() as any
-          const ac = rel['artist-credit'] ?? []
-          releaseArtistId = (ac.find((x: unknown) => typeof x !== 'string') as { artist?: { id: string } } | undefined)?.artist?.id ?? ''
-          releaseGroupId = rel['release-group']?.id ?? ''
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          releaseTracks = (rel.media ?? []).flatMap((m: any) =>
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (m.tracks ?? []).map((t: any) => ({ recordingId: t.recording?.id ?? '', trackId: t.id ?? '' }))
-          )
-        }
-      }
-
-      const matchedPaths = new Set(assignments.map(a => a.path))
-      const unmatchedPaths = (allPaths ?? []).filter(p => !matchedPaths.has(p))
-
-      // Build a map from recordingId → trackId using the release tracklist so matched
-      // files can get their correct track ID even if the recording lookup missed it.
-      const trackIdByRecording = new Map(releaseTracks.map(t => [t.recordingId, t.trackId]))
-
-      // Write fingerprint-matched files
-      for (const { path: filePath, acoustidId, recordingId, artistId, releaseId: rid } of assignments) {
-        const pos = (allPaths ?? []).indexOf(filePath)
-        // Prefer the track ID from the release tracklist matched by recording ID;
-        // fall back to position when the AcoustID recording ID differs from the
-        // release's recording (re-recordings, merged MBIDs, alternate pressings).
-        const releaseTrackId = trackIdByRecording.get(recordingId) ?? releaseTracks[pos]?.trackId ?? ''
-        const driver = driverFor(filePath)
-        const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
-        await driver.writeTags(filePath, {
-          ...existing as Record<string, string>,
-          acoustid_id:                acoustidId,
-          musicbrainz_recordingid:    recordingId,
-          musicbrainz_releaseid:      rid,
-          musicbrainz_artistid:       artistId || releaseArtistId,
-          musicbrainz_releasegroupid: releaseGroupId,
-          musicbrainz_releasetrackid: releaseTrackId,
-        })
-        await rescanFile(filePath, driver)
-      }
-
-      // Write unmatched files using position in the full selection
-      for (const filePath of unmatchedPaths) {
-        const pos = (allPaths ?? []).indexOf(filePath)
-        const track = releaseTracks[pos]
-        if (!track || !releaseId) continue
-        const driver = driverFor(filePath)
-        const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
-        await driver.writeTags(filePath, {
-          ...existing as Record<string, string>,
-          musicbrainz_recordingid:    track.recordingId,
-          musicbrainz_releaseid:      releaseId,
-          musicbrainz_artistid:       releaseArtistId,
-          musicbrainz_releasegroupid: releaseGroupId,
-          musicbrainz_releasetrackid: track.trackId,
-        })
-        await rescanFile(filePath, driver)
-      }
-
-      return { ok: true }
-    } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
-    }
-  })
-
   // MusicBrainz text search: query by artist + album name
   app.post<{ Body: { artist?: string; album?: string } }>('/api/library/musicbrainz/search', async (req, reply) => {
     const { artist, album } = req.body
@@ -1054,63 +850,6 @@ async function start() {
       const release = await fetchReleaseTracklist(releaseId, creds)
       const assignments = files?.length ? matchFilesToTracks(files, release.tracks) : {}
       return { ...release, assignments }
-    } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
-    }
-  })
-
-  // MusicBrainz apply-from-release: write a release's IDs to files, matching each file to
-  // its track by recording, disc/track number or unique title. Files that can't be matched
-  // get only the release-level IDs and are reported in `unmatched`.
-  app.post<{ Body: { paths: string[]; releaseId: string } }>('/api/library/musicbrainz/apply-from-release', async (req, reply) => {
-    const { paths: filePaths, releaseId } = req.body
-    if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
-    if (!releaseId) { reply.code(400); return { error: 'releaseId required' } }
-    try {
-      const config = await readConfig()
-      const creds = config.musicbrainz?.username
-        ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-        : undefined
-      const release = await fetchReleaseTracklist(releaseId, creds)
-      if (!release.releaseGroupId) console.warn(`apply-from-release: release ${releaseId} has no release-group id in API response`)
-
-      const first = (v: unknown) => String(Array.isArray(v) ? (v[0] ?? '') : (v ?? ''))
-      const existingByPath = new Map<string, Record<string, string>>()
-      for (const p of filePaths) {
-        const existing = await driverFor(p).readTags(p).catch(() => ({}) as Record<string, string>)
-        existingByPath.set(p, existing as Record<string, string>)
-      }
-      const assignments = matchFilesToTracks(filePaths.map(p => {
-        const t = existingByPath.get(p) as Record<string, unknown>
-        return {
-          path: p,
-          tracknumber: first(t.tracknumber),
-          discnumber: first(t.discnumber),
-          title: first(t.title),
-          recordingId: first(t.musicbrainz_recordingid) || undefined,
-        }
-      }), release.tracks)
-
-      const unmatched: string[] = []
-      for (const p of filePaths) {
-        const index = assignments[p]
-        const track = index == null ? undefined : release.tracks[index]
-        if (!track) unmatched.push(p)
-        const ids: Record<string, string> = {
-          musicbrainz_releaseid:      releaseId,
-          musicbrainz_artistid:       release.artistId,
-          musicbrainz_releasegroupid: release.releaseGroupId,
-        }
-        if (track) {
-          ids.musicbrainz_recordingid = track.recordingId
-          ids.musicbrainz_releasetrackid = track.trackId
-        }
-        const driver = driverFor(p)
-        await driver.writeTags(p, { ...existingByPath.get(p), ...ids })
-        await rescanFile(p, driver)
-      }
-      return { ok: true, unmatched }
     } catch (err: unknown) {
       reply.code(500)
       return { error: (err as Error).message }
@@ -1381,32 +1120,6 @@ async function start() {
     reply.code(204).send()
   })
 
-  // --- Fingerprints ---
-
-  app.get<{ Querystring: { path: string } }>('/api/fingerprint', async (req, reply) => {
-    const { path: filePath } = req.query
-    if (!filePath) return reply.code(400).send({ error: 'path required' })
-    const config = await readConfig()
-    try {
-      return await generateFingerprint(filePath, config.bins.fpcalc)
-    } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
-    }
-  })
-
-  app.post<{ Body: { paths: string[] } }>('/api/fingerprint/batch', async (req, reply) => {
-    const { paths } = req.body
-    if (!paths?.length) return reply.code(400).send({ error: 'paths required' })
-    const config = await readConfig()
-    const resultMap = await generateFingerprintsBatch(paths, config.bins.fpcalc)
-    const results: Record<string, { duration: number; fingerprint: string } | { error: string }> = {}
-    for (const [p, r] of resultMap) {
-      results[p] = r instanceof Error ? { error: r.message } : r
-    }
-    return results
-  })
-
   // --- Library ---
 
   app.get('/api/library/rebuild/status', async () => rebuildStatus)
@@ -1495,51 +1208,11 @@ async function start() {
   })
 
   // --- Library album list (health rollup) ---
+  // Only the unhealthy rollup exists; the UI never asks for a full album list.
   app.get<{ Querystring: { unhealthy?: string } }>('/api/library/albums', async (req, reply) => {
-    const config = await readConfig()
-    const db = getDb()
-    if (req.query.unhealthy === '1') {
-      const rows = getUnhealthyAlbums(db)
-      return { albums: rows, total: rows.length }
-    }
-    // Full album list: group all tracks by albumartist + album
-    const rows = getAllTracks(db)
-    const byAlbum = new Map<string, {
-      albumartist: string; album: string; date: string | null; genre: string | null;
-      health_score: number; n_tracks: number; missing_cover: number;
-      missing_duration: number; missing_genre: number; missing_tracknumber: number;
-      missing_discnumber: number
-    }>()
-    for (const row of rows) {
-      const key = `${row.albumartist || row.artist}\u0000${row.album || 'Unknown Album'}`
-      const existing = byAlbum.get(key)
-      const hasCover = row.has_cover_art === 1
-      const score = computeHealth(row.tags_json, hasCover, config.tagSettings ?? {})
-      if (!existing) {
-        byAlbum.set(key, {
-          albumartist: row.albumartist || row.artist || 'Unknown Artist',
-          album: row.album || 'Unknown Album',
-          date: row.date ?? null,
-          genre: row.genre ?? null,
-          health_score: score,
-          n_tracks: 1,
-          missing_cover: hasCover ? 0 : 1,
-          missing_duration: row.duration == null ? 1 : 0,
-          missing_genre: row.genre == null ? 1 : 0,
-          missing_tracknumber: row.tracknumber == null ? 1 : 0,
-          missing_discnumber: row.discnumber == null ? 1 : 0,
-        })
-      } else {
-        existing.n_tracks++
-        existing.health_score = Math.min(existing.health_score, score)
-        if (!hasCover) existing.missing_cover++
-        if (row.duration == null) existing.missing_duration++
-        if (row.genre == null) existing.missing_genre++
-        if (row.tracknumber == null) existing.missing_tracknumber++
-        if (row.discnumber == null) existing.missing_discnumber++
-      }
-    }
-    return { albums: [...byAlbum.values()].sort((a, b) => a.health_score - b.health_score), total: byAlbum.size }
+    if (req.query.unhealthy !== '1') { reply.code(400); return { error: 'only ?unhealthy=1 is supported' } }
+    const rows = getUnhealthyAlbums(getDb())
+    return { albums: rows, total: rows.length }
   })
 
   app.get('/api/library/path-review', async () => ({ results: reviewLibraryPaths(await readConfig()) }))
@@ -1823,6 +1496,7 @@ async function start() {
     },
     (msg, err) => log.error('watcher', `${msg}: ${err}`),
     paths => log.info('watcher', `${paths.length} new file(s) in the inbox; starting a job`, { path: paths.length ? path.dirname(paths[0]) : null, details: { files: paths } }),
+    paths => log.warn('watcher', `${paths.length} file(s) in the inbox can't be tagged and were left alone. Graffiti tags ${SUPPORTED_FORMATS_TEXT}`, { path: path.dirname(paths[0]), details: { files: paths } }),
   )
 
   await app.listen({ port: PORT, host: '0.0.0.0' })

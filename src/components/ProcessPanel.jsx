@@ -149,7 +149,7 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
                 </span>
                 <span style={{ color: 'var(--ink-4)' }}>{step.label}</span>
                 {s.message && (
-                  <span style={{ color: s.status === 'error' ? 'var(--pink)' : s.status === 'warn' ? 'var(--yellow)' : 'var(--ink-5)' }}>
+                  <span style={{ color: s.status === 'error' ? 'var(--pink)' : s.status === 'warn' ? 'var(--yellow)' : 'var(--ink-4)' }}>
                     {s.message}
                   </span>
                 )}

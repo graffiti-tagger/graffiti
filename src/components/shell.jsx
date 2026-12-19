@@ -2,24 +2,10 @@ import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useAppVersion } from '../hooks/useAppVersion.js'
-import { lastSeenEventId, markerTone } from '../data/events.js'
+import { useEventMarker } from '../hooks/useEventMarker.js'
+import { navItems } from './navItems.js'
 
-// Errors or warnings logged since the user last opened Events
-const useEventMarker = () => {
-  const [tone, setTone] = React.useState(null)
-  React.useEffect(() => {
-    let cancelled = false
-    const check = () => fetch(`/api/events/summary?after=${lastSeenEventId()}`)
-      .then(r => r.json()).then(s => { if (!cancelled) setTone(markerTone(s)) }).catch(() => {})
-    check()
-    const id = setInterval(check, 30_000)
-    window.addEventListener('gt:events-seen', check)
-    return () => { cancelled = true; clearInterval(id); window.removeEventListener('gt:events-seen', check) }
-  }, [])
-  return tone
-}
-
-const Marker = ({ tone }) => tone ? (
+export const Marker = ({ tone }) => tone ? (
   <span title={tone === 'error' ? 'New errors in the event log' : 'New warnings in the event log'} style={{
     display: 'inline-block', width: 7, height: 7, borderRadius: '50%', marginLeft: 6, verticalAlign: 'middle',
     background: tone === 'error' ? 'var(--pink)' : 'var(--yellow)',
@@ -51,7 +37,7 @@ const DrawerVersion = () => {
   )
 }
 
-const NavDrawer = ({ items, active, onClose, pendingCount, onCommit, onAddMusic, navigate }) => (
+const NavDrawer = ({ items, onClose, pendingCount, onCommit, onAddMusic, navigate }) => (
   <>
     {/* Backdrop */}
     <div
@@ -90,10 +76,10 @@ const NavDrawer = ({ items, active, onClose, pendingCount, onCommit, onAddMusic,
             onClick={() => { navigate(it.path); onClose() }}
             style={{
               padding: '12px 20px',
-              fontSize: 13, fontWeight: it.id === active ? 700 : 500,
-              background: it.id === active ? 'var(--green)' : 'transparent',
-              color: it.id === active ? 'oklch(0.15 0 0)' : 'var(--ink-2)',
-              borderLeft: it.id === active ? '3px solid var(--ink)' : '3px solid transparent',
+              fontSize: 13, fontWeight: it.active ? 700 : 500,
+              background: it.active ? 'var(--green)' : 'transparent',
+              color: it.active ? 'oklch(0.15 0 0)' : 'var(--ink-2)',
+              borderLeft: it.active ? '3px solid var(--ink)' : '3px solid transparent',
               cursor: 'pointer',
               userSelect: 'none',
             }}
@@ -123,13 +109,7 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
   const [drawerOpen, setDrawerOpen] = React.useState(false)
   const eventMarker = useEventMarker()
 
-  const items = [
-    { id: "dashboard", label: "Dashboard", path: "/dashboard" },
-    { id: "tree",      label: "Library",   path: "/tree" },
-    { id: "grid",      label: "Grid",      path: "/grid" },
-    { id: "events",    label: "Events",    path: "/events", marker: active === "events" ? null : eventMarker },
-    { id: "settings",  label: "Settings",  path: "/settings" },
-  ]
+  const items = navItems(active, eventMarker)
 
   if (isMobile) {
     return (
@@ -169,7 +149,7 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
         </div>
         {drawerOpen && (
           <NavDrawer
-            items={items} active={active}
+            items={items}
             onClose={() => setDrawerOpen(false)}
             pendingCount={pendingCount} onCommit={onCommit} onAddMusic={onAddMusic}
             navigate={navigate}
@@ -196,11 +176,11 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
         {items.map(it => (
           <span key={it.id} onClick={() => navigate(it.path)} style={{
             padding: "6px 12px",
-            fontSize: 12, fontWeight: it.id === active ? 700 : 500,
-            background: it.id === active ? "var(--green)" : "transparent",
-            color: it.id === active ? "oklch(0.15 0 0)" : "var(--ink-2)",
-            border: it.id === active ? "1.5px solid var(--ink)" : "1.5px solid transparent",
-            boxShadow: it.id === active ? "2px 2px 0 var(--pink)" : "none",
+            fontSize: 12, fontWeight: it.active ? 700 : 500,
+            background: it.active ? "var(--green)" : "transparent",
+            color: it.active ? "oklch(0.15 0 0)" : "var(--ink-2)",
+            border: it.active ? "1.5px solid var(--ink)" : "1.5px solid transparent",
+            boxShadow: it.active ? "2px 2px 0 var(--pink)" : "none",
             cursor: "pointer",
           }}>{it.label}<Marker tone={it.marker} /></span>
         ))}

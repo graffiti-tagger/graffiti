@@ -2,6 +2,19 @@
 
 Thanks for wanting to help! A few ground rules keep things smooth for everyone.
 
+## What Graffiti is for
+
+Graffiti helps you manage your own tags, with optional help from sources like MusicBrainz and AcoustID. The user is in the driver's seat. MusicBrainz has its own editorial rules, and they don't always match what a user wants: MusicBrainz lists the White Album as *The Beatles*, its official title, while many people prefer to tag it *The White Album*. Both are fine. Graffiti should never treat the user's choice as an error.
+
+Check your PR against these rules:
+
+- **The user's tags are the source of truth.** MusicBrainz and AcoustID are helpers that suggest tags. They are never the authority.
+- **Health means missing mandatory tags.** The user chooses which tags are mandatory (Settings → Tag policy). A tag that differs from MusicBrainz is not a health problem. If we ever show "differs from MusicBrainz" as a problem, it is behind a setting that is off by default.
+- **Show changes before writing them.** Nothing overwrites a tag the user already has without showing them the change first. Filling in a tag that is empty is fine; replacing one needs a preview or a review step.
+- **Automatic modes are opt-in.** Anything that writes tags or moves files without the user looking first is off by default: processing files as soon as they are added, watch folder processing, background ReplayGain and promote, automatic refetch, submitting fingerprints to AcoustID, and anything like them. Changing such a default must not change a setting an existing user has already saved.
+- **No unfinished features in the UI.** If something isn't implemented, don't show a button, tab or setting for it. Write it up in [ROADMAP.md](ROADMAP.md) instead.
+- **One UI, no appearance knobs.** Don't add settings for themes, colours, density or other preferences about how the app looks. Make the one UI work well, on desktop and mobile.
+
 ## Talk first for anything big
 
 Open an issue or discussion before starting a large feature, a refactor, or a change to how the project is built, packaged or released. Wait for a maintainer to agree on the approach before you start. It saves you from writing work that can't be merged. Small fixes can go straight to a PR.

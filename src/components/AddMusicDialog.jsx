@@ -3,6 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import ProcessPanel from './ProcessPanel.jsx'
 import BatchJobs, { startBatch } from './BatchJobs.jsx'
 import { filesUnder } from './inboxFiles.js'
+import { autoProcessFromSettings } from './autoProcess.js'
+import { isAudioFile, splitUploads, UPLOAD_ACCEPT, uploadResult } from './audioFormats.js'
+import { toast } from './Toast.jsx'
 
 // ─── shared helpers ──────────────────────────────────────────────────────────
 
@@ -31,13 +34,12 @@ const fmtBytes = b => {
   return `${(b / (1024 * 1024)).toFixed(1)} MB`
 }
 
-const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a', '.aac', '.wav', '.aiff'])
 
 
 // ─── IngestProgress ───────────────────────────────────────────────────────────
 
 const IngestProgress = ({ job, onDismiss }) => {
-  const { phase, downloaded, total, extractFile, extractN, extractOf, files, error, label, uploadPct, uploadTotal } = job
+  const { phase, downloaded, total, extractFile, extractN, extractOf, files, error, warnings, label, uploadPct, uploadTotal } = job
   const pct = (() => {
     if (phase === 'done') return 100
     if (phase === 'error') return 0
@@ -77,6 +79,7 @@ const IngestProgress = ({ job, onDismiss }) => {
         )}
       </div>
       <div style={{ fontSize: 11, color: phase === 'error' ? 'var(--pink)' : 'var(--ink-3)' }}>{statusText}</div>
+      {warnings?.map((w, i) => <div key={i} style={{ fontSize: 11, color: 'var(--yellow)', marginTop: 2 }}>{w}</div>)}
     </div>
   )
 }
@@ -94,6 +97,7 @@ const UrlAdder = ({ onJobUpdate, onJobAdd }) => {
     const jobId = `url-${Date.now()}`
     onJobAdd({ id: jobId, label: trimmed.length > 60 ? '…' + trimmed.slice(-57) : trimmed, phase: 'connecting' })
     setUrl('')
+    const warnings = []
     try {
       const res = await fetch('/api/inbox/add-url', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -103,7 +107,8 @@ const UrlAdder = ({ onJobUpdate, onJobAdd }) => {
       for await (const event of readSSEStream(res)) {
         if (event.phase === 'downloading') onJobUpdate(jobId, { phase: 'downloading', downloaded: event.downloaded, total: event.total })
         else if (event.phase === 'extracting') onJobUpdate(jobId, { phase: 'extracting', extractFile: event.file, extractN: event.n, extractOf: event.of })
-        else if (event.phase === 'done') onJobUpdate(jobId, { phase: 'done', files: event.files })
+        else if (event.phase === 'warning') warnings.push(event.message)
+        else if (event.phase === 'done') onJobUpdate(jobId, { phase: 'done', files: event.files, ...(warnings.length ? { warnings } : {}) })
         else if (event.phase === 'error') onJobUpdate(jobId, { phase: 'error', error: event.message })
       }
     } catch (e) { onJobUpdate(jobId, { phase: 'error', error: e.message }) } finally { setBusy(false) }
@@ -134,17 +139,18 @@ const UrlAdder = ({ onJobUpdate, onJobAdd }) => {
 
 // ─── FileDropZone ─────────────────────────────────────────────────────────────
 
-const ACCEPTED = '.flac,.mp3,.ogg,.m4a,.aac,.wav,.aiff,.zip'
-const ACCEPTED_EXTS_SET = new Set(['.flac', '.mp3', '.ogg', '.m4a', '.aac', '.wav', '.aiff', '.zip'])
 
 const FileDropZone = ({ onJobUpdate, onJobAdd }) => {
   const [dragging, setDragging] = React.useState(false)
   const inputRef = React.useRef(null)
 
-  const upload = async files => {
-    if (!files.length) return
+  const upload = async picked => {
+    const { accepted: files, rejected } = splitUploads(picked)
+    if (!files.length && !rejected.length) return
     const jobId = `upload-${Date.now()}`
-    const label = files.length === 1 ? files[0].name : `${files.length} files`
+    const label = picked.length === 1 ? picked[0].name : `${picked.length} files`
+    const refused = rejected.map(name => `${name}: not supported. Graffiti tags FLAC, MP3, OGG and M4A (or a .zip of them)`)
+    if (!files.length) { onJobAdd({ id: jobId, label, phase: 'error', error: refused.join('; ') }); return }
     onJobAdd({ id: jobId, label, phase: 'uploading', uploadPct: 0 })
     await new Promise((resolve, reject) => {
       const fd = new FormData()
@@ -156,8 +162,7 @@ const FileDropZone = ({ onJobUpdate, onJobAdd }) => {
       xhr.onload = () => {
         try {
           const data = JSON.parse(xhr.responseText)
-          if (data.errors?.length) onJobUpdate(jobId, { phase: 'error', error: data.errors.join('; ') })
-          else onJobUpdate(jobId, { phase: 'done', files: data.files })
+          onJobUpdate(jobId, uploadResult({ ...data, warnings: [...refused, ...(data.warnings ?? [])] }))
         } catch { onJobUpdate(jobId, { phase: 'error', error: 'Unexpected server response' }) }
         resolve()
       }
@@ -169,10 +174,7 @@ const FileDropZone = ({ onJobUpdate, onJobAdd }) => {
 
   const handleDrop = e => {
     e.preventDefault(); setDragging(false)
-    const files = [...e.dataTransfer.files].filter(f => {
-      const ext = '.' + f.name.split('.').pop().toLowerCase()
-      return ACCEPTED_EXTS_SET.has(ext)
-    })
+    const files = [...e.dataTransfer.files]
     if (files.length) upload(files)
   }
 
@@ -206,9 +208,9 @@ const FileDropZone = ({ onJobUpdate, onJobAdd }) => {
           {dragging ? 'Drop to upload' : 'Drop files here or click to browse'}
         </div>
         <div style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)' }}>
-          .flac .mp3 .ogg .m4a .wav .aiff .zip
+          .flac .mp3 .ogg .m4a .zip
         </div>
-        <input ref={inputRef} type="file" multiple accept={ACCEPTED} style={{ display: 'none' }} onChange={handleFileInput} />
+        <input ref={inputRef} type="file" multiple accept={UPLOAD_ACCEPT} style={{ display: 'none' }} onChange={handleFileInput} />
       </div>
     </div>
   )
@@ -241,7 +243,7 @@ const ServerBrowser = ({ onFilesSelected }) => {
     try {
       const data = await fetch(`/api/fs/ls?path=${encodeURIComponent(dirPath)}`).then(r => r.json())
       const filtered = (data.entries ?? []).filter(e =>
-        e.isDir || AUDIO_EXTS.has('.' + (e.name.split('.').pop() || '').toLowerCase())
+        e.isDir || isAudioFile(e.name)
       )
       setDirEntries(filtered)
       setCurrentPath(dirPath)
@@ -329,7 +331,7 @@ const ServerBrowser = ({ onFilesSelected }) => {
           </div>
         )}
         {dirEntries.map(e => {
-          const isAudio = !e.isDir && AUDIO_EXTS.has('.' + (e.name.split('.').pop() || '').toLowerCase())
+          const isAudio = !e.isDir && isAudioFile(e.name)
           const isSel = browserSelected.has(e.path)
           return (
             <div
@@ -407,7 +409,7 @@ const AddMusicDialog = ({ onClose }) => {
   // Inbox state
   const [entries, setEntries] = React.useState([])
   const [selected, setSelected] = React.useState(new Set())
-  const [autoStart, setAutoStart] = React.useState(true)
+  const [autoStart, setAutoStart] = React.useState(false)
   const [autoStartTrigger, setAutoStartTrigger] = React.useState(0)
   const [background, setBackground] = React.useState(false)
   const [batchError, setBatchError] = React.useState(null)
@@ -419,7 +421,7 @@ const AddMusicDialog = ({ onClose }) => {
 
   React.useEffect(() => {
     fetch('/api/settings').then(r => r.json()).then(cfg => {
-      setAutoStart(cfg.autoProcess ?? true)
+      setAutoStart(autoProcessFromSettings(cfg))
     }).catch(() => {})
   }, [])
 
@@ -476,6 +478,8 @@ const AddMusicDialog = ({ onClose }) => {
 
   const addJob = job => setJobs(prev => [job, ...prev])
   const updateJob = (id, patch) => {
+    // Files left out (unsupported formats, zip limit): say so, the rest goes on
+    if (patch.phase === 'done') for (const w of patch.warnings ?? []) toast(w, { tone: 'warn', timeout: 0 })
     setJobs(prev => prev.map(j => {
       if (j.id !== id) return j
       const next = { ...j, ...patch }
@@ -486,7 +490,7 @@ const AddMusicDialog = ({ onClose }) => {
   const dismissJob = id => setJobs(prev => prev.filter(j => j.id !== id))
 
   const activeJob = jobs.find(j => j.phase !== 'done' && j.phase !== 'error')
-  const errorJobs = jobs.filter(j => j.phase === 'error')
+  const errorJobs = jobs.filter(j => j.phase === 'error' || (j.phase === 'done' && j.warnings?.length))
 
   const tabStyle = active => ({
     padding: '8px 10px', fontSize: 11, fontWeight: 700, letterSpacing: '0.06em',

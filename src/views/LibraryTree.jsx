@@ -1,6 +1,6 @@
 import React from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { TopNav, StatusBar, Pill } from '../components/shell.jsx'
+import { TopNav, StatusBar } from '../components/shell.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { TAGS, TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
 import { ID3_GENRES_SORTED, useId3GenresVersion } from '../data/id3genres.js'
@@ -481,12 +481,9 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
   const [artOpen, setArtOpen] = React.useState(false)
   const [artHover, setArtHover] = React.useState(false)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
-  const [rgState,       setRgState]       = React.useState({ running: false, error: null })
-  const [acoustidState, setAcoustidState] = React.useState({ running: false, error: null })
   const [mbState,       setMbState]       = React.useState({ running: false, error: null })
   const [mbLookupResults,   setMbLookupResults]   = React.useState(null)
   const [mbDiffData,        setMbDiffData]         = React.useState(null)
-  const [acoustidResultData, setAcoustidResultData] = React.useState(null)
   const [tagsRevision,   setTagsRevision]   = React.useState(0)
   const [libraryPath,    setLibraryPath]    = React.useState('')
   const [tagSettings,    setTagSettings]    = React.useState({})
@@ -501,12 +498,9 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
 
   React.useEffect(() => {
     setArtOpen(false)
-    setRgState({ running: false, error: null })
-    setAcoustidState({ running: false, error: null })
     setMbState({ running: false, error: null })
     setMbLookupResults(null)
     setMbDiffData(null)
-    setAcoustidResultData(null)
   }, [sel.kind, sel.artist, sel.album, sel.n, sel.path])
 
   const [extraKeys, setExtraKeys] = React.useState(() => {
@@ -716,11 +710,10 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
       setMbState({ running: false, error: null })
-      // (removed)
       onRefreshTree()
       setTagsRevision(r => r + 1)
-      // Backfill AcoustID in the background: submit fingerprints with recording IDs,
-      // then re-lookup to write acoustid_id tags. fetchTagStatus on completion turns the border green.
+      // Backfill AcoustID in the background: submit fingerprints with recording IDs.
+      // The server queues the submissions and writes acoustid_id tags once AcoustID imports them.
       const recordingIds = {}
       for (const w of writes) {
         if (w.tags?.musicbrainz_recordingid && !w.tags?.acoustid_id) recordingIds[w.path] = w.tags.musicbrainz_recordingid
@@ -858,7 +851,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
           {fieldDefs.map(f => {
             const isDirty = vals[f.key] !== origVals[f.key]
             return (
-              <div key={f.key} style={{ gridColumn: f.wide ? "1 / -1" : "auto" }}>
+              <div key={f.key}>
                 <div className="label" style={{ display: "flex", justifyContent: "space-between" }}>
                   <span>{f.label}</span>
                   {isDirty && <span style={{ color: "var(--pink)", fontSize: 10 }}>● PENDING</span>}
@@ -882,7 +875,6 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
                       style={isDirty ? { borderColor: "var(--pink)", boxShadow: "inset 3px 0 0 var(--pink)" } : null}
                     />
                 }
-                {f.hint && <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 4 }}>{f.hint}</div>}
               </div>
             )
           })}
@@ -934,8 +926,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
         </span>
         <span style={{ flex: 1 }} />
         <button
-          className="btn"
-          style={{ color: "var(--pink)", borderColor: "var(--pink)" }}
+          className="btn danger"
           onClick={() => setDeleteOpen(true)}
         >
           Delete…
@@ -969,25 +960,10 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
           onApply={applyDiffTags}
         />
       )}
-      {acoustidResultData && (
-        <AcoustIDResultDialog
-          data={acoustidResultData}
-          onClose={() => setAcoustidResultData(null)}
-          onSubmitDone={(submitted) => setAcoustidResultData(d => ({ ...d, submitted, unmatchedPaths: [] }))}
-          onSearchMusicBrainz={() => {
-            setAcoustidResultData(null)
-            setMbLookupResults({ perPath: [], releases: [], totalPaths: affectedPaths.length })
-          }}
-        />
-      )}
-      {(acoustidState.error || mbState.error || rgState.error) && (
+      {mbState.error && (
         <ScanErrorDialog
-          error={acoustidState.error || mbState.error || rgState.error}
-          onClose={() => {
-            if (acoustidState.error) setAcoustidState(s => ({ ...s, error: null }))
-            if (mbState.error) setMbState(s => ({ ...s, error: null }))
-            if (rgState.error) setRgState(s => ({ ...s, error: null }))
-          }}
+          error={mbState.error}
+          onClose={() => setMbState(s => ({ ...s, error: null }))}
         />
       )}
       {fixState && (
@@ -1090,8 +1066,8 @@ const DeleteConfirmDialog = ({ sel, paths, onDeleted, onClose }) => {
         <div style={{ padding: '12px 18px', borderTop: '1.5px solid var(--line)', display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <button className="btn ghost" onClick={onClose} disabled={deleting}>Cancel</button>
           <button
-            className="btn"
-            style={{ background: confirmed && !deleting ? 'var(--pink)' : undefined, color: confirmed && !deleting ? 'oklch(0.15 0 0)' : 'var(--pink)', borderColor: 'var(--pink)', opacity: !confirmed || deleting ? 0.5 : 1 }}
+            className="btn danger"
+            style={confirmed && !deleting ? { background: 'var(--pink)', color: 'oklch(0.15 0 0)' } : { opacity: 0.5 }}
             onClick={doDelete}
             disabled={!confirmed || deleting}
           >
@@ -1121,116 +1097,6 @@ const ScanErrorDialog = ({ error, onClose }) => (
   </div>
 )
 
-const AcoustIDResultDialog = ({ data, onClose, onSubmitDone, onSearchMusicBrainz }) => {
-  const [submitting, setSubmitting] = React.useState(false)
-  const [submitError, setSubmitError] = React.useState(null)
-  const [submitted, setSubmitted] = React.useState(data.submitted ?? 0)
-  const unmatchedPaths = data.unmatchedPaths ?? []
-  const didSubmit = submitted > 0
-
-  const doSubmit = async () => {
-    setSubmitting(true)
-    setSubmitError(null)
-    try {
-      const res = await fetch('/api/library/acoustid-submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: unmatchedPaths }),
-      })
-      const result = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(result.error ?? `HTTP ${res.status}`)
-      const n = result.submitted ?? unmatchedPaths.length
-      setSubmitted(n)
-      onSubmitDone(n)
-    } catch (e) {
-      setSubmitError(e.message)
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  return (
-    <div
-      style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-      onClick={onClose}
-    >
-      <div
-        onClick={e => e.stopPropagation()}
-        style={{ background: 'var(--bg-1)', border: '2px solid var(--cyan)', width: 'min(92vw, 520px)', display: 'flex', flexDirection: 'column' }}
-      >
-        {/* Header */}
-        <div style={{ padding: '14px 20px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em', color: 'var(--cyan)' }}>ACOUSTID SCAN RESULTS</span>
-          <span style={{ flex: 1 }} />
-          <button className="btn ghost" style={{ fontSize: 13, padding: '2px 8px' }} onClick={onClose}>✕</button>
-        </div>
-
-        {/* Summary */}
-        <div style={{ padding: '18px 20px 14px', borderBottom: '1px solid var(--line)' }}>
-          <div style={{ fontSize: 14, color: 'var(--ink)', fontWeight: 600, marginBottom: 6 }}>
-            <span style={{ color: 'var(--green)' }}>⌗</span>{' '}
-            {data.matched} of {data.total} track{data.total !== 1 ? 's' : ''} identified
-          </div>
-          {unmatchedPaths.length > 0 && !didSubmit && (
-            <div style={{ fontSize: 13, color: 'var(--ink-3)', lineHeight: 1.5 }}>
-              {unmatchedPaths.length} track{unmatchedPaths.length !== 1 ? 's were' : ' was'} not found in AcoustID.
-              Search MusicBrainz by artist and album to identify them — fingerprints will be submitted to AcoustID automatically once a release is applied.
-            </div>
-          )}
-          {didSubmit && (
-            <div style={{ fontSize: 13, color: 'var(--cyan)', lineHeight: 1.5 }}>
-              {submitted} fingerprint{submitted !== 1 ? 's' : ''} submitted to AcoustID.
-              Submissions are reviewed by the community and may take time to appear. Re-scan later to pick up matches.
-            </div>
-          )}
-        </div>
-
-        {/* Unmatched track list */}
-        {unmatchedPaths.length > 0 && !didSubmit && (
-          <div style={{ maxHeight: 200, overflowY: 'auto', borderBottom: '1px solid var(--line)' }}>
-            {unmatchedPaths.map(p => (
-              <div key={p} style={{ padding: '6px 20px', fontSize: 11, fontFamily: 'var(--f-mono)', color: 'var(--ink-3)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', borderBottom: '1px solid var(--line-soft)' }}>
-                {p.split('/').pop()}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {submitError && (
-          <div style={{ padding: '10px 20px', fontSize: 12, color: 'var(--pink)', borderBottom: '1px solid var(--line)' }}>
-            {submitError}
-          </div>
-        )}
-
-        {/* Footer */}
-        <div style={{ padding: '12px 20px', display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'flex-end' }}>
-          {unmatchedPaths.length > 0 && !didSubmit && data.hasUserKey && (
-            <button
-              className="btn ghost"
-              onClick={doSubmit}
-              disabled={submitting}
-            >
-              {submitting ? 'Submitting…' : `Submit ${unmatchedPaths.length} fingerprint${unmatchedPaths.length !== 1 ? 's' : ''}`}
-            </button>
-          )}
-          {unmatchedPaths.length > 0 && (
-            <button
-              className="btn ghost"
-              style={{ color: 'var(--cyan)', borderColor: 'var(--cyan)' }}
-              onClick={onSearchMusicBrainz}
-            >
-              Search MusicBrainz →
-            </button>
-          )}
-          <button className="btn ghost" onClick={onClose}>
-            {didSubmit ? 'Done' : 'Close'}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 const mbMatchScore = (rel, totalPaths) => {
   if (!totalPaths) return 0
   const diff = Math.abs((rel.totalTracks ?? 0) - totalPaths)
@@ -1244,14 +1110,14 @@ const MBReleaseTable = ({ releases, selectedId, onSelect, totalPaths }) => (
     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
       <thead>
         <tr style={{ borderBottom: '1px solid var(--line)', color: 'var(--ink-4)', fontSize: 11 }}>
-          <th style={{ padding: '8px 12px', textAlign: 'left', width: 24 }} />
-          <th style={{ padding: '8px 12px', textAlign: 'left' }}>Title</th>
-          <th style={{ padding: '8px 8px', textAlign: 'left', whiteSpace: 'nowrap' }}>Date</th>
-          <th style={{ padding: '8px 8px', textAlign: 'left' }}>Country</th>
-          <th style={{ padding: '8px 8px', textAlign: 'left' }}>Format</th>
-          <th style={{ padding: '8px 8px', textAlign: 'left' }}>Status</th>
-          <th style={{ padding: '8px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>Tracks</th>
-          <th title="Based on track count and fingerprint matches, not the MusicBrainz search score used by automatic refetch" style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>Track / fingerprint</th>
+          <th style={{ textAlign: 'left', width: 24 }} />
+          <th style={{ textAlign: 'left' }}>Title</th>
+          <th style={{ textAlign: 'left', whiteSpace: 'nowrap' }}>Date</th>
+          <th style={{ textAlign: 'left' }}>Country</th>
+          <th style={{ textAlign: 'left' }}>Format</th>
+          <th style={{ textAlign: 'left' }}>Status</th>
+          <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Tracks</th>
+          <th title="Based on track count and fingerprint matches, not the MusicBrainz search score used by automatic refetch" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Track / fingerprint</th>
         </tr>
       </thead>
       <tbody>
@@ -1268,22 +1134,22 @@ const MBReleaseTable = ({ releases, selectedId, onSelect, totalPaths }) => (
               onClick={() => onSelect(rel.id)}
               style={{ borderBottom: '1px solid var(--line)', cursor: 'pointer', background: isSelected ? 'oklch(0.82 0.18 210 / 0.12)' : 'transparent' }}
             >
-              <td style={{ padding: '10px 12px' }}>
+              <td>
                 <input type="radio" readOnly checked={isSelected} style={{ accentColor: 'var(--cyan)', cursor: 'pointer' }} />
               </td>
-              <td style={{ padding: '10px 12px', color: 'var(--ink)' }}>
+              <td style={{ color: 'var(--ink)' }}>
                 <span style={{ fontWeight: isSelected ? 600 : 400 }}>{rel.title}</span>
                 {rel.disambiguation && <span style={{ color: 'var(--ink-4)', marginLeft: 6 }}>({rel.disambiguation})</span>}
               </td>
-              <td style={{ padding: '10px 8px', color: 'var(--ink-3)', fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>{rel.date?.slice(0, 4) || '—'}</td>
-              <td style={{ padding: '10px 8px', color: 'var(--ink-3)', fontFamily: 'var(--f-mono)' }}>{rel.country || '—'}</td>
-              <td style={{ padding: '10px 8px', color: 'var(--ink-3)' }}>{rel.format || '—'}</td>
-              <td style={{ padding: '10px 8px', color: rel.status === 'Official' ? 'var(--green)' : 'var(--ink-3)' }}>{rel.status || '—'}</td>
-              <td style={{ padding: '10px 8px', textAlign: 'right', color: trackColor, fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>
+              <td style={{ color: 'var(--ink-3)', fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>{rel.date?.slice(0, 4) || '—'}</td>
+              <td style={{ color: 'var(--ink-3)', fontFamily: 'var(--f-mono)' }}>{rel.country || '—'}</td>
+              <td style={{ color: 'var(--ink-3)' }}>{rel.format || '—'}</td>
+              <td style={{ color: rel.status === 'Official' ? 'var(--green)' : 'var(--ink-3)' }}>{rel.status || '—'}</td>
+              <td style={{ textAlign: 'right', color: trackColor, fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>
                 {relTracks || '—'}
                 {relTracks > 0 && diff !== 0 && <span style={{ fontSize: 10, marginLeft: 3 }}>{diff > 0 ? `+${diff}` : diff}</span>}
               </td>
-              <td style={{ padding: '10px 12px', textAlign: 'right', color: scoreColor, fontFamily: 'var(--f-mono)', fontWeight: 600 }}>
+              <td style={{ textAlign: 'right', color: scoreColor, fontFamily: 'var(--f-mono)', fontWeight: 600 }}>
                 {score}%
               </td>
             </tr>

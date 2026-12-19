@@ -16,10 +16,6 @@ export type RefetchEvent =
   | { path: string; step: RefetchStep; status: 'running' | 'ok' | 'warn' | 'error'; message?: string }
   | { path: string; phase: 'done'; album: string; albumartist: string; paths: string[]; healthBefore: number; healthAfter: number; nWritten: number; nSkipped: number; diff: number }
 
-// Moved to musicbrainz.ts so the inbox pipeline can share them; re-exported for existing callers.
-export { normalizeMusicBrainzText }
-export const lookupReleasesForRefetch = lookupReleasesTextWithRetry
-
 export function findExactReleaseCandidate(
   candidates: MBReleaseCandidate[],
   artist: string,
@@ -259,7 +255,7 @@ export async function refetchAlbums(
       if (!release && (minScore !== undefined || group.releaseIds.length === 0)) {
         // (automatic mode still searches when stored IDs don't resolve)
         try {
-          const candidates = await lookupReleasesForRefetch(group.albumartist, group.album, creds, minScore === undefined ? 10 : 100, acquireMB)
+          const candidates = await lookupReleasesTextWithRetry(group.albumartist, group.album, creds, minScore === undefined ? 10 : 100, acquireMB)
           const best = minScore === undefined
             ? findExactReleaseCandidate(candidates, group.albumartist, group.album)
             : findConfidentReleaseCandidate(candidates, group.albumartist, group.album, group.tracks.length, minScore)

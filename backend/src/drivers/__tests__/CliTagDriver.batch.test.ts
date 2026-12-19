@@ -103,45 +103,6 @@ describe('CliTagDriver — readTagsBatch (FLAC)', () => {
   })
 })
 
-describe('CliTagDriver — writeTagsBatch (FLAC)', () => {
-  test('writes shared tags to multiple files', async () => {
-    if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
-
-    const f1 = await newFlac('wbatch1.flac')
-    const f2 = await newFlac('wbatch2.flac')
-
-    const sharedTags = { albumartist: 'Shared Artist', album: 'Shared Album', date: '2024', genre: 'Pop' }
-    await driver.writeTagsBatch([f1, f2], sharedTags)
-
-    const t1 = await driver.readTags(f1)
-    const t2 = await driver.readTags(f2)
-
-    assert.equal(t1.albumartist, 'Shared Artist')
-    assert.equal(t2.albumartist, 'Shared Artist')
-    assert.equal(t1.album, 'Shared Album')
-    assert.equal(t2.album, 'Shared Album')
-    assert.equal(t1.genre, 'Pop')
-    assert.equal(t2.genre, 'Pop')
-  })
-
-  test('writeTagsBatch UTF-8 values are stored correctly', async () => {
-    if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
-
-    const f1 = await newFlac('wutf8a.flac')
-    const f2 = await newFlac('wutf8b.flac')
-
-    await driver.writeTagsBatch([f1, f2], { albumartist: 'Björk', album: 'Homogénic' })
-
-    const t1 = await driver.readTags(f1)
-    const t2 = await driver.readTags(f2)
-
-    assert.equal(t1.albumartist, 'Björk')
-    assert.equal(t2.albumartist, 'Björk')
-    assert.equal(t1.album, 'Homogénic')
-    assert.equal(t2.album, 'Homogénic')
-  })
-})
-
 describe('CliTagDriver — readDurationsBatch (FLAC)', () => {
   test('returns duration for each file', async () => {
     if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return

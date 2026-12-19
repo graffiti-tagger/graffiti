@@ -78,13 +78,11 @@ function collectEvents(events: ProcessEvent[]): {
 const testConfig = {
   libraryPath: '/tmp/lib',
   inboxPath: '/tmp/inbox',
-  backupPath: '/tmp/trash',
   watchFolders: false,
   pathTemplate: '%albumartist%/%album%/%tracknumber% - %title%.%extension%',
-  sanitizeChars: true,
   lowercaseExtension: true,
   padTrackNumber: false,
-  musicbrainz: { server: 'musicbrainz.org', port: 443, username: '', password: '', acoustidUserKey: '', submitFingerprints: false },
+  musicbrainz: { username: '', password: '', acoustidUserKey: '' },
   bins: {
     metaflac: BINS.metaflac, vorbiscomment: 'vorbiscomment',
     AtomicParsley: 'AtomicParsley', fpcalc: BINS.fpcalc, rsgain: BINS.rsgain,
