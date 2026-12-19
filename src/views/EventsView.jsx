@@ -1,4 +1,5 @@
 import React from 'react'
+import { useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar } from '../components/shell.jsx'
 import { toast } from '../components/Toast.jsx'
 import {
@@ -89,6 +90,7 @@ const EventCard = ({ event, open, onToggle }) => {
 
 const EventsView = ({ onAddMusic }) => {
   const isMobile = useIsMobile()
+  const navigate = useNavigate()
   const [level, setLevel] = React.useState(() => localStorage.getItem('gt:events:level') ?? 'info')
   const [source, setSource] = React.useState('')
   const [search, setSearch] = React.useState('')
@@ -170,6 +172,16 @@ const EventsView = ({ onAddMusic }) => {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: 'var(--bg-0)' }}>
       <TopNav active="events" pendingCount={0} onAddMusic={onAddMusic} />
+
+      {/* The event log is part of Settings */}
+      <button
+        onClick={() => navigate('/settings')}
+        style={{
+          display: 'block', width: '100%', padding: isMobile ? '10px 16px' : '8px 20px', textAlign: 'left',
+          background: 'var(--bg-1)', border: 'none', borderBottom: '1.5px solid var(--line)',
+          color: 'var(--ink-2)', fontSize: 13, cursor: 'pointer', flex: '0 0 auto',
+        }}
+      >← Settings</button>
 
       <div style={{ padding: isMobile ? '12px 12px 10px' : '16px 20px', borderBottom: '1.5px solid var(--line)', background: 'var(--bg-1)', flex: '0 0 auto' }}>
         <h1 style={{ margin: isMobile ? '0 0 10px' : '0 0 12px', fontFamily: 'var(--f-display)', fontSize: isMobile ? 22 : 26 }}>EVENTS</h1>
