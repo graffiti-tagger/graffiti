@@ -1,8 +1,5 @@
-import { execFile } from 'child_process'
-import { promisify } from 'util'
 import path from 'path'
-
-const execFileP = promisify(execFile)
+import { runTool, timeoutForFiles, DECODE_BASE_MS, DECODE_MS_PER_MB, PROBE_TIMEOUT_MS } from '../runTool.js'
 
 export interface IntegrityResult {
   ok: boolean
@@ -14,12 +11,13 @@ export interface IntegrityResult {
 async function decodeAllFrames(filePath: string, ffmpegBin: string): Promise<IntegrityResult> {
   const devNull = process.platform === 'win32' ? 'NUL' : '/dev/null'
   try {
-    const { stderr } = await execFileP(ffmpegBin, [
+    const timeoutMs = await timeoutForFiles([filePath], DECODE_BASE_MS, DECODE_MS_PER_MB)
+    const { stderr } = await runTool(ffmpegBin, [
       '-v', 'error',
       '-i', filePath,
       '-f', 'null',
       devNull,
-    ], { maxBuffer: 4 * 1024 * 1024 })
+    ], { timeoutMs, maxBuffer: 4 * 1024 * 1024, file: filePath })
     if (stderr.trim()) {
       return { ok: false, message: stderr.trim().split('\n')[0] }
     }
@@ -45,12 +43,12 @@ export async function checkIntegrity(
 
   // Everything else: ffprobe confirms the container is parseable
   try {
-    const { stderr } = await execFileP(bins.ffprobe, [
+    const { stderr } = await runTool(bins.ffprobe, [
       '-v', 'error',
       '-show_entries', 'format=duration',
       '-of', 'default=noprint_wrappers=1',
       filePath,
-    ])
+    ], { timeoutMs: PROBE_TIMEOUT_MS, file: filePath })
     if (stderr.trim()) {
       return { ok: false, message: stderr.trim().split('\n')[0] }
     }

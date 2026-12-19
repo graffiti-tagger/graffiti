@@ -1,0 +1,66 @@
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { runTool, timeoutForFiles, ToolTimeoutError } from '../runTool.js'
+import { getDb } from '../db.js'
+
+let dir: string
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'gt-runtool-'))
+  process.env.GT_DATA_DIR = dir // timeouts are written to the event log
+})
+after(async () => { await rm(dir, { recursive: true, force: true }) })
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+
+test('returns stdout and stderr when the tool finishes in time', async () => {
+  const r = await runTool(process.execPath, ['-e', 'process.stdout.write("out"); process.stderr.write("err")'], { timeoutMs: 5000 })
+  assert.deepEqual(r, { stdout: 'out', stderr: 'err' })
+})
+
+test('passes input on stdin', async () => {
+  const r = await runTool(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], { timeoutMs: 5000, input: 'héllo' })
+  assert.equal(r.stdout, 'héllo')
+})
+
+test('a failing tool rejects with execFile\'s error, not a timeout', async () => {
+  await assert.rejects(runTool(process.execPath, ['-e', 'console.error("bad"); process.exit(3)'], { timeoutMs: 5000 }),
+    (err: NodeJS.ErrnoException & { stderr?: string }) => {
+      assert.ok(!(err instanceof ToolTimeoutError))
+      assert.equal(err.code, 3)
+      assert.match(err.stderr ?? '', /bad/)
+      return true
+    })
+  await assert.rejects(runTool('/no/such/tool', [], { timeoutMs: 5000 }), { code: 'ENOENT' })
+})
+
+test('kills a tool that runs past the limit and names the tool and file', async () => {
+  const started = Date.now()
+  const p = runTool(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { timeoutMs: 200, file: '/music/a.flac', killGraceMs: 200 })
+  await assert.rejects(p, (err: Error) => {
+    assert.ok(err instanceof ToolTimeoutError)
+    assert.equal(err.message, `${process.execPath.split('/').pop()} timed out after 0.2s on /music/a.flac`)
+    return true
+  })
+  assert.ok(Date.now() - started < 5000)
+  const events = getDb().prepare("SELECT message, path FROM events WHERE source = 'tools'").all() as { message: string; path: string }[]
+  assert.ok(events.some(e => e.path === '/music/a.flac' && /timed out after 0.2s/.test(e.message)))
+})
+
+test('SIGKILLs a tool that ignores SIGTERM', async () => {
+  const marker = join(dir, 'pid')
+  const script = `require('fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); process.on('SIGTERM', () => {}); setTimeout(() => {}, 60000)`
+  const started = Date.now()
+  await assert.rejects(runTool(process.execPath, ['-e', script], { timeoutMs: 300, killGraceMs: 200, logTimeout: false }), ToolTimeoutError)
+  assert.ok(Date.now() - started >= 450, 'waits out the grace period')
+  const { readFile } = await import('node:fs/promises')
+  assert.equal(alive(Number(await readFile(marker, 'utf8'))), false)
+})
+
+test('timeoutForFiles grows with file size and ignores missing files', async () => {
+  const f = join(dir, 'two-mb.bin')
+  await writeFile(f, Buffer.alloc(2 * 1024 * 1024))
+  assert.equal(await timeoutForFiles([f, join(dir, 'missing')], 1000, 500), 2000)
+})
