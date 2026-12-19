@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { initDrivers, driverFor } from '../../drivers/index.js'
 import { getDb } from '../../db.js'
 import { rescanFile } from '../../scanner.js'
+import { queryEvents } from '../../eventLog.js'
 
 test('tag audit reports missing, changed and incomplete multi-value tags', () => {
   assert.deepEqual(differingTags(
@@ -45,6 +46,9 @@ test('audit is read-only and repair writes and verifies stored tags', async t =>
   assert.equal((await driver.readTags(file)).title, 'On disk')
   const repaired = await auditTags([file], true)
   assert.deepEqual(repaired, [{ path: file, differing: [] }])
+  const event = queryEvents(getDb(), { source: 'tags' }).events.find(e => e.path === file)
+  assert.match(event!.message, /repaired/)
+  assert.deepEqual(event!.details?.keys, ['title', 'musicbrainz_releaseid'])
   assert.equal((await driver.readTags(file)).musicbrainz_releaseid, 'db-id')
   assert.deepEqual((await auditTags())[0].differing, [])
 })

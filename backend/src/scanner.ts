@@ -170,7 +170,10 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean): Pr
 
   for (const [, dirFiles] of byDir) {
     // Stat all files in the directory up front
-    const stats = await Promise.all(dirFiles.map(f => fs.stat(f).catch(() => null)))
+    const stats = await Promise.all(dirFiles.map(f => fs.stat(f).catch(err => {
+      log.warn('scan', `File not scanned: ${(err as Error).message}`, { path: f, details: errorDetails(err) })
+      return null
+    })))
 
     // Separate files that need scanning from those that are unchanged
     const toScan: string[] = []
@@ -268,6 +271,9 @@ export async function refreshFixedTracks(paths: string[]): Promise<void> {
   for (const filePath of paths) {
     try {
       await rescanFile(filePath, driverFor(filePath))
-    } catch { /* ignore individual file errors */ }
+    } catch (err) {
+      // One file failing doesn't stop the others; its row keeps the old tags
+      log.warn('library', `Library entry not refreshed: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+    }
   }
 }

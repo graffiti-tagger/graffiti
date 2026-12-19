@@ -2,6 +2,7 @@ import type { TagMap } from '../drivers/ITagDriver.js'
 import { driverFor } from '../drivers/index.js'
 import { getAllTracks, getDb, getTrackByPath } from '../db.js'
 import { rescanFile } from '../scanner.js'
+import { errorDetails, log } from '../eventLog.js'
 
 export function differingTags(expected: TagMap, actual: TagMap): string[] {
   const values = (v: string | string[] | undefined) => v === undefined ? [] : Array.isArray(v) ? v : [v]
@@ -48,12 +49,14 @@ export async function auditTags(paths?: string[], repair = false): Promise<TagAu
         await driver.writeTags(path, changes)
         const remaining = differingTags(expected, await driver.readTags(path))
         if (remaining.length) throw new Error(`Tags still differ after writing: ${remaining.join(', ')}`)
+        log.info('tags', 'Tags repaired from the library database', { path, details: { keys: differing } })
         await rescanFile(path, driver)
         results.push({ path, differing: [] })
       } else {
         results.push({ path, differing })
       }
     } catch (error) {
+      if (repair) log.warn('tags', `Tags not repaired: ${(error as Error).message}`, { path, details: errorDetails(error) })
       results.push({ path, differing: [], error: (error as Error).message })
     }
   }
