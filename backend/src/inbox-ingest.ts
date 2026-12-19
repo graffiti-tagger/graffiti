@@ -7,6 +7,7 @@ import unzipper from 'unzipper'
 import { pipeline } from 'stream/promises'
 import type { Readable } from 'stream'
 import { audioExt, isSupportedAudio, isUnsupportedAudio, SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
+import { idleTimeout, DOWNLOAD_IDLE_TIMEOUT_MS } from './fetchWithTimeout.js'
 
 const MAX_ZIP_FILES = 500
 const MAX_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB
@@ -43,13 +44,16 @@ function filenameFromHeaders(url: string, contentDisposition: string | null): st
 export async function downloadUrlToInbox(
   url: string,
   inboxPath: string,
-  emit: (e: IngestEvent) => void
+  emit: (e: IngestEvent) => void,
+  idleTimeoutMs = DOWNLOAD_IDLE_TIMEOUT_MS,
 ): Promise<string[]> {
   await fsp.mkdir(inboxPath, { recursive: true })
 
+  // Big files are fine, a stalled connection is not: abort after a quiet spell
+  const idle = idleTimeout(idleTimeoutMs, 'Download')
   let res: Response
   try {
-    res = await fetch(url, { redirect: 'follow' })
+    res = await fetch(url, { redirect: 'follow', signal: idle.signal })
   } catch (e: unknown) {
     throw new Error(`Connection failed: ${(e as Error).message}`)
   }
@@ -74,10 +78,12 @@ export async function downloadUrlToInbox(
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
+      idle.touch()
       ws.write(value)
       downloaded += value.length
       emit({ phase: 'downloading', downloaded, total })
     }
+    idle.clear()
     await new Promise<void>((ok, fail) => ws.end((e: Error | null | undefined) => (e ? fail(e) : ok())))
 
     if (isZip) {

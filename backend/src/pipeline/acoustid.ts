@@ -1,3 +1,5 @@
+import { fetchWithTimeout, ACOUSTID_TIMEOUT_MS, ACOUSTID_SUBMIT_TIMEOUT_MS } from '../fetchWithTimeout.js'
+
 export interface AcoustIDSubmission {
   fingerprint: string
   duration: number
@@ -39,11 +41,11 @@ export async function batchSubmitAcoustID(
     if (s.bitrate != null) body.set(`bitrate.${i}`,  String(s.bitrate))
     if (s.fileFormat)   body.set(`fileformat.${i}`,  s.fileFormat)
   }
-  const res = await fetch('https://api.acoustid.org/v2/submit', {
+  const res = await fetchWithTimeout('https://api.acoustid.org/v2/submit', {
     method: 'POST',
     headers: { 'User-Agent': 'GraffitiTagger/1.0', 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
-  })
+  }, ACOUSTID_SUBMIT_TIMEOUT_MS, { source: 'acoustid' })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`AcoustID submit HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}`)
@@ -68,9 +70,9 @@ export async function getSubmissionStatus(
 ): Promise<SubmissionStatus[]> {
   const params = new URLSearchParams({ client: appKey })
   for (const id of submissionIds) params.append('id', String(id))
-  const res = await fetch(`https://api.acoustid.org/v2/submission_status?${params}`, {
+  const res = await fetchWithTimeout(`https://api.acoustid.org/v2/submission_status?${params}`, {
     headers: { 'User-Agent': 'GraffitiTagger/1.0' },
-  })
+  }, ACOUSTID_TIMEOUT_MS, { source: 'acoustid' })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`AcoustID submission_status HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}`)
@@ -95,9 +97,9 @@ export async function listAcoustIDsByMbid(
 ): Promise<Map<string, string>> {
   const params = new URLSearchParams({ client: appKey, batch: '1' })
   for (const mbid of recordingIds) params.append('mbid', mbid)
-  const res = await fetch(`https://api.acoustid.org/v2/track/list_by_mbid?${params}`, {
+  const res = await fetchWithTimeout(`https://api.acoustid.org/v2/track/list_by_mbid?${params}`, {
     headers: { 'User-Agent': 'GraffitiTagger/1.0' },
-  })
+  }, ACOUSTID_TIMEOUT_MS, { source: 'acoustid' })
   if (!res.ok) return new Map()
   const data = await res.json() as {
     status: string
@@ -134,9 +136,9 @@ export async function lookupAcoustID(
   let lastError: Error | null = null
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const res = await fetch(`https://api.acoustid.org/v2/lookup?${params}`, {
+      const res = await fetchWithTimeout(`https://api.acoustid.org/v2/lookup?${params}`, {
         headers: { 'User-Agent': 'GraffitiTagger/1.0' },
-      })
+      }, ACOUSTID_TIMEOUT_MS, { source: 'acoustid' })
 
       const text = await res.text()
       let data: { status: string; error?: { code: number; message: string }; results?: Array<{ id: string; score: number; recordings?: Array<{ id: string }> }> }
