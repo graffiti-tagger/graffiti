@@ -5,16 +5,12 @@ import path from 'path'
 export interface Config {
   libraryPath: string
   inboxPath: string
-  backupPath: string
   watchFolders: boolean
   watchIntervalSec: number
   pathTemplate: string
-  sanitizeChars: boolean
   lowercaseExtension: boolean
   padTrackNumber: boolean
   musicbrainz: {
-    server: string
-    port: number
     username: string
     password: string
     acoustidUserKey: string
@@ -30,6 +26,7 @@ export interface Config {
     ffmpeg: string
   }
   batchFlac: boolean
+  /** Default for the "Auto-process after adding" box in Add Music. Only the UI reads it. */
   autoProcess: boolean
   replaygainStandard: 'r128' | 'legacy'
   acoustidConfidenceThreshold: number
@@ -42,17 +39,13 @@ export interface Config {
 const DEFAULTS: Config = {
   libraryPath: process.env.GT_LIBRARY_PATH || path.join(os.homedir(), 'Music'),
   inboxPath: process.env.GT_INBOX_PATH || path.join(os.homedir(), 'Music', '_inbox'),
-  backupPath: process.env.GT_BACKUP_PATH || path.join(os.homedir(), 'Music', '.gt-trash'),
   watchFolders: false,
   watchIntervalSec: 15,
   logLevel: 'info',
   pathTemplate: '%albumartist%/%album% (%date%)/[%disc%-]%tracknumber% - %title%.%extension%',
-  sanitizeChars: true,
   lowercaseExtension: true,
   padTrackNumber: true,
   musicbrainz: {
-    server: 'musicbrainz.org',
-    port: 443,
     username: '',
     password: '',
     acoustidUserKey: '',
@@ -139,6 +132,18 @@ function migratePathTemplate(saved: Record<string, unknown>): void {
   if (saved.pathTemplate === OLD_DEFAULT_PATH_TEMPLATE) saved.pathTemplate = DEFAULTS.pathTemplate
 }
 
+// Settings that were removed because nothing used them. Old configs may still
+// have them; drop them so they aren't written back.
+function dropRemovedSettings(saved: Record<string, unknown>): void {
+  delete saved.backupPath
+  delete saved.sanitizeChars
+  const mb = saved.musicbrainz
+  if (mb && typeof mb === 'object') {
+    delete (mb as Record<string, unknown>).server
+    delete (mb as Record<string, unknown>).port
+  }
+}
+
 function migrateTagSettings(saved: Record<string, unknown>): void {
   const tagSettings = saved.tagSettings
   if (!tagSettings || typeof tagSettings !== 'object') return
@@ -154,7 +159,7 @@ export async function readConfig(options: { strict?: boolean } = {}): Promise<Co
   try {
     const raw = await fs.readFile(configPath(), 'utf-8')
     const saved = JSON.parse(raw)
-    if (saved && typeof saved === 'object') { migrateTagSettings(saved); migratePathTemplate(saved) }
+    if (saved && typeof saved === 'object') { migrateTagSettings(saved); migratePathTemplate(saved); dropRemovedSettings(saved) }
     return { ...DEFAULTS, ...saved }
   } catch (error) {
     if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error

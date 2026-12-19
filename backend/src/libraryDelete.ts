@@ -5,18 +5,18 @@ import type { Config } from './config.js'
 import { removeTracksByPaths } from './db.js'
 
 /**
- * Delete files inside the configured library, inbox or backup folders,
+ * Delete files inside the configured library or inbox folders,
  * drop them from the database and remove folders left empty.
  */
 export async function deleteLibraryFiles(
   filePaths: string[],
-  config: Pick<Config, 'libraryPath' | 'inboxPath' | 'backupPath'>,
+  config: Pick<Config, 'libraryPath' | 'inboxPath'>,
   db: Database.Database,
 ): Promise<{ deleted: string[]; errors: Array<{ path: string; error: string }> }> {
   const deleted: string[] = []
   const alreadyGone: string[] = []
   const errors: Array<{ path: string; error: string }> = []
-  const allowedRoots = [config.libraryPath, config.inboxPath, config.backupPath].filter(Boolean).map(r => path.resolve(r as string))
+  const allowedRoots = [config.libraryPath, config.inboxPath].filter(Boolean).map(r => path.resolve(r))
 
   for (const filePath of filePaths) {
     const resolved = path.resolve(filePath)

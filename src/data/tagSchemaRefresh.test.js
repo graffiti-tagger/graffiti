@@ -7,9 +7,7 @@ import { gridColumns } from '../views/gridColumns.js'
 const schema = {
   tags: [
     ...TAGS.map(t => ({ ...t })),
-    { key: 'mood_custom', label: 'Mood (custom)', group: TAGS[0].group, sortOrder: 999, placeholder: null,
-      multi: { vorbis: true, id3: false, mp4: false }, standard: { vorbis: false, id3: false, mp4: false },
-      nativeKey: { vorbis: 'MOOD_CUSTOM', id3: 'TXXX:MOOD_CUSTOM', mp4: '----:com.apple.iTunes:MOOD_CUSTOM' } },
+    { key: 'mood_custom', label: 'Mood (custom)', group: TAGS[0].group, sortOrder: 999, placeholder: null },
   ],
   groups: [{ key: TAGS[0].group, label: 'G' }],
   vocabularies: { id3_genre: ['Blues', 'Zydeco Punk'] },
