@@ -431,7 +431,6 @@ export const TAGS = [
 export const TAG_BY_KEY = {}
 export const TAGS_BY_GROUP = {}
 export const PATH_PLACEHOLDER_TAGS = []
-export const DEFAULT_GRID_TAGS = []
 export const CORE_FIELD_TAGS = []
 
 // Groups in display order
@@ -450,14 +449,12 @@ function rebuildDerivedLookups() {
   for (const k of Object.keys(TAG_BY_KEY)) delete TAG_BY_KEY[k]
   for (const k of Object.keys(TAGS_BY_GROUP)) delete TAGS_BY_GROUP[k]
   PATH_PLACEHOLDER_TAGS.length = 0
-  DEFAULT_GRID_TAGS.length = 0
   CORE_FIELD_TAGS.length = 0
 
   for (const t of TAGS) {
     TAG_BY_KEY[t.key] = t
     ;(TAGS_BY_GROUP[t.group] ??= []).push(t)
     if (t.placeholder) PATH_PLACEHOLDER_TAGS.push(t)
-    if (t.gridDefault) DEFAULT_GRID_TAGS.push(t)
     if (t.coreField) CORE_FIELD_TAGS.push(t)
   }
 }

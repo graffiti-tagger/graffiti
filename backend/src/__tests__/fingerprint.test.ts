@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac, makeSilentMp3 } from './helpers.js'
-import { generateFingerprint, generateFingerprintsBatch } from '../fingerprint.js'
+import { generateFingerprint } from '../fingerprint.js'
 
 // fpcalc requires >7 seconds of audio to produce a non-empty fingerprint.
 const FPCALC_MIN_SECS = 10
@@ -56,32 +56,5 @@ describe('generateFingerprint', () => {
   test('throws when file does not exist', async () => {
     if (!(await hasBin(BINS.fpcalc))) return
     await assert.rejects(() => generateFingerprint('/nonexistent/track.flac', BINS.fpcalc))
-  })
-})
-
-describe('generateFingerprintsBatch', () => {
-  test('returns a result for each input file', async () => {
-    if (!(await hasBin(BINS.fpcalc)) || !(await hasBin(BINS.ffmpeg))) return
-    const files = await Promise.all([
-      makeSilentFlac(join(tmpDir, 'batch1.flac'), FPCALC_MIN_SECS).then(() => join(tmpDir, 'batch1.flac')),
-      makeSilentFlac(join(tmpDir, 'batch2.flac'), FPCALC_MIN_SECS).then(() => join(tmpDir, 'batch2.flac')),
-    ])
-    const map = await generateFingerprintsBatch(files, BINS.fpcalc)
-    assert.equal(map.size, 2)
-    for (const f of files) {
-      const r = map.get(f)
-      assert.ok(!(r instanceof Error), `Expected result, got Error: ${r}`)
-      if (!(r instanceof Error)) {
-        assert.ok(r.fingerprint.length > 0)
-      }
-    }
-  })
-
-  test('stores an Error for a file that cannot be fingerprinted', async () => {
-    if (!(await hasBin(BINS.fpcalc))) return
-    const bad = '/nonexistent/missing.flac'
-    const map = await generateFingerprintsBatch([bad], BINS.fpcalc)
-    const r = map.get(bad)
-    assert.ok(r instanceof Error, 'Should have stored an Error for a missing file')
   })
 })

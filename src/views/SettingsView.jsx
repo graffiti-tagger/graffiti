@@ -610,13 +610,6 @@ const SettingsView = ({ onAddMusic }) => {
               >
                 <input className="field" value={config.musicbrainz.acoustidUserKey ?? ''} onChange={e => setMb("acoustidUserKey")(e.target.value)} placeholder="Leave blank if not submitting" />
               </SettingRow>
-              <SettingRow
-                label="Submit unmatched fingerprints"
-                hint="When a track isn't found in AcoustID, automatically submit it to help grow the database. Requires a user API key."
-                style={{ opacity: config.musicbrainz.acoustidUserKey ? 1 : 0.45 }}
-              >
-                <Toggle on={config.musicbrainz.submitFingerprints} onChange={setMb("submitFingerprints")} disabled={!config.musicbrainz.acoustidUserKey} />
-              </SettingRow>
 
             </div>
           )}

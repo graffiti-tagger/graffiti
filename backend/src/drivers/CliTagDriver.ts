@@ -1,7 +1,5 @@
 import { execFile, type ChildProcess } from 'child_process'
 import { promisify } from 'util'
-import { writeFile, unlink } from 'fs/promises'
-import { tmpdir } from 'os'
 import path from 'path'
 import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, FileInfo } from './ITagDriver.js'
@@ -240,35 +238,6 @@ export class CliTagDriver extends BaseTagDriver {
 
     for (const f of otherFiles) result.set(f, null)
     return result
-  }
-
-  override async writeTagsBatch(filePaths: string[], tags: TagMap): Promise<void> {
-    const flacFiles = filePaths.filter(p => this.ext(p) === '.flac')
-    const otherFiles = filePaths.filter(p => this.ext(p) !== '.flac')
-
-    if (flacFiles.length > 0) {
-      const removeArgs = Object.keys(tags).map(k => `--remove-tag=${k.toUpperCase()}`)
-      const tagLines = Object.entries(tags).flatMap(([k, v]) =>
-        (Array.isArray(v) ? v : [v]).map(val => `${k.toUpperCase()}=${val}`)
-      ).join('\n') + '\n'
-      // --import-tags-from=- (stdin) only accepts one file. Write to a temp file so
-      // metaflac can apply the same tags to multiple FLAC files in a single call.
-      const tmpFile = path.join(tmpdir(), `gt-tags-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
-      await writeFile(tmpFile, tagLines, 'utf8')
-      try {
-        await execFileP(
-          this.bins.metaflac,
-          [...removeArgs, `--import-tags-from=${tmpFile}`, ...flacFiles],
-          { maxBuffer: MAX_BUFFER, env: METAFLAC_ENV }
-        )
-      } finally {
-        await unlink(tmpFile).catch(() => {})
-      }
-    }
-
-    if (otherFiles.length > 0) {
-      await Promise.all(otherFiles.map(p => this.writeTags(p, tags)))
-    }
   }
 
   // --- FLAC (metaflac) ---
