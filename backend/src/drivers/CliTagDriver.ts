@@ -1,3 +1,5 @@
+import { writeFile, mkdtemp, rm } from 'fs/promises'
+import { tmpdir } from 'os'
 import path from 'path'
 import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, FileInfo } from './ITagDriver.js'
@@ -75,6 +77,13 @@ const MAX_BUFFER = 50 * 1024 * 1024 // 50 MB — handles large tag batches
 const METAFLAC_ENV = { ...process.env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' }
 
 
+
+// vorbiscomment -e escapes: \\ \n \r \0. -R keeps values in UTF-8 whatever
+// the locale, so non-ASCII text is not mangled on read or write.
+const VORBIS_ESCAPES: Record<string, string> = { '\\': '\\', n: '\n', r: '\r', '0': '\0' }
+const escapeVorbis = (s: string) =>
+  s.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\0/g, '\\0')
+const unescapeVorbis = (s: string) => s.replace(/\\([\\nr0])/g, (_, c: string) => VORBIS_ESCAPES[c])
 
 function formatDuration(secs: number): string {
   const m = Math.floor(secs / 60)
@@ -156,16 +165,13 @@ export class CliTagDriver extends BaseTagDriver {
         byDir.get(dir)!.push(f)
       }
       for (const [, files] of byDir) {
-        // --show-md5sum prints "<file>:<md5>" before each file's tags, which
+        // Each file's block starts with a "<file>:METADATA block #" line, which
         // marks where each file starts. Tag order never decides boundaries.
-        const { stdout } = await runTool(
-          this.bins.metaflac, ['--with-filename', '--show-md5sum', '--export-tags-to=-', ...files],
-          { timeoutMs: batchTimeout(files), maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: path.dirname(files[0]) }
-        )
-        const tagMaps = this.parseMultiFlacOutput(stdout, files)
+        const stdout = await this.listFlacComments(files, batchTimeout(files), path.dirname(files[0]))
+        const tagMaps = this.parseFlacCommentList(stdout, files)
 
         if (!tagMaps) {
-          // Markers missing or out of order: read files one by one instead.
+          // Output not understood: read files one by one instead.
           console.warn(`metaflac batch output not understood in ${path.dirname(files[0])}. Falling back to per-file reads.`)
           const fallback = await Promise.all(
             files.map(f => this.readFlac(f).catch(() => ({}) as TagMap))
@@ -240,7 +246,24 @@ export class CliTagDriver extends BaseTagDriver {
     })
   }
 
+  // Lists the Vorbis comment block of each file. Unlike --export-tags-to, this
+  // prefixes every line metaflac writes with "<file>:" and gives the block's
+  // byte length and comment count, so a value that spans several lines (or
+  // has a line like "TITLE=x" in it) can be told apart from the next tag.
+  private async listFlacComments(files: string[], timeoutMs: number, label: string): Promise<string> {
+    const { stdout } = await runTool(
+      this.bins.metaflac,
+      ['--no-utf8-convert', '--with-filename', '--list', '--block-type=VORBIS_COMMENT', ...files],
+      { timeoutMs, maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: label }
+    )
+    return stdout
+  }
+
   private async readFlac(filePath: string): Promise<TagMap> {
+    const tags = this.parseFlacCommentList(await this.listFlacComments([filePath], TAG_TOOL_TIMEOUT_MS, filePath), [filePath])
+    if (tags) return tags[0]
+    // Not expected; keep the old line-based read rather than fail the file.
+    console.warn(`metaflac --list output not understood for ${filePath}; multi-line values may be cut`)
     const { stdout } = await runTool(
       this.bins.metaflac, ['--export-tags-to=-', filePath],
       { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: filePath }
@@ -252,17 +275,51 @@ export class CliTagDriver extends BaseTagDriver {
     const removeArgs = Object.keys(tags).map(k => `--remove-tag=${k.toUpperCase()}`)
     // Write tags via stdin (--import-tags-from=-) so non-ASCII values are sent as
     // UTF-8 bytes directly, avoiding locale-dependent command-line argument encoding.
-    const tagLines = Object.entries(tags).flatMap(([k, v]) =>
-      (Array.isArray(v) ? v : [v]).map(val => `${k.toUpperCase()}=${val}`)
-    ).join('\n') + '\n'
-    await this.metaflacImportStdin(filePath, [...removeArgs, '--import-tags-from=-', filePath], tagLines)
+    const { tagLines, multiline } = this.splitFlacTags(tags)
+    const dir = multiline.length > 0 ? await mkdtemp(path.join(tmpdir(), 'gt-tags-')) : null
+    try {
+      const fileArgs = dir ? await this.setTagFromFileArgs(multiline, dir) : []
+      await this.metaflacImportStdin(filePath, [...removeArgs, '--import-tags-from=-', ...fileArgs, filePath], tagLines)
+    } finally {
+      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
+  // --import-tags-from reads one NAME=VALUE per line, so the extra lines of a
+  // multi-line value would become tags of their own. Those values go through
+  // --set-tag-from-file instead, which stores the file's bytes as the value.
+  // All values of such a key go that way so their order is kept.
+  private splitFlacTags(tags: TagMap): { tagLines: string; multiline: Array<[string, string]> } {
+    const lines: string[] = []
+    const multiline: Array<[string, string]> = []
+    for (const [k, v] of Object.entries(tags)) {
+      const key = k.toUpperCase()
+      const values = Array.isArray(v) ? v : [v]
+      if (values.some(val => /[\r\n]/.test(val))) {
+        for (const val of values) multiline.push([key, val])
+      } else {
+        for (const val of values) lines.push(`${key}=${val}`)
+      }
+    }
+    return { tagLines: lines.join('\n') + '\n', multiline }
+  }
+
+  private async setTagFromFileArgs(values: Array<[string, string]>, dir: string): Promise<string[]> {
+    return Promise.all(values.map(async ([key, val], i) => {
+      const file = path.join(dir, `value-${i}.txt`)
+      await writeFile(file, val, 'utf8')
+      return `--set-tag-from-file=${key}=${file}`
+    }))
   }
 
   // --- OGG (vorbiscomment) ---
 
   private async readOgg(filePath: string): Promise<TagMap> {
-    const { stdout } = await runTool(this.bins.vorbiscomment, ['-l', filePath], { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, file: filePath })
-    return this.parseVorbisComments(stdout)
+    // -e escapes line breaks and backslashes so each comment is one line.
+    const { stdout } = await runTool(this.bins.vorbiscomment, ['-l', '-e', '-R', filePath], { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, file: filePath })
+    const tags: TagMap = {}
+    for (const line of stdout.split('\n')) this.addVorbisComment(tags, unescapeVorbis(line))
+    return tags
   }
 
   private async writeOgg(filePath: string, tags: TagMap): Promise<void> {
@@ -271,9 +328,9 @@ export class CliTagDriver extends BaseTagDriver {
     const existing = await this.readOgg(filePath).catch(() => ({}) as TagMap)
     const merged: TagMap = { ...existing, ...tags }
     const tagArgs = Object.entries(merged).flatMap(([k, v]) =>
-      (Array.isArray(v) ? v : [v]).flatMap(val => ['-t', `${k.toUpperCase()}=${val}`])
+      (Array.isArray(v) ? v : [v]).flatMap(val => ['-t', `${k.toUpperCase()}=${escapeVorbis(val)}`])
     )
-    await runTool(this.bins.vorbiscomment, ['-w', ...tagArgs, filePath], { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, file: filePath })
+    await runTool(this.bins.vorbiscomment, ['-w', '-e', '-R', ...tagArgs, filePath], { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, file: filePath })
   }
 
   // --- MP3 (id3v2) ---
@@ -364,25 +421,34 @@ export class CliTagDriver extends BaseTagDriver {
 
   private async readM4a(filePath: string): Promise<TagMap> {
     const { stdout } = await runTool(this.bins.AtomicParsley, [filePath, '-t'], { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, file: filePath })
+    // Each atom prints as `Atom "©nam" contains: value`, or for freeform atoms
+    // `Atom "----" [com.apple.iTunes;NAME] contains: value`. A multi-line value
+    // carries on over the following lines, so any line that does not start a
+    // new atom belongs to the value before it.
+    const atoms: Array<{ name: string; freeform?: string; value: string }> = []
+    for (const line of stdout.replace(/^\uFEFF/, '').split('\n')) {
+      const m = line.match(/^Atom "(.{4})" (?:\[([^\]]*)\] )?contains: (.*)$/)
+      if (m) atoms.push({ name: m[1], freeform: m[2], value: m[3] })
+      else if (atoms.length > 0) atoms[atoms.length - 1].value += '\n' + line
+    }
     const tags: TagMap = {}
-    for (const line of stdout.split('\n')) {
-      const match = line.match(/Atom "([^"]+)" contains: (.+)/)
-      if (!match) continue
-      const key = match[1] === 'gnre' ? 'genre' : MP4_TO_KEY[match[1]]
+    for (const atom of atoms) {
+      if (atom.freeform !== undefined) continue
+      const key = atom.name === 'gnre' ? 'genre' : MP4_TO_KEY[atom.name]
+      const value = atom.value.trim()
       if (key === 'tracknumber' || key === 'discnumber') {
-        const number = match[2].trim().match(/^(\d+)(?:\s+of\s+(\d+))?$/)
+        const number = value.match(/^(\d+)(?:\s+of\s+(\d+))?$/)
         if (number) {
           tags[key] = number[1]
           if (number[2] && number[2] !== '0') tags[key === 'tracknumber' ? 'tracktotal' : 'disctotal'] = number[2]
         }
-      } else if (key && (match[1] !== 'gnre' || !tags.genre)) tags[key] = match[2].trim()
+      } else if (key && (atom.name !== 'gnre' || !tags.genre)) tags[key] = value
     }
-    // Freeform atoms print as: Atom "----" [com.apple.iTunes;NAME] contains: value
-    for (const line of stdout.split('\n')) {
-      const m = line.match(/Atom "----" \[com\.apple\.iTunes;([^\]]+)\] contains: (.+)/)
-      if (!m) continue
-      const key = m[1].toLowerCase()
-      if (!(key in tags)) tags[key] = m[2].trim()
+    for (const atom of atoms) {
+      const name = atom.name === '----' && atom.freeform?.match(/^com\.apple\.iTunes;(.+)$/)?.[1]
+      if (!name) continue
+      const key = name.toLowerCase()
+      if (!(key in tags)) tags[key] = atom.value.trim()
     }
     return tags
   }
@@ -420,39 +486,79 @@ export class CliTagDriver extends BaseTagDriver {
 
   // --- Parsers ---
 
-  // Parse the output of `metaflac --with-filename --show-md5sum
-  // --export-tags-to=- f1 f2 …`: for each file, a "<file>:<32 hex>" line, then
-  // its tags. Returns null unless every file's marker appears, in order.
-  private parseMultiFlacOutput(output: string, files: string[]): TagMap[] | null {
-    const blocks: string[][] = []
-    const isMarker = (line: string, file: string | undefined) =>
-      file !== undefined && line.length === file.length + 33 && line.startsWith(`${file}:`) &&
-      /^[0-9a-f]{32}$/.test(line.slice(file.length + 1))
-    for (const line of output.split('\n')) {
-      if (isMarker(line, files[blocks.length])) { blocks.push([]); continue }
-      if (blocks.length === 0) { if (line) return null; continue }
-      blocks[blocks.length - 1].push(line)
+  // Parse `metaflac --with-filename --list --block-type=VORBIS_COMMENT f1 f2 …`.
+  // Each block reads:
+  //   <file>:METADATA block #N
+  //   <file>:  type: 4 (VORBIS_COMMENT)
+  //   <file>:  is last: …
+  //   <file>:  length: <bytes>
+  //   <file>:  vendor string: …
+  //   <file>:  comments: <count>
+  //   <file>:    comment[0]: KEY=value      (a value may run over several lines)
+  // A comment ends where "<file>:    comment[k+1]: " starts; the last one ends
+  // when the block's byte length is used up. Files without a block print
+  // nothing and get an empty map. Returns null if the output does not add up.
+  private parseFlacCommentList(output: string, files: string[]): TagMap[] | null {
+    const results: TagMap[] = files.map(() => ({}))
+    const lines = output.split('\n')
+    if (lines[lines.length - 1] === '') lines.pop()
+    const bytes = (s: string) => Buffer.byteLength(s, 'utf8')
+    let i = 0
+    let fi = 0
+    while (i < lines.length) {
+      while (fi < files.length && !lines[i].startsWith(`${files[fi]}:METADATA block #`)) fi++
+      if (fi === files.length) return null
+      const p = `${files[fi]}:`
+      i++
+      const field = (name: string): string | null => {
+        const head = `${p}  ${name}: `
+        return lines[i]?.startsWith(head) ? lines[i++].slice(head.length) : null
+      }
+      if (field('type') === null || field('is last') === null) return null
+      const length = Number(field('length'))
+      const vendor = field('vendor string')
+      const count = Number(field('comments'))
+      if (vendor === null || !Number.isInteger(length) || !Number.isInteger(count)) return null
+
+      let used = 4 + bytes(vendor) + 4
+      for (let k = 0; k < count; k++) {
+        const head = `${p}    comment[${k}]: `
+        if (!lines[i]?.startsWith(head)) return null
+        let entry = lines[i++].slice(head.length)
+        if (k < count - 1) {
+          const nextHead = `${p}    comment[${k + 1}]: `
+          while (i < lines.length && !lines[i].startsWith(nextHead)) entry += '\n' + lines[i++]
+        } else {
+          const want = length - used - 4
+          while (bytes(entry) < want && i < lines.length) entry += '\n' + lines[i++]
+        }
+        used += 4 + bytes(entry)
+        this.addVorbisComment(results[fi], entry)
+      }
+      if (used !== length) return null
     }
-    if (blocks.length !== files.length) return null
-    return blocks.map(lines => this.parseVorbisComments(lines.join('\n')))
+    return results
   }
 
   private parseVorbisComments(output: string): TagMap {
     const tags: TagMap = {}
-    for (const line of output.split('\n')) {
-      const eq = line.indexOf('=')
-      if (eq === -1) continue
-      const key = line.slice(0, eq).toLowerCase().trim()
-      const value = line.slice(eq + 1)
-      if (!key) continue
-      const existing = tags[key]
-      if (existing !== undefined) {
-        tags[key] = Array.isArray(existing) ? [...existing, value] : [existing as string, value]
-      } else {
-        tags[key] = value
-      }
-    }
+    for (const line of output.split('\n')) this.addVorbisComment(tags, line)
     return tags
+  }
+
+  // Add one "KEY=value" comment to tags; repeated keys become arrays.
+  private addVorbisComment(tags: TagMap, comment: string): void {
+    const eq = comment.indexOf('=')
+    if (eq === -1) return
+    const key = comment.slice(0, eq).toLowerCase().trim()
+    const value = comment.slice(eq + 1)
+    if (!key) return
+    const existing = tags[key]
+    if (existing !== undefined) {
+      tags[key] = Array.isArray(existing) ? [...existing, value] : [existing as string, value]
+    } else {
+      tags[key] = value
+    }
   }
 
   private ext(filePath: string): string {
