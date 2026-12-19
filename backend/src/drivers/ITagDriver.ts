@@ -15,6 +15,8 @@ export interface ITagDriver {
   canHandle(filePath: string): boolean
   readTags(filePath: string): Promise<TagMap>
   writeTags(filePath: string, tags: TagMap): Promise<void>
+  /** Deletes these tags from the file (names compared case-insensitively). */
+  removeTags(filePath: string, keys: string[]): Promise<void>
   readFileInfo(filePath: string): Promise<FileInfo>
   readTagsBatch(filePaths: string[]): Promise<Map<string, TagMap>>
   writeTagsBatch(filePaths: string[], tags: TagMap): Promise<void>
@@ -28,6 +30,7 @@ export abstract class BaseTagDriver implements ITagDriver {
   abstract canHandle(filePath: string): boolean
   abstract readTags(filePath: string): Promise<TagMap>
   abstract writeTags(filePath: string, tags: TagMap): Promise<void>
+  abstract removeTags(filePath: string, keys: string[]): Promise<void>
   abstract readFileInfo(filePath: string): Promise<FileInfo>
 
   async readTagsBatch(filePaths: string[]): Promise<Map<string, TagMap>> {
