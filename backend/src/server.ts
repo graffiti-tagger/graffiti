@@ -39,9 +39,10 @@ import { fetchReleaseTracklist, lookupRecording, lookupReleasesText } from './pi
 import { fetchCoverArt } from './pipeline/coverart.js'
 import { startInboxWatcher } from './watcher.js'
 import { applyPuidPgid } from './privileges.js'
-import { log, setLogLevel, getLogLevel, errorDetails, isLogLevel, queryEvents, eventSources, clearEvents, errorsSince } from './eventLog.js'
+import { log, LOG_LEVELS, setLogLevel, getLogLevel, errorDetails, isLogLevel, queryEvents, eventSources, clearEvents, errorsSince } from './eventLog.js'
 import { folderProblems } from './folderAccess.js'
 import { HttpError, registerErrorHandler } from './httpError.js'
+import { settingsChanges } from './settingsChanges.js'
 import multipart from '@fastify/multipart'
 
 const PORT = Number(process.env.PORT ?? 3001)
@@ -147,10 +148,18 @@ async function start() {
     const before = await readConfig()
     await writeConfig(req.body)
     initDrivers(req.body.bins)
+    // What was saved, compared with what was there (secrets show as "changed" only)
+    const changes = settingsChanges(before, await readConfig())
+    const logChanges = () => {
+      const keys = Object.keys(changes)
+      if (keys.length) log.info('settings', `Settings changed: ${keys.join(', ')}`, { details: { changes } })
+    }
+    // Log at whichever of the old and new log levels is more verbose
+    const lowering = isLogLevel(req.body.logLevel) && LOG_LEVELS.indexOf(req.body.logLevel) < LOG_LEVELS.indexOf(getLogLevel())
+    if (!lowering) logChanges()
     setLogLevel(req.body.logLevel)
-    if (before.logLevel !== req.body.logLevel && isLogLevel(req.body.logLevel)) log.info('settings', `Log level set to ${req.body.logLevel}`)
+    if (lowering) logChanges()
     if (['libraryPath', 'inboxPath', 'backupPath'].some(k => before[k as keyof Config] !== req.body[k as keyof Config])) {
-      log.info('settings', 'Folders changed', { details: { library: req.body.libraryPath, inbox: req.body.inboxPath, backup: req.body.backupPath } })
       for (const p of await folderProblems(req.body)) log.error('settings', p.problem, { path: p.path })
     }
     reply.code(204).send()
