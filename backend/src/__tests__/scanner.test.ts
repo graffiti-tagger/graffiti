@@ -13,7 +13,8 @@ process.env.GT_DATA_DIR = dbDir
 import { getDb } from '../db.js'
 import { rescanFile, scanLibrary, rebuildLibrary } from '../scanner.js'
 import { CliTagDriver } from '../drivers/CliTagDriver.js'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, symlinkSync } from 'node:fs'
+import { queryEvents } from '../eventLog.js'
 
 mkdirSync(dbDir, { recursive: true })
 
@@ -185,5 +186,29 @@ describe('rebuildLibrary', () => {
     // Stale entry should be gone
     const stale = db.prepare('SELECT 1 FROM tracks WHERE path = ?').get('/stale/path.flac')
     assert.equal(stale, undefined)
+  })
+})
+
+describe('scan problems in the event log', () => {
+  test('a file that cannot be read is counted and logged with its path', async () => {
+    const dir = join(tmpLib, 'dangling')
+    mkdirSync(dir, { recursive: true })
+    const link = join(dir, 'gone.flac')
+    symlinkSync(join(dir, 'missing-target.flac'), link)
+    const result = await scanLibrary(dir, driver)
+    assert.equal(result.errors, 1)
+    const event = queryEvents(getDb(), { source: 'library' }).events.find(e => e.path === link)
+    assert.equal(event?.level, 'warn')
+    assert.match(event!.message, /ENOENT/)
+  })
+
+  test('rebuild logs that it cleared the index', async () => {
+    const dir = join(tmpLib, 'empty-rebuild')
+    mkdirSync(dir, { recursive: true })
+    getDb().prepare(`INSERT INTO tracks (path, format, tags_json) VALUES ('/stale/a.flac', 'flac', '{}')`).run()
+    await rebuildLibrary(dir, driver)
+    const event = queryEvents(getDb(), { source: 'library' }).events.find(e => /cleared/.test(e.message))
+    assert.match(event!.message, /1 track/)
+    assert.equal(event!.path, dir)
   })
 })

@@ -11,13 +11,18 @@ export function intervalMsFor(cfg: Pick<Config, 'watchIntervalSec'>): number {
 }
 const AUDIO_EXTS = new Set(['.flac', '.mp3', '.ogg', '.m4a', '.aac', '.wav', '.aiff'])
 
-async function walkAudio(dir: string, out: Map<string, string> = new Map()): Promise<Map<string, string>> {
+// Folders that can't be read are added to `unreadable` (folder -> error), so
+// an unreadable inbox isn't mistaken for an empty one.
+async function walkAudio(dir: string, out: Map<string, string>, unreadable: Map<string, string>): Promise<Map<string, string>> {
   let entries: import('fs').Dirent[]
-  try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return out }
+  try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch (e) {
+    unreadable.set(dir, (e as Error).message)
+    return out
+  }
   for (const e of entries) {
     if (e.name.startsWith('.')) continue
     const full = path.join(dir, e.name)
-    if (e.isDirectory()) await walkAudio(full, out)
+    if (e.isDirectory()) await walkAudio(full, out, unreadable)
     else if (AUDIO_EXTS.has(path.extname(e.name).toLowerCase())) {
       try {
         const st = await fs.stat(full)
@@ -37,12 +42,16 @@ async function walkAudio(dir: string, out: Map<string, string> = new Map()): Pro
 export function startInboxWatcher(
   getConfig: () => Promise<Config>,
   process: (paths: string[], cfg: Config) => Promise<unknown>,
-  warn: (msg: string, err: string) => void,
+  warn: (msg: string, err: string, path?: string) => void,
   /** Called with the files about to be handed to `process`. */
   onHandOver: (paths: string[]) => void = () => {},
+  /** Called when watching the inbox starts or stops (watchFolders or inboxPath changed, or stop()). */
+  onWatching: (watching: boolean, inboxPath: string) => void = () => {},
 ): () => void {
   const pending = new Map<string, string>() // path -> signature last seen
   const handled = new Set<string>()          // paths already handed over
+  const reported = new Set<string>()         // unreadable folders already warned about
+  let watchingPath: string | null = null
 
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -52,8 +61,21 @@ export function startInboxWatcher(
     try {
       const cfg = await getConfig()
       delay = intervalMsFor(cfg)
-      if (!cfg.watchFolders || !cfg.inboxPath) { pending.clear(); return }
-      const current = await walkAudio(cfg.inboxPath)
+      const active = cfg.watchFolders && cfg.inboxPath ? cfg.inboxPath : null
+      if (active !== watchingPath) {
+        if (watchingPath) onWatching(false, watchingPath)
+        if (active) onWatching(true, active)
+        watchingPath = active
+      }
+      if (!active) { pending.clear(); return }
+      const unreadable = new Map<string, string>()
+      const current = await walkAudio(active, new Map(), unreadable)
+      // Warn once per unreadable folder, again only after it was readable in between
+      for (const [dir, error] of unreadable) {
+        if (!reported.has(dir)) warn('Inbox folder not readable', error, dir)
+      }
+      for (const dir of [...reported]) if (!unreadable.has(dir)) reported.delete(dir)
+      for (const dir of unreadable.keys()) reported.add(dir)
 
       for (const p of [...handled]) if (!current.has(p)) handled.delete(p)
       for (const p of [...pending.keys()]) if (!current.has(p)) pending.delete(p)
@@ -81,5 +103,10 @@ export function startInboxWatcher(
   }
   timer = setTimeout(tick, 0)
   timer.unref?.()
-  return () => { stopped = true; clearTimeout(timer) }
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    if (watchingPath) onWatching(false, watchingPath)
+    watchingPath = null
+  }
 }

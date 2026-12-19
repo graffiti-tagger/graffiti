@@ -27,7 +27,8 @@ async function walkAudioFiles(dir: string): Promise<string[]> {
     let entries: import('fs').Dirent[]
     try {
       entries = await fs.readdir(current, { withFileTypes: true })
-    } catch {
+    } catch (err) {
+      log.warn('library', `Folder not scanned: ${(err as Error).message}`, { path: current, details: errorDetails(err) })
       return
     }
     for (const entry of entries) {
@@ -88,7 +89,8 @@ export async function rebuildLibrary(
   libraryPath: string,
   driver: ITagDriver
 ): Promise<ScanResult> {
-  getDb().prepare('DELETE FROM tracks').run()
+  const { changes } = getDb().prepare('DELETE FROM tracks').run()
+  log.info('library', `Library index cleared for the rebuild (${changes} track(s))`, { path: libraryPath })
   return scanLibrary(libraryPath, driver)
 }
 
@@ -115,7 +117,10 @@ export async function scanLibrary(
 
   for (const [, dirFiles] of byDir) {
     // Stat all files in the directory up front
-    const stats = await Promise.all(dirFiles.map(f => fs.stat(f).catch(() => null)))
+    const stats = await Promise.all(dirFiles.map(f => fs.stat(f).catch(err => {
+      log.warn('library', `File not scanned: ${(err as Error).message}`, { path: f, details: errorDetails(err) })
+      return null
+    })))
 
     // Separate files that need scanning from those that are unchanged
     const toScan: string[] = []
@@ -157,7 +162,9 @@ export async function scanLibrary(
     // Upsert the whole directory in a single transaction
     db.transaction(() => {
       for (const filePath of toScan) {
-        const tags = tagMap.get(filePath) ?? {}
+        // Unreadable tags were logged by the driver; don't index the file with empty tags
+        const tags = tagMap.get(filePath)
+        if (!tags) { result.errors++; continue }
         const statIdx = dirFiles.indexOf(filePath)
         const stat = stats[statIdx]
         if (!stat) continue
@@ -211,6 +218,9 @@ export async function refreshFixedTracks(paths: string[]): Promise<void> {
   for (const filePath of paths) {
     try {
       await rescanFile(filePath, driverFor(filePath))
-    } catch { /* ignore individual file errors */ }
+    } catch (err) {
+      // One file failing doesn't stop the others; its row keeps the old tags
+      log.warn('library', `Library entry not refreshed: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+    }
   }
 }
