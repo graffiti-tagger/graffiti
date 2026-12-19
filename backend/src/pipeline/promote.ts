@@ -187,7 +187,9 @@ export async function promoteFiles(
       const createdRoot = await fs.mkdir(path.dirname(destPath), { recursive: true })
       const { sourceNotRemoved } = await moveWithoutOverwrite(filePath, destPath, { copy: copy.has(filePath) })
       if (sourceNotRemoved) {
-        warnings.push({ path: filePath, warning: `Moved to ${destPath}, but the original could not be removed from the inbox: ${sourceNotRemoved}` })
+        const warning = `Moved to ${destPath}, but the original could not be removed from the inbox: ${sourceNotRemoved}`
+        warnings.push({ path: filePath, warning })
+        log.warn('promote', warning, { path: filePath, details: { destination: destPath, error: sourceNotRemoved } })
       }
       fixOwnership(destPath, createdRoot)
       await rescanFile(destPath, driver)

@@ -215,6 +215,10 @@ test('promote indexes a file whose original could not be removed, with a warning
   assert.equal(result.warnings[0].path, incoming)
   assert.match(result.warnings[0].warning, /could not be removed.*EACCES/i)
   assert.ok(getDb().prepare('SELECT 1 FROM tracks WHERE path = ?').get(dest), 'the library copy is indexed')
+  const { queryEvents } = await import('../../eventLog.js')
+  const note = queryEvents(getDb(), { source: 'promote', limit: 50 }).events.find(e => e.path === incoming)
+  assert.equal(note?.level, 'warn', 'the original left behind is a warning in the event log')
+  assert.match(note?.message ?? '', /could not be removed from the inbox.*EACCES/)
 })
 
 test('promote can copy chosen files and leave their originals', async t => {
