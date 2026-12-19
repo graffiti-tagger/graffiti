@@ -102,3 +102,35 @@ test('an album folder is handed over only when none of its files is still changi
   expect(((proc.mock.calls[0] as unknown[])[0] as string[]).sort()).toEqual([done, copying])
   await fs.rm(dir, { recursive: true })
 })
+
+test('an unreadable inbox is reported once, not treated as empty in silence', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const missing = path.join(os.tmpdir(), `gt-no-inbox-${Date.now()}`)
+  const warn = vi.fn()
+  const stop = startInboxWatcher(async () => ({ watchFolders: true, inboxPath: missing, watchIntervalSec: 5 }) as never, async () => {}, warn)
+  for (let i = 0; i < 3; i++) { await vi.advanceTimersByTimeAsync(i ? 5_000 : 0); await settle() }
+  stop()
+  vi.useRealTimers()
+  expect(warn).toHaveBeenCalledTimes(1)
+  expect(warn.mock.calls[0][1]).toMatch(/ENOENT/)
+  expect(warn.mock.calls[0][2]).toBe(missing)
+})
+
+test('reports when watching starts and stops', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-inbox-'))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const cfg = { watchFolders: true, inboxPath: dir, watchIntervalSec: 5 }
+  const onWatching = vi.fn()
+  const stop = startInboxWatcher(async () => cfg as never, async () => {}, () => {}, () => {}, onWatching)
+  await vi.advanceTimersByTimeAsync(0); await settle()
+  expect(onWatching.mock.calls).toEqual([[true, dir]])
+  cfg.watchFolders = false
+  await vi.advanceTimersByTimeAsync(5_000); await settle()
+  expect(onWatching.mock.calls).toEqual([[true, dir], [false, dir]])
+  cfg.watchFolders = true
+  await vi.advanceTimersByTimeAsync(15_000); await settle()
+  stop()
+  vi.useRealTimers()
+  expect(onWatching.mock.calls).toEqual([[true, dir], [false, dir], [true, dir], [false, dir]])
+  await fs.rm(dir, { recursive: true })
+})

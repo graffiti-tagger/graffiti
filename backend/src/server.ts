@@ -65,7 +65,7 @@ function artOutcome(action: string, paths: string[], results: PromiseSettledResu
 }
 
 async function start() {
-  applyPuidPgid()
+  const ownershipProblems = applyPuidPgid()
   const config = await readConfig()
   initDrivers(config.bins)
   setLogLevel(config.logLevel)
@@ -73,6 +73,7 @@ async function start() {
     uid: process.getuid?.(), gid: process.getgid?.(), groups: process.getgroups?.(),
     library: config.libraryPath, inbox: config.inboxPath, backup: config.backupPath, logLevel: getLogLevel(),
   } })
+  for (const p of ownershipProblems) log.warn('system', p.problem, { path: p.path })
   for (const p of await folderProblems(config)) log.error('system', p.problem, { path: p.path })
 
   const app = Fastify({ logger: true })
@@ -1789,11 +1790,11 @@ async function start() {
   async function pollAcoustIDQueue() {
     const db = getDb()
     const removed = removeStaleSubmissions(db)
-    if (removed > 0) app.log.info({ removed }, 'acoustid-queue: removed stale submissions')
+    if (removed > 0) log.info('acoustid', `Dropped ${removed} AcoustID submission(s) still pending after 24 hours`)
 
     const pending = getPendingSubmissions(db)
     if (pending.length === 0) return
-    app.log.info({ count: pending.length }, 'acoustid-queue: checking pending submissions')
+    log.debug('acoustid', `Checking ${pending.length} pending AcoustID submission(s)`)
 
     for (let i = 0; i < pending.length; i += ACOUSTID_BATCH_SIZE) {
       const batch = pending.slice(i, i + ACOUSTID_BATCH_SIZE)
@@ -1830,12 +1831,12 @@ async function start() {
   }
 
   setInterval(
-    () => pollAcoustIDQueue().catch(err => app.log.warn({ err: err.message }, 'acoustid-queue: poll error')),
+    () => pollAcoustIDQueue().catch(err => log.warn('acoustid', `AcoustID queue check failed: ${err.message}`, { details: errorDetails(err) })),
     ACOUSTID_POLL_INTERVAL
   )
   // Check once 30s after startup to pick up any submissions from a previous session
   setTimeout(
-    () => pollAcoustIDQueue().catch(err => app.log.warn({ err: err.message }, 'acoustid-queue: startup poll error')),
+    () => pollAcoustIDQueue().catch(err => log.warn('acoustid', `AcoustID queue check failed: ${err.message}`, { details: errorDetails(err) })),
     30_000
   )
 
@@ -1845,8 +1846,9 @@ async function start() {
       const job = startBatchJob(paths, cfg, { replaygain: true, promote: !!cfg.libraryPath })
       await waitForBatchJob(job.id)
     },
-    (msg, err) => log.error('watcher', `${msg}: ${err}`),
+    (msg, err, p) => log.warn('watcher', `${msg}: ${err}`, { path: p ?? null }),
     paths => log.info('watcher', `${paths.length} new file(s) in the inbox; starting a job`, { path: paths.length ? path.dirname(paths[0]) : null, details: { files: paths } }),
+    (watching, inboxPath) => log.info('watcher', watching ? 'Watching the inbox for new files' : 'Stopped watching the inbox', { path: inboxPath }),
   )
 
   await app.listen({ port: PORT, host: '0.0.0.0' })
