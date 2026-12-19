@@ -18,9 +18,9 @@ export function ToastHost() {
     }
     return () => { pushToast = () => {} }
   }, [])
-  if (items.length === 0) return null
+  // The live region stays mounted (even when empty) so screen readers announce new toasts.
   return (
-    <div style={{ position: 'fixed', top: 12, right: 12, zIndex: 9999, display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 360 }}>
+    <div role="status" aria-live="polite" style={{ position: 'fixed', top: 12, right: 12, zIndex: 9999, display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 360 }}>
       {items.map(i => (
         <div key={i.id} onClick={() => setItems(list => list.filter(x => x.id !== i.id))} style={{
           padding: '10px 14px', fontSize: 13, cursor: 'pointer',
