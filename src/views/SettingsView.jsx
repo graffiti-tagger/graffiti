@@ -503,7 +503,7 @@ const SettingsView = ({ onAddMusic }) => {
                     <span style={{ fontSize: 12, color: rebuildResult.error ? "var(--pink)" : "var(--green)" }}>
                       {rebuildResult.error
                         ? `Error: ${rebuildResult.error}`
-                        : `Done — ${rebuildResult.added} added, ${rebuildResult.skipped} unchanged in ${(rebuildResult.durationMs / 1000).toFixed(1)}s`}
+                        : `Done — ${rebuildResult.added} added, ${rebuildResult.updated} re-read, ${rebuildResult.removed} removed in ${(rebuildResult.durationMs / 1000).toFixed(1)}s`}
                     </span>
                   )}
                 </div>

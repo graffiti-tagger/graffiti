@@ -1127,16 +1127,10 @@ async function start() {
     rebuildStatus = { running: true, result: null }
     reply.code(202).send({ running: true })
     const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
-    log.info('library', 'Full library rebuild started', { path: config.libraryPath })
+    // rebuildLibrary logs start, finish and failure itself
     rebuildLibrary(config.libraryPath, driver)
-      .then(result => {
-        rebuildStatus = { running: false, result }
-        log.info('library', `Library rebuild finished: ${result.added} tracks indexed`, { details: { ...result } })
-      })
-      .catch(err => {
-        rebuildStatus = { running: false, result: { error: (err as Error).message } }
-        log.error('library', 'Library rebuild failed', { details: errorDetails(err) })
-      })
+      .then(result => { rebuildStatus = { running: false, result } })
+      .catch(err => { rebuildStatus = { running: false, result: { error: (err as Error).message } } })
   })
 
   app.post('/api/library/scan', async (req, reply) => {
@@ -1147,11 +1141,9 @@ async function start() {
     }
     try {
       const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
-      const result = await scanLibrary(config.libraryPath, driver)
-      log.info('library', 'Library scan finished', { details: { ...result } })
-      return result
+      // scanLibrary logs start, finish and failure itself
+      return await scanLibrary(config.libraryPath, driver)
     } catch (err: unknown) {
-      log.error('library', 'Library scan failed', { details: errorDetails(err) })
       reply.code(500)
       return { error: (err as Error).message }
     }
