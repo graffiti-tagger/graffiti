@@ -7,13 +7,16 @@ function parseId(v: string | undefined): number | null {
 }
 
 // Honours PUID/PGID (and optional UMASK): chowns the app's own dirs, then drops root.
-export function applyPuidPgid(env: NodeJS.ProcessEnv = process.env): void {
+// Returns problems for the caller to log: this runs before the database may be
+// opened, since opening it as root would leave root-owned files behind.
+export function applyPuidPgid(env: NodeJS.ProcessEnv = process.env): Array<{ path: string; problem: string }> {
+  const problems: Array<{ path: string; problem: string }> = []
   const umask = env.UMASK?.trim()
   if (umask && /^[0-7]{3,4}$/.test(umask)) process.umask(parseInt(umask, 8))
 
   const uid = parseId(env.PUID)
   const gid = parseId(env.PGID) ?? uid
-  if (uid === null || typeof process.getuid !== 'function' || process.getuid() !== 0) return
+  if (uid === null || typeof process.getuid !== 'function' || process.getuid() !== 0) return problems
 
   for (const dir of [env.GT_CONFIG_DIR, env.GT_DATA_DIR]) {
     if (!dir) continue
@@ -21,11 +24,12 @@ export function applyPuidPgid(env: NodeJS.ProcessEnv = process.env): void {
       fs.mkdirSync(dir, { recursive: true })
       chownTree(dir, uid, gid ?? uid)
     } catch (e) {
-      console.warn(`PUID/PGID: could not chown ${dir}: ${(e as Error).message}`)
+      problems.push({ path: dir, problem: `PUID/PGID: could not chown: ${(e as Error).message}` })
     }
   }
   if (gid !== null) { process.setgroups?.([gid]); process.setgid?.(gid) }
   process.setuid?.(uid)
+  return problems
 }
 
 function chownTree(p: string, uid: number, gid: number): void {
