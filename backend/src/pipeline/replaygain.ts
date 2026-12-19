@@ -1,9 +1,6 @@
 import fs from 'fs/promises'
 import path from 'path'
-import { execFile } from 'child_process'
-import { promisify } from 'util'
-
-const execFileP = promisify(execFile)
+import { runTool, timeoutForFiles, REPLAYGAIN_BASE_MS, REPLAYGAIN_MS_PER_MB } from '../runTool.js'
 
 export async function runReplayGain(
   filePaths: string[],
@@ -19,7 +16,10 @@ export async function runReplayGain(
   if (standard === 'r128') args.push('-l', '-23')
   args.push(...filePaths)
 
-  await execFileP(rsgainBin, args, { maxBuffer: 16 * 1024 * 1024 })
+  // A whole album can legitimately take minutes, so the limit scales with its size.
+  const timeoutMs = await timeoutForFiles(filePaths, REPLAYGAIN_BASE_MS, REPLAYGAIN_MS_PER_MB)
+  // Callers log ReplayGain failures themselves
+  await runTool(rsgainBin, args, { timeoutMs, maxBuffer: 16 * 1024 * 1024, file: path.dirname(filePaths[0]), logTimeout: false })
 }
 
 /**

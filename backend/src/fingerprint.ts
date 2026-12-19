@@ -1,7 +1,4 @@
-import { execFile } from 'child_process'
-import { promisify } from 'util'
-
-const execFileP = promisify(execFile)
+import { runTool, FPCALC_TIMEOUT_MS } from './runTool.js'
 
 export interface FingerprintResult {
   duration: number
@@ -12,7 +9,7 @@ export async function generateFingerprint(
   filePath: string,
   fpcalcBin: string
 ): Promise<FingerprintResult> {
-  const { stdout } = await execFileP(fpcalcBin, ['-json', filePath])
+  const { stdout } = await runTool(fpcalcBin, ['-json', filePath], { timeoutMs: FPCALC_TIMEOUT_MS, file: filePath })
   const parsed = JSON.parse(stdout.trim()) as { duration: number; fingerprint: string }
   if (!parsed.fingerprint || !parsed.duration) {
     throw new Error('fpcalc returned unexpected output')

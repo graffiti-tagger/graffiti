@@ -23,6 +23,8 @@ import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
 import { toFileKeys, toLogicalTags } from './tagKeys.js'
 import { generateFingerprint, generateFingerprintsBatch } from './fingerprint.js'
+import { runTool, ToolTimeoutError, VERSION_TIMEOUT_MS } from './runTool.js'
+import { fetchWithTimeout, MUSICBRAINZ_TIMEOUT_MS } from './fetchWithTimeout.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
@@ -103,15 +105,11 @@ async function start() {
     await Promise.all(
       Object.entries(bins).map(async ([key, bin]) => {
         try {
-          const { stdout, stderr } = await import('child_process').then(({ execFile }) =>
-            new Promise<{ stdout: string; stderr: string }>((resolve, reject) =>
-              execFile(bin, versionFlags[key], (err, stdout, stderr) => {
-                // Some tools exit non-zero for --version; treat any output as success
-                if (err && !stdout && !stderr) reject(err)
-                else resolve({ stdout, stderr })
-              })
-            )
-          )
+          const { stdout, stderr } = await runTool(bin, versionFlags[key], { timeoutMs: VERSION_TIMEOUT_MS }).catch((err: Error & { stdout?: string; stderr?: string }) => {
+            // Some tools exit non-zero for --version; treat any output as success
+            if (err instanceof ToolTimeoutError || (!err.stdout && !err.stderr)) throw err
+            return { stdout: err.stdout ?? '', stderr: err.stderr ?? '' }
+          })
           const text = (stdout + stderr).trim()
           const match = text.match(/\d+\.\d+[\d.]*/)
           results[key] = { ok: true, version: match ? match[0] : null }
@@ -952,9 +950,9 @@ async function start() {
       let releaseGroupId = ''
 
       if (releaseId) {
-        const res = await fetch(
+        const res = await fetchWithTimeout(
           `https://musicbrainz.org/ws/2/release/${releaseId}?inc=recordings+artist-credits+release-groups&fmt=json`,
-          { headers: mbHeaders }
+          { headers: mbHeaders }, MUSICBRAINZ_TIMEOUT_MS, { source: 'musicbrainz' }
         )
         if (res.ok) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1135,9 +1133,9 @@ async function start() {
         mbHeaders['Authorization'] = 'Basic ' + Buffer.from(`${config.musicbrainz.username}:${config.musicbrainz.password}`).toString('base64')
       }
 
-      const relRes = await fetch(
+      const relRes = await fetchWithTimeout(
         `https://musicbrainz.org/ws/2/release/${releaseId}?inc=recordings+artist-credits+release-groups+labels+media&fmt=json`,
-        { headers: mbHeaders }
+        { headers: mbHeaders }, MUSICBRAINZ_TIMEOUT_MS, { source: 'musicbrainz' }
       )
       if (!relRes.ok) {
         const body = await relRes.text().catch(() => '')

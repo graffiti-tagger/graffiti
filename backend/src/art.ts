@@ -1,11 +1,8 @@
 import fs from 'fs/promises'
 import path from 'path'
 import os from 'os'
-import { execFile } from 'child_process'
-import { promisify } from 'util'
 import NodeID3 from 'node-id3'
-
-const execFileP = promisify(execFile)
+import { runTool, tagWriteTimeout } from './runTool.js'
 
 export interface ArtImage {
   data: Buffer
@@ -250,7 +247,8 @@ export async function removeEmbeddedArt(
 ): Promise<void> {
   const ext = path.extname(filePath).toLowerCase()
   if (ext === '.flac') {
-    await execFileP(bins.metaflac, ['--remove', '--block-type=PICTURE', '--dont-use-padding', filePath])
+    // --dont-use-padding rewrites the whole file
+    await runTool(bins.metaflac, ['--remove', '--block-type=PICTURE', '--dont-use-padding', filePath], { timeoutMs: await tagWriteTimeout([filePath]), file: filePath })
   } else if (ext === '.mp3') {
     const tags = NodeID3.read(filePath)
     delete tags.image
@@ -302,8 +300,9 @@ async function setFlacPicture(
     const work = path.join(path.dirname(filePath), `.${path.basename(filePath)}.gt-art-${process.pid}`)
     try {
       await fs.copyFile(filePath, work)
-      await execFileP(bins.metaflac, ['--remove', '--block-type=PICTURE', work])
-      await execFileP(bins.metaflac, [...imports, work])
+      const timeoutMs = await tagWriteTimeout([work])
+      await runTool(bins.metaflac, ['--remove', '--block-type=PICTURE', work], { timeoutMs, file: filePath })
+      await runTool(bins.metaflac, [...imports, work], { timeoutMs, file: filePath })
       await fs.rename(work, filePath)
     } catch (err) {
       await fs.rm(work, { force: true })

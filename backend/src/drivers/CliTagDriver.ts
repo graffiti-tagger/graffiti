@@ -1,12 +1,12 @@
-import { execFile, type ChildProcess } from 'child_process'
-import { promisify } from 'util'
 import { writeFile, unlink } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
 import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, FileInfo } from './ITagDriver.js'
+import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS, TAG_TOOL_PER_FILE_MS } from '../runTool.js'
 
-const execFileP = promisify(execFile)
+// One metaflac call over a whole folder gets more time per file
+const batchTimeout = (files: string[]) => TAG_TOOL_TIMEOUT_MS + files.length * TAG_TOOL_PER_FILE_MS
 
 // Tags that appear exactly once per file — seeing a second occurrence signals
 // a new file has started in multi-file metaflac output.
@@ -136,8 +136,8 @@ export class CliTagDriver extends BaseTagDriver {
     if (ext === '.flac') {
       try {
         const [samplesOut, rateOut] = await Promise.all([
-          execFileP(this.bins.metaflac, ['--show-total-samples', filePath]),
-          execFileP(this.bins.metaflac, ['--show-sample-rate', filePath]),
+          runTool(this.bins.metaflac, ['--show-total-samples', filePath], { timeoutMs: TAG_TOOL_TIMEOUT_MS, file: filePath }),
+          runTool(this.bins.metaflac, ['--show-sample-rate', filePath], { timeoutMs: TAG_TOOL_TIMEOUT_MS, file: filePath }),
         ])
         const totalSamples = parseInt(samplesOut.stdout.trim())
         const sampleRate = parseInt(rateOut.stdout.trim())
@@ -167,9 +167,9 @@ export class CliTagDriver extends BaseTagDriver {
         byDir.get(dir)!.push(f)
       }
       for (const [, files] of byDir) {
-        const { stdout } = await execFileP(
+        const { stdout } = await runTool(
           this.bins.metaflac, ['--export-tags-to=-', ...files],
-          { maxBuffer: MAX_BUFFER, encoding: 'utf8', env: METAFLAC_ENV }
+          { timeoutMs: batchTimeout(files), maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: path.dirname(files[0]) }
         )
         const tagMaps = this.parseMultiFlacOutput(stdout, files.length)
 
@@ -217,8 +217,8 @@ export class CliTagDriver extends BaseTagDriver {
       for (const [, files] of byDir) {
         try {
           const [samplesOut, rateOut] = await Promise.all([
-            execFileP(this.bins.metaflac, ['--show-total-samples', ...files], { maxBuffer: MAX_BUFFER }),
-            execFileP(this.bins.metaflac, ['--show-sample-rate', ...files], { maxBuffer: MAX_BUFFER }),
+            runTool(this.bins.metaflac, ['--show-total-samples', ...files], { timeoutMs: batchTimeout(files), maxBuffer: MAX_BUFFER, file: path.dirname(files[0]) }),
+            runTool(this.bins.metaflac, ['--show-sample-rate', ...files], { timeoutMs: batchTimeout(files), maxBuffer: MAX_BUFFER, file: path.dirname(files[0]) }),
           ])
           const samplesLines = samplesOut.stdout.trim().split('\n')
           const rateLines = rateOut.stdout.trim().split('\n')
@@ -256,10 +256,10 @@ export class CliTagDriver extends BaseTagDriver {
       const tmpFile = path.join(tmpdir(), `gt-tags-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
       await writeFile(tmpFile, tagLines, 'utf8')
       try {
-        await execFileP(
+        await runTool(
           this.bins.metaflac,
           [...removeArgs, `--import-tags-from=${tmpFile}`, ...flacFiles],
-          { maxBuffer: MAX_BUFFER, env: METAFLAC_ENV }
+          { timeoutMs: await tagWriteTimeout(flacFiles), maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: path.dirname(flacFiles[0]) }
         )
       } finally {
         await unlink(tmpFile).catch(() => {})
@@ -273,22 +273,16 @@ export class CliTagDriver extends BaseTagDriver {
 
   // --- FLAC (metaflac) ---
 
-  private metaflacImportStdin(args: string[], tagLines: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const child: ChildProcess = execFile(
-        this.bins.metaflac, args, { maxBuffer: MAX_BUFFER, env: METAFLAC_ENV },
-        (err) => (err ? reject(err) : resolve())
-      )
-      child.stdin!.setDefaultEncoding('utf8')
-      child.stdin!.write(tagLines)
-      child.stdin!.end()
+  private async metaflacImportStdin(filePath: string, args: string[], tagLines: string): Promise<void> {
+    await runTool(this.bins.metaflac, args, {
+      timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, input: tagLines, file: filePath,
     })
   }
 
   private async readFlac(filePath: string): Promise<TagMap> {
-    const { stdout } = await execFileP(
+    const { stdout } = await runTool(
       this.bins.metaflac, ['--export-tags-to=-', filePath],
-      { maxBuffer: MAX_BUFFER, encoding: 'utf8', env: METAFLAC_ENV }
+      { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: filePath }
     )
     return this.parseVorbisComments(stdout)
   }
@@ -300,13 +294,13 @@ export class CliTagDriver extends BaseTagDriver {
     const tagLines = Object.entries(tags).flatMap(([k, v]) =>
       (Array.isArray(v) ? v : [v]).map(val => `${k.toUpperCase()}=${val}`)
     ).join('\n') + '\n'
-    await this.metaflacImportStdin([...removeArgs, '--import-tags-from=-', filePath], tagLines)
+    await this.metaflacImportStdin(filePath, [...removeArgs, '--import-tags-from=-', filePath], tagLines)
   }
 
   // --- OGG (vorbiscomment) ---
 
   private async readOgg(filePath: string): Promise<TagMap> {
-    const { stdout } = await execFileP(this.bins.vorbiscomment, ['-l', filePath], { maxBuffer: MAX_BUFFER })
+    const { stdout } = await runTool(this.bins.vorbiscomment, ['-l', filePath], { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, file: filePath })
     return this.parseVorbisComments(stdout)
   }
 
@@ -318,7 +312,7 @@ export class CliTagDriver extends BaseTagDriver {
     const tagArgs = Object.entries(merged).flatMap(([k, v]) =>
       (Array.isArray(v) ? v : [v]).flatMap(val => ['-t', `${k.toUpperCase()}=${val}`])
     )
-    await execFileP(this.bins.vorbiscomment, ['-w', ...tagArgs, filePath], { maxBuffer: MAX_BUFFER })
+    await runTool(this.bins.vorbiscomment, ['-w', ...tagArgs, filePath], { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, file: filePath })
   }
 
   // --- MP3 (id3v2) ---
@@ -408,7 +402,7 @@ export class CliTagDriver extends BaseTagDriver {
   // --- M4A (AtomicParsley) ---
 
   private async readM4a(filePath: string): Promise<TagMap> {
-    const { stdout } = await execFileP(this.bins.AtomicParsley, [filePath, '-t'], { maxBuffer: MAX_BUFFER })
+    const { stdout } = await runTool(this.bins.AtomicParsley, [filePath, '-t'], { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, file: filePath })
     const tags: TagMap = {}
     for (const line of stdout.split('\n')) {
       const match = line.match(/Atom "([^"]+)" contains: (.+)/)
@@ -460,7 +454,7 @@ export class CliTagDriver extends BaseTagDriver {
     }
     if (args.length === 1) return
     args.push('--overWrite')
-    await execFileP(this.bins.AtomicParsley, args, { maxBuffer: MAX_BUFFER })
+    await runTool(this.bins.AtomicParsley, args, { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, file: filePath })
   }
 
   // --- Parsers ---

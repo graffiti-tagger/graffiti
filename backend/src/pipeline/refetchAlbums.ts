@@ -1,6 +1,7 @@
 import path from 'path'
 import { formatArtistCredit, lookupReleasesTextWithRetry, normalizeMusicBrainzText, type MBReleaseCandidate } from './musicbrainz.js'
 import { fetchCoverArt } from './coverart.js'
+import { fetchWithTimeout, MUSICBRAINZ_TIMEOUT_MS } from '../fetchWithTimeout.js'
 import { addEmbeddedArt } from '../art.js'
 import { driverFor } from '../drivers/index.js'
 import { getDb, getTagPrefs, getTrackByPath, TrackRow } from '../db.js'
@@ -149,9 +150,9 @@ async function fetchReleaseDetails(
   }
   try {
     await acquireMB()
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://musicbrainz.org/ws/2/release/${releaseId}?inc=artist-credits+release-groups+labels+media&fmt=json`,
-      { headers }
+      { headers }, MUSICBRAINZ_TIMEOUT_MS, { source: 'musicbrainz' }
     )
     if (!res.ok) return null
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
