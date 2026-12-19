@@ -29,6 +29,7 @@ import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
 import { runReplayGain, libraryReplayGainGroups } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
 import { auditTags } from './pipeline/tagAudit.js'
+import { removeIgnoredTags } from './pipeline/removeIgnoredTags.js'
 import { organizeLibrary, reviewLibraryPaths } from './pipeline/organizeLibrary.js'
 import { startBatchJob, waitForBatchJob, snapshotJob, listBatchJobs, getBatchJob, dismissBatchJob } from './batch.js'
 import { computeHealth } from './pipeline/health.js'
@@ -1755,22 +1756,10 @@ async function start() {
       if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(data)}\n\n`)
     }
 
-    const db = getDb()
-    const rows = getAllTracks(db)
-    const total = rows.length
-
     try {
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i]
-        try {
-          const driver = driverFor(row.path)
-          const tagsToRemove: Record<string, string> = {}
-          for (const key of ignoredKeys) tagsToRemove[key] = ''
-          await driver.writeTags(row.path, tagsToRemove)
-          await rescanFile(row.path, driver)
-        } catch { /* skip unreadable files */ }
-        send({ done: i + 1, total, path: row.path })
-      }
+      await removeIgnoredTags(getAllTracks(getDb()).map(r => r.path), ignoredKeys, (done, total, p) => send({ done, total, path: p }))
+    } catch (err) {
+      log.error('tags', `Removing ignored tags stopped: ${(err as Error).message}`, { details: errorDetails(err) })
     } finally {
       if (!raw.writableEnded) raw.end()
     }
