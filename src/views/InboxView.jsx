@@ -3,6 +3,7 @@ import { TopNav, StatusBar, Pill } from '../components/shell.jsx'
 import AddToInbox from '../components/AddToInbox.jsx'
 import BatchJobs, { startBatch } from '../components/BatchJobs.jsx'
 import { toast } from '../components/Toast.jsx'
+import { promoteOutcome } from '../components/promoteOutcome.js'
 import { AlbumReviewDialog } from '../components/ProcessPanel.jsx'
 
 // ─── helpers ────────────────────────────────────────────────────────────────
@@ -197,6 +198,11 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
           {PHASE_LABEL[fs.phase] ?? fs.phase.toUpperCase()}
         </span>
       </div>
+      {fs.error && (
+        <div style={{ fontSize: 10, fontFamily: 'var(--f-mono)', color: 'var(--pink)', margin: '2px 0 4px', wordBreak: 'break-word' }}>
+          {fs.error}
+        </div>
+      )}
       {activeSteps.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px' }}>
           {activeSteps.map(step => {
@@ -345,14 +351,13 @@ const ProcessPanel = ({ selected, autoStartTrigger, onPromoted }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths: rgPaths }),
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok && data.promoted?.length === 0) {
-        toast(`Promote failed: ${data.error ?? res.status}`, { tone: 'error' })
-        return
-      }
-      // Mark promoted files as removed
-      for (const p of rgPaths) patchFile(p, { phase: 'promoted' })
-      if (onPromoted) onPromoted(rgPaths)
+      const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
+      // Files promote could not move stay in the inbox, marked with the reason
+      const { promoted, failed, message } = promoteOutcome(res.ok, data, rgPaths)
+      for (const f of failed) patchFile(f.path, { phase: 'error', error: f.error })
+      for (const p of promoted) patchFile(p, { phase: 'promoted' })
+      if (message) toast(message, { tone: 'error' })
+      if (promoted.length && onPromoted) onPromoted(promoted)
     } finally {
       setPromoteRunning(prev => { const n = new Set(prev); n.delete(group.dir); return n })
     }

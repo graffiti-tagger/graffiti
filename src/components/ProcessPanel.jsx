@@ -1,6 +1,7 @@
 import React from 'react'
 import { toast } from './Toast.jsx'
 import { fingerprintReleases, rankReleaseCandidates } from './releaseCandidates.js'
+import { promoteOutcome } from './promoteOutcome.js'
 
 // ─── SSE stream reader ────────────────────────────────────────────────────────
 
@@ -127,6 +128,11 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
           </span>
         )}
       </div>
+      {fs.error && (
+        <div style={{ fontSize: 10, fontFamily: 'var(--f-mono)', color: 'var(--pink)', margin: '2px 0 4px', wordBreak: 'break-word' }}>
+          {fs.error}
+        </div>
+      )}
       {activeSteps.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px', marginBottom: isActive ? 6 : 0 }}>
           {activeSteps.map(step => {
@@ -792,10 +798,14 @@ const ProcessPanel = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths: rgPaths }),
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok && data.promoted?.length === 0) { toast(`Promote failed: ${data.error ?? res.status}`, { tone: 'error' }); return }
-      for (const p of rgPaths) patchFile(p, { phase: 'promoted' })
-      if (onPromoted) onPromoted(rgPaths)
+      const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
+      // Files promote could not move stay in the inbox, marked with the reason
+      const { promoted, failed, message } = promoteOutcome(res.ok, data, rgPaths)
+      for (const f of failed) patchFile(f.path, { phase: 'error', error: f.error })
+      for (const p of promoted) patchFile(p, { phase: 'promoted' })
+      if (message) toast(message, { tone: 'error' })
+      // Only leave the dialog for the library when the whole album made it
+      if (promoted.length && !failed.length && onPromoted) onPromoted(promoted)
     } finally {
       setPromoteRunning(prev => { const n = new Set(prev); n.delete(group.dir); return n })
     }
