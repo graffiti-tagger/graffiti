@@ -212,23 +212,34 @@ export function getTracksPage(db: Database.Database, limit: number, offset: numb
   `).all(safeLimit, safeOffset) as TrackRow[]
 }
 
-export function removeOrphanedTracks(db: Database.Database, knownPaths: string[]): number {
-  if (knownPaths.length === 0) {
-    const result = db.prepare('DELETE FROM tracks').run()
-    return result.changes
-  }
-  const placeholders = knownPaths.map(() => '?').join(',')
-  const result = db.prepare(
-    `DELETE FROM tracks WHERE path NOT IN (${placeholders})`
-  ).run(...knownPaths)
-  return result.changes
+// Lists are passed as one JSON parameter and read with json_each(?), so their
+// size is not limited by SQLite's maximum number of bound variables.
+
+/**
+ * Deletes tracks whose path is not in `knownPaths`. Tracks under any folder in
+ * `keepUnder` are kept: those folders could not be read, so their files are
+ * not known to be gone.
+ */
+export function removeOrphanedTracks(db: Database.Database, knownPaths: string[], keepUnder: string[] = []): number {
+  const prefixes = keepUnder.map(dir => dir.endsWith(path.sep) ? dir : dir + path.sep)
+  return db.prepare(`
+    DELETE FROM tracks
+    WHERE path NOT IN (SELECT value FROM json_each(?))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) k WHERE substr(tracks.path, 1, length(k.value)) = k.value)
+  `).run(JSON.stringify(knownPaths), JSON.stringify(prefixes)).changes
 }
 
 export function removeTracksByPaths(db: Database.Database, paths: string[]): number {
   if (paths.length === 0) return 0
-  const placeholders = paths.map(() => '?').join(',')
-  const result = db.prepare(`DELETE FROM tracks WHERE path IN (${placeholders})`).run(...paths)
-  return result.changes
+  return db.prepare('DELETE FROM tracks WHERE path IN (SELECT value FROM json_each(?))').run(JSON.stringify(paths)).changes
+}
+
+/** tags_json of the given tracks, by path. Paths not in the index are left out. */
+export function getTagsJsonByPaths(db: Database.Database, paths: string[]): Map<string, string> {
+  if (paths.length === 0) return new Map()
+  const rows = db.prepare('SELECT path, tags_json FROM tracks WHERE path IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify(paths)) as { path: string; tags_json: string }[]
+  return new Map(rows.map(r => [r.path, r.tags_json]))
 }
 
 /** Moves a file's tag preferences and pending AcoustID submissions to its new path. */
@@ -239,10 +250,9 @@ export function moveTrackSideRows(db: Database.Database, from: string, to: strin
 
 export function getTagPrefs(db: Database.Database, paths: string[]): Map<string, Set<string>> {
   if (paths.length === 0) return new Map()
-  const placeholders = paths.map(() => '?').join(',')
   const rows = db.prepare(
-    `SELECT path, tag_key FROM track_tag_prefs WHERE path IN (${placeholders})`
-  ).all(...paths) as { path: string; tag_key: string }[]
+    'SELECT path, tag_key FROM track_tag_prefs WHERE path IN (SELECT value FROM json_each(?))'
+  ).all(JSON.stringify(paths)) as { path: string; tag_key: string }[]
   const map = new Map<string, Set<string>>()
   for (const row of rows) {
     if (!map.has(row.path)) map.set(row.path, new Set())
@@ -293,16 +303,15 @@ export function hasPathInQueue(db: Database.Database, filePath: string): boolean
 
 export function resolveSubmissions(db: Database.Database, submissionIds: number[]): void {
   if (submissionIds.length === 0) return
-  const ph = submissionIds.map(() => '?').join(',')
-  db.prepare(`DELETE FROM acoustid_submission_queue WHERE submission_id IN (${ph})`).run(...submissionIds)
+  db.prepare('DELETE FROM acoustid_submission_queue WHERE submission_id IN (SELECT value FROM json_each(?))')
+    .run(JSON.stringify(submissionIds))
 }
 
 export function updateSubmissionsChecked(db: Database.Database, submissionIds: number[]): void {
   if (submissionIds.length === 0) return
-  const ph = submissionIds.map(() => '?').join(',')
   db.prepare(
-    `UPDATE acoustid_submission_queue SET last_checked_at = unixepoch() WHERE submission_id IN (${ph})`
-  ).run(...submissionIds)
+    'UPDATE acoustid_submission_queue SET last_checked_at = unixepoch() WHERE submission_id IN (SELECT value FROM json_each(?))'
+  ).run(JSON.stringify(submissionIds))
 }
 
 export function removeStaleSubmissions(db: Database.Database): number {

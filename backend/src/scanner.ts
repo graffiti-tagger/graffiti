@@ -20,14 +20,49 @@ export interface ScanResult {
   durationMs: number
 }
 
-async function walkAudioFiles(dir: string): Promise<string[]> {
-  const results: string[] = []
+/**
+ * Checks that the library folder can be scanned. A missing, unreadable or
+ * (when tracks are indexed under it) empty folder usually means a drive or
+ * network share is not mounted; scanning it would remove every track from
+ * the index, so the scan stops with an error instead.
+ */
+async function checkLibraryRoot(libraryPath: string): Promise<void> {
+  const hint = 'Is the drive or network share mounted? Nothing was removed from the index.'
+  let stat: import('fs').Stats
+  try {
+    stat = await fs.stat(libraryPath)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') throw new Error(`Library folder not found: ${libraryPath}. ${hint}`)
+    throw new Error(`Cannot read library folder ${libraryPath}: ${(err as Error).message}. ${hint}`)
+  }
+  if (!stat.isDirectory()) throw new Error(`Library path is not a folder: ${libraryPath}. Nothing was removed from the index.`)
+  let entries: string[]
+  try {
+    entries = await fs.readdir(libraryPath)
+  } catch (err) {
+    throw new Error(`Cannot read library folder ${libraryPath}: ${(err as Error).message}. ${hint}`)
+  }
+  if (entries.length === 0) {
+    const prefix = libraryPath.endsWith(path.sep) ? libraryPath : libraryPath + path.sep
+    const indexed = getDb().prepare('SELECT 1 FROM tracks WHERE substr(path, 1, ?) = ? LIMIT 1').get(prefix.length, prefix)
+    if (indexed) throw new Error(`Library folder ${libraryPath} is empty but tracks are indexed under it. ${hint}`)
+  }
+}
+
+/** Audio files under `dir`, and subfolders that could not be read. */
+async function walkAudioFiles(dir: string): Promise<{ files: string[]; unreadable: string[] }> {
+  const files: string[] = []
+  const unreadable: string[] = []
 
   async function walk(current: string) {
     let entries: import('fs').Dirent[]
     try {
       entries = await fs.readdir(current, { withFileTypes: true })
-    } catch {
+    } catch (err) {
+      if (current === dir) throw err
+      unreadable.push(current)
+      log.warn('scan', 'Could not read folder; its tracks stay in the index', { path: current, details: errorDetails(err) })
       return
     }
     for (const entry of entries) {
@@ -36,13 +71,13 @@ async function walkAudioFiles(dir: string): Promise<string[]> {
       if (entry.isDirectory()) {
         await walk(full)
       } else if (isSupportedAudio(entry.name)) {
-        results.push(full)
+        files.push(full)
       }
     }
   }
 
   await walk(dir)
-  return results
+  return { files, unreadable }
 }
 
 function firstStr(tags: TagMap, key: string): string | null {
@@ -84,18 +119,37 @@ export async function rescanFile(filePath: string, driver: ITagDriver): Promise<
   } as Omit<TrackRow, 'id' | 'scanned_at'>)
 }
 
+/**
+ * Re-reads every file, including unchanged ones, and drops rows for files
+ * that are gone. Rows are replaced in place, so a failure part-way leaves the
+ * old rows rather than an empty index.
+ */
 export async function rebuildLibrary(
   libraryPath: string,
   driver: ITagDriver
 ): Promise<ScanResult> {
-  getDb().prepare('DELETE FROM tracks').run()
-  return scanLibrary(libraryPath, driver)
+  return scanLibrary(libraryPath, driver, { force: true })
 }
 
 export async function scanLibrary(
   libraryPath: string,
-  driver: ITagDriver
+  driver: ITagDriver,
+  options: { force?: boolean } = {}
 ): Promise<ScanResult> {
+  const kind = options.force ? 'Rebuild' : 'Scan'
+  log.info('scan', `${kind} started`, { path: libraryPath })
+  try {
+    const result = await scan(libraryPath, driver, options.force ?? false)
+    const counts = `${result.added} added, ${result.updated} updated, ${result.skipped} unchanged, ${result.removed} removed, ${result.errors} errors`
+    log.info('scan', `${kind} finished: ${counts}`, { path: libraryPath, details: { ...result } })
+    return result
+  } catch (err) {
+    log.error('scan', `${kind} failed: ${(err as Error).message}`, { path: libraryPath, details: errorDetails(err) })
+    throw err
+  }
+}
+
+async function scan(libraryPath: string, driver: ITagDriver, force: boolean): Promise<ScanResult> {
   const start = Date.now()
   const db = getDb()
   const cfg = await readConfig()
@@ -103,7 +157,8 @@ export async function scanLibrary(
     scanned: 0, added: 0, updated: 0, skipped: 0, errors: 0, removed: 0, durationMs: 0,
   }
 
-  const allFiles = await walkAudioFiles(libraryPath)
+  await checkLibraryRoot(libraryPath)
+  const { files: allFiles, unreadable } = await walkAudioFiles(libraryPath)
 
   // Group by directory — FLAC batch reads operate per-directory
   const byDir = new Map<string, string[]>()
@@ -126,7 +181,7 @@ export async function scanLibrary(
       const mtime = Math.floor(stat.mtimeMs / 1000)
       const existing = getTrackByPath(db, dirFiles[i])
 
-      if (existing && existing.file_mtime === mtime) {
+      if (!force && existing && existing.file_mtime === mtime) {
         result.skipped++
       } else {
         toScan.push(dirFiles[i])
@@ -149,7 +204,7 @@ export async function scanLibrary(
       durationMap = durations
       coverArtMap = new Map(artResults)
     } catch (err) {
-      log.error('library', `Could not scan files in ${path.dirname(toScan[0])}`, { path: path.dirname(toScan[0]), details: errorDetails(err) })
+      log.error('scan', `Could not scan files in ${path.dirname(toScan[0])}`, { path: path.dirname(toScan[0]), details: errorDetails(err) })
       result.errors += toScan.length
       continue
     }
@@ -195,8 +250,10 @@ export async function scanLibrary(
     })()
   }
 
-  // Remove DB rows for files that no longer exist on disk
-  result.removed = removeOrphanedTracks(db, allFiles)
+  // Remove DB rows for files that no longer exist on disk. Rows under folders
+  // that could not be read are kept: those files may still be there.
+  result.removed = removeOrphanedTracks(db, allFiles, unreadable)
+  if (unreadable.length) log.warn('scan', `${unreadable.length} folder(s) could not be read; their tracks were kept`, { details: { folders: unreadable.slice(0, 50) } })
 
   result.durationMs = Date.now() - start
   return result

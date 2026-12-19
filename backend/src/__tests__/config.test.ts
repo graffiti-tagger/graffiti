@@ -1,9 +1,9 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readConfig, writeConfig } from '../config.js'
+import { readConfig, writeConfig, configReadError } from '../config.js'
 import type { Config } from '../config.js'
 
 let tmpDir: string
@@ -12,6 +12,8 @@ const origConfigDir = process.env.GT_CONFIG_DIR
 before(async () => {
   tmpDir = await mkdtemp(join(tmpdir(), 'gt-config-test-'))
   process.env.GT_CONFIG_DIR = tmpDir
+  // Errors are also stored in the event log database; keep it out of $HOME
+  process.env.GT_DATA_DIR = join(tmpDir, 'data')
 })
 
 after(async () => {
@@ -147,5 +149,102 @@ describe('config — removed settings', () => {
     assert.ok(!('backupPath' in cfg))
     assert.ok(!('sanitizeChars' in cfg))
     assert.deepEqual(cfg.musicbrainz, { username: 'u', password: 'p', acoustidUserKey: 'k' })
+  })
+})
+
+describe('config — atomic write', () => {
+  test('replaces the file by rename, so a crash cannot leave it half-written', async () => {
+    await writeConfig(await readConfig())
+    const before = await stat(join(tmpDir, 'config.json'))
+    await writeConfig({ ...await readConfig(), libraryPath: '/atomic' })
+    const after = await stat(join(tmpDir, 'config.json'))
+    assert.notEqual(after.ino, before.ino, 'expected a new file renamed into place')
+    assert.equal((await readConfig()).libraryPath, '/atomic')
+    assert.deepEqual((await readdir(tmpDir)).filter(n => n.includes('.tmp')), [])
+  })
+
+  test('concurrent writes always leave valid JSON', async () => {
+    const base = await readConfig()
+    await Promise.all(Array.from({ length: 20 }, (_, i) => writeConfig({ ...base, libraryPath: `/lib/${i}` })))
+    JSON.parse(await readFile(join(tmpDir, 'config.json'), 'utf-8'))
+  })
+})
+
+describe('config — corrupt config.json', () => {
+  const corruptCopies = async () => (await readdir(tmpDir)).filter(n => n.startsWith('config.json.corrupt-'))
+
+  test('falls back to defaults, keeps a copy of the file, and marks the result', async () => {
+    const broken = '{"libraryPath": "/mnt/nas/music", '
+    await writeFile(join(tmpDir, 'config.json'), broken)
+    const before = (await corruptCopies()).length
+
+    const cfg = await readConfig()
+    assert.match(configReadError(cfg) ?? '', /config\.json/)
+    const copies = await corruptCopies()
+    assert.equal(copies.length, before + 1)
+    const newest = copies.sort().at(-1)!
+    assert.equal(await readFile(join(tmpDir, newest), 'utf-8'), broken)
+    // The original stays in place until settings are saved
+    assert.equal(await readFile(join(tmpDir, 'config.json'), 'utf-8'), broken)
+
+    // Reading again does not make another copy
+    await readConfig()
+    assert.equal((await corruptCopies()).length, before + 1)
+  })
+
+  test('does not block a library folder set by GT_LIBRARY_PATH', async () => {
+    const orig = process.env.GT_LIBRARY_PATH
+    process.env.GT_LIBRARY_PATH = '/env/music'
+    try {
+      const broken = '{"libraryPath": "/from/env/case", '
+      await writeFile(join(tmpDir, 'config.json'), broken)
+      const before = (await corruptCopies()).length
+      const cfg = await readConfig()
+      assert.equal(cfg.libraryPath, '/env/music')
+      assert.equal(configReadError(cfg), null)
+      // Still logged and copied aside
+      assert.equal((await corruptCopies()).length, before + 1)
+    } finally {
+      if (orig === undefined) delete process.env.GT_LIBRARY_PATH
+      else process.env.GT_LIBRARY_PATH = orig
+    }
+  })
+
+  test('blocks a library folder that is a built-in default', async () => {
+    const orig = process.env.GT_LIBRARY_PATH
+    delete process.env.GT_LIBRARY_PATH
+    try {
+      await writeFile(join(tmpDir, 'config.json'), '{"libraryPath": "/builtin/case", ')
+      assert.match(configReadError(await readConfig()) ?? '', /not valid JSON/)
+    } finally {
+      if (orig !== undefined) process.env.GT_LIBRARY_PATH = orig
+    }
+  })
+
+  test('strict reads still throw', async () => {
+    await writeFile(join(tmpDir, 'config.json'), '{not json')
+    await assert.rejects(readConfig({ strict: true }), SyntaxError)
+  })
+
+  test('saving over a corrupt file keeps a copy of it first', async () => {
+    const base = await readConfig()
+    const broken = '{"never read": '
+    await writeFile(join(tmpDir, 'config.json'), broken)
+    const before = (await corruptCopies()).length
+    await writeConfig({ ...base, libraryPath: '/saved' })
+    const copies = await corruptCopies()
+    assert.equal(copies.length, before + 1)
+    assert.ok(await Promise.any(copies.map(async c => {
+      if (await readFile(join(tmpDir, c), 'utf-8') !== broken) throw new Error('no match')
+      return true
+    })))
+    const cfg = await readConfig()
+    assert.equal(cfg.libraryPath, '/saved')
+    assert.equal(configReadError(cfg), null)
+  })
+
+  test('a missing file is not an error', async () => {
+    await rm(join(tmpDir, 'config.json'), { force: true })
+    assert.equal(configReadError(await readConfig()), null)
   })
 })

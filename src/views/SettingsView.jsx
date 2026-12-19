@@ -492,7 +492,7 @@ const SettingsView = ({ onAddMusic }) => {
               </SettingRow>
               <SettingRow
                 label="Rebuild library"
-                hint="Clears the database and re-reads all tags from disk. Use this to fix duplicates or stale data."
+                hint="Re-reads all tags from disk, including unchanged files, and drops tracks whose files are gone. Use this to fix duplicates or stale data."
                 style={{ marginTop: 8 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -503,7 +503,7 @@ const SettingsView = ({ onAddMusic }) => {
                     <span style={{ fontSize: 12, color: rebuildResult.error ? "var(--pink)" : "var(--green)" }}>
                       {rebuildResult.error
                         ? `Error: ${rebuildResult.error}`
-                        : `Done — ${rebuildResult.added} added, ${rebuildResult.skipped} unchanged in ${(rebuildResult.durationMs / 1000).toFixed(1)}s`}
+                        : `Done — ${rebuildResult.added} added, ${rebuildResult.updated} re-read, ${rebuildResult.removed} removed in ${(rebuildResult.durationMs / 1000).toFixed(1)}s`}
                     </span>
                   )}
                 </div>

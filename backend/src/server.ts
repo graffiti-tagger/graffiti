@@ -11,12 +11,12 @@ import {
 } from './art.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-import { readConfig, writeConfig, Config } from './config.js'
+import { readConfig, writeConfig, configReadError, Config } from './config.js'
 import { getVersion } from './version.js'
 import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
 import { initDrivers, driverFor } from './drivers/index.js'
 import { CliTagDriver } from './drivers/CliTagDriver.js'
-import { getDb, getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagVocabularyValue } from './db.js'
+import { getDb, getAllTracks, getLibraryTree, getTagsJsonByPaths, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagVocabularyValue } from './db.js'
 import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
@@ -702,11 +702,7 @@ async function start() {
       req.log.info({ count: pendingPaths.size }, 'acoustid-submit: generating fingerprints')
       const pathList = [...pendingPaths]
 
-      const ph = pathList.map(() => '?').join(',')
-      const dbRows = db.prepare(
-        `SELECT path, tags_json FROM tracks WHERE path IN (${ph})`
-      ).all(...pathList) as { path: string; tags_json: string }[]
-      const tagsByPath = new Map(dbRows.map(r => [r.path, JSON.parse(r.tags_json || '{}') as Record<string, string>]))
+      const tagsByPath = new Map([...getTagsJsonByPaths(db, pathList)].map(([p, json]) => [p, JSON.parse(json || '{}') as Record<string, string>]))
 
       const batchInputs: Array<{ filePath: string; submission: import('./pipeline/acoustid.js').AcoustIDSubmission }> = []
       for (const filePath of pathList) {
@@ -933,12 +929,8 @@ async function start() {
       const trackByRecordingId = new Map(allTracks.map(t => [t.recordingId, t]))
 
       const db = getDb()
-      const ph = paths.map(() => '?').join(',')
-      const dbRows = db.prepare(
-        `SELECT path, tags_json FROM tracks WHERE path IN (${ph})`
-      ).all(...paths) as { path: string; tags_json: string }[]
       const tagsByPath = new Map(
-        dbRows.map(r => [r.path, JSON.parse(r.tags_json || '{}') as Record<string, string | string[]>])
+        [...getTagsJsonByPaths(db, paths)].map(([p, json]) => [p, JSON.parse(json || '{}') as Record<string, string | string[]>])
       )
       const prefsMap = getTagPrefs(db, paths)
 
@@ -1122,6 +1114,15 @@ async function start() {
 
   app.get('/api/library/rebuild/status', async () => rebuildStatus)
 
+  // When config.json could not be read, readConfig returns defaults (such as
+  // ~/Music). Scan, rebuild and organize only use the library folder, and must
+  // not run on it when it is a built-in default (GT_LIBRARY_PATH unset).
+  function refuseOnConfigReadError(config: Config, action: string): string | null {
+    const readError = configReadError(config)
+    if (readError) log.error(action === 'Organize' ? 'organize' : 'scan', `${action} refused: settings could not be read`, { details: { error: readError } })
+    return readError
+  }
+
   app.post('/api/library/rebuild', async (req, reply) => {
     if (rebuildStatus.running) {
       reply.code(409)
@@ -1132,19 +1133,15 @@ async function start() {
       reply.code(400)
       return { error: 'Library path not configured — check Settings > Folders' }
     }
+    const readError = refuseOnConfigReadError(config, 'Rebuild')
+    if (readError) { reply.code(500); return { error: readError } }
     rebuildStatus = { running: true, result: null }
     reply.code(202).send({ running: true })
     const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
-    log.info('library', 'Full library rebuild started', { path: config.libraryPath })
+    // rebuildLibrary logs start, finish and failure itself
     rebuildLibrary(config.libraryPath, driver)
-      .then(result => {
-        rebuildStatus = { running: false, result }
-        log.info('library', `Library rebuild finished: ${result.added} tracks indexed`, { details: { ...result } })
-      })
-      .catch(err => {
-        rebuildStatus = { running: false, result: { error: (err as Error).message } }
-        log.error('library', 'Library rebuild failed', { details: errorDetails(err) })
-      })
+      .then(result => { rebuildStatus = { running: false, result } })
+      .catch(err => { rebuildStatus = { running: false, result: { error: (err as Error).message } } })
   })
 
   app.post('/api/library/scan', async (req, reply) => {
@@ -1153,13 +1150,13 @@ async function start() {
       reply.code(400)
       return { error: 'Library path not configured — check Settings > Folders' }
     }
+    const readError = refuseOnConfigReadError(config, 'Scan')
+    if (readError) { reply.code(500); return { error: readError } }
     try {
       const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
-      const result = await scanLibrary(config.libraryPath, driver)
-      log.info('library', 'Library scan finished', { details: { ...result } })
-      return result
+      // scanLibrary logs start, finish and failure itself
+      return await scanLibrary(config.libraryPath, driver)
     } catch (err: unknown) {
-      log.error('library', 'Library scan failed', { details: errorDetails(err) })
       reply.code(500)
       return { error: (err as Error).message }
     }
@@ -1213,14 +1210,22 @@ async function start() {
     return { albums: rows, total: rows.length }
   })
 
-  app.get('/api/library/path-review', async () => ({ results: reviewLibraryPaths(await readConfig()) }))
+  app.get('/api/library/path-review', async (req, reply) => {
+    const config = await readConfig()
+    const readError = configReadError(config)
+    if (readError) { reply.code(500); return { error: readError } }
+    return { results: reviewLibraryPaths(config) }
+  })
   app.post<{ Body: { moves: Array<{ path: string; destination: string }> } }>('/api/library/path-review', async (req, reply) => {
     const moves = req.body?.moves
     if (!Array.isArray(moves) || !moves.length || moves.some(m => !m || typeof m.path !== 'string' || typeof m.destination !== 'string') ||
         new Set(moves.map(m => m.path)).size !== moves.length) {
       reply.code(400); return { error: 'moves must contain unique paths and reviewed destinations' }
     }
-    const results = await organizeLibrary(moves, await readConfig())
+    const config = await readConfig()
+    const readError = refuseOnConfigReadError(config, 'Organize')
+    if (readError) { reply.code(500); return { error: readError } }
+    const results = await organizeLibrary(moves, config)
     for (const r of results) {
       if (r.error) log.error('organize', `Not renamed: ${r.error}`, { path: r.path, details: { destination: moves.find(m => m.path === r.path)?.destination } })
       else log.info('organize', 'Renamed', { path: r.destination ?? r.path, details: { from: r.path } })
