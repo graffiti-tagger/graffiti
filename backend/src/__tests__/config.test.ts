@@ -44,6 +44,27 @@ describe('config — readConfig', () => {
   })
 })
 
+// Automatic modes are opt-in (see CONTRIBUTING.md). A saved opt-in must
+// survive any change to these defaults.
+describe('config — automatic modes', () => {
+  test('are off by default', async () => {
+    await rm(join(tmpDir, 'config.json'), { force: true })
+    const cfg = await readConfig()
+    assert.equal(cfg.watchFolders, false)
+    assert.equal(cfg.musicbrainz.submitFingerprints, false)
+  })
+
+  test('stay on in a saved config that turned them on', async () => {
+    await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
+      watchFolders: true,
+      musicbrainz: { submitFingerprints: true, acoustidUserKey: 'k' },
+    }))
+    const cfg = await readConfig()
+    assert.equal(cfg.watchFolders, true)
+    assert.equal(cfg.musicbrainz.submitFingerprints, true)
+  })
+})
+
 describe('config — legacy mb_* tag settings', () => {
   test('maps saved mb_* keys to musicbrainz_* keys', async () => {
     await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
