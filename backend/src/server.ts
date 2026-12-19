@@ -1282,29 +1282,30 @@ async function start() {
 
   // --- Inbox promote to library ---
 
-  app.post<{ Body: { paths: string[] } }>('/api/inbox/promote', async (req, reply) => {
-    const { paths: filePaths } = req.body
+  // copy: files to copy into the library, leaving the original in the inbox
+  app.post<{ Body: { paths: string[]; copy?: string[] } }>('/api/inbox/promote', async (req, reply) => {
+    const { paths: filePaths, copy } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
 
     const config = await readConfig()
     if (!config.libraryPath) { reply.code(400); return { error: 'libraryPath not configured' } }
 
-    const { promoted, errors } = await promoteFiles(filePaths, config)
+    const { promoted, errors, warnings } = await promoteFiles(filePaths, config, { copy })
     if (errors.length > 0 && promoted.length === 0) {
       reply.code(500)
-      return { error: errors[0].error, errors }
+      return { error: errors[0].error, errors, warnings }
     }
-    return { promoted, errors }
+    return { promoted, errors, warnings }
   })
 
   // --- Background batch jobs (process → ReplayGain → promote) ---
 
-  app.post<{ Body: { paths: string[]; replaygain?: boolean; promote?: boolean } }>('/api/inbox/batch', async (req, reply) => {
-    const { paths, replaygain = true, promote = true } = req.body
+  app.post<{ Body: { paths: string[]; replaygain?: boolean; promote?: boolean; copy?: boolean } }>('/api/inbox/batch', async (req, reply) => {
+    const { paths, replaygain = true, promote = true, copy = false } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
     const config = await readConfig()
     if (promote && !config.libraryPath) { reply.code(400); return { error: 'libraryPath not configured' } }
-    const job = startBatchJob(paths, config, { replaygain, promote })
+    const job = startBatchJob(paths, config, { replaygain, promote, copy })
     reply.code(202)
     return snapshotJob(job)
   })

@@ -96,14 +96,13 @@ const HARD_LINK_UNSUPPORTED = new Set(['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOSYS']
  * filesystems, e.g. separate inbox and library mounts) is created first, and
  * the source is removed only once the destination is complete.
  */
-export async function moveWithoutOverwrite(source: string, destination: string): Promise<void> {
+export async function moveWithoutOverwrite(
+  source: string,
+  destination: string,
+  opts: { copy?: boolean } = {},
+): Promise<{ sourceNotRemoved?: string }> {
   const taken = () => new Error(`A file already exists at ${destination}`)
-  try {
-    await fs.link(source, destination)
-  } catch (err: unknown) {
-    const code = (err as NodeJS.ErrnoException).code
-    if (code === 'EEXIST') throw taken()
-    if (!code || !HARD_LINK_UNSUPPORTED.has(code)) throw err
+  const exclusiveCopy = async () => {
     try {
       await fs.copyFile(source, destination, constants.COPYFILE_EXCL)
     } catch (copyErr: unknown) {
@@ -113,24 +112,49 @@ export async function moveWithoutOverwrite(source: string, destination: string):
       throw copyErr
     }
   }
+  // A copy must be a file of its own: a hard link would let tag edits in the
+  // library change the original too.
+  if (opts.copy) {
+    await exclusiveCopy()
+    return {}
+  }
+  try {
+    await fs.link(source, destination)
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'EEXIST') throw taken()
+    if (!code || !HARD_LINK_UNSUPPORTED.has(code)) throw err
+    await exclusiveCopy()
+  }
+  // The file is in the library now. Not being able to remove the original
+  // (a folder the app can't write to, a read-only mount) doesn't undo that.
   try {
     await fs.unlink(source)
   } catch (err: unknown) {
-    // The library copy was just made by us (a hard link or an exclusive
-    // copy), so removing it leaves things as they were: the file in the inbox
-    // only. Otherwise it would sit in the library unindexed, and every retry
-    // would fail with "A file already exists".
-    await fs.rm(destination, { force: true })
-    throw new Error(`Could not remove ${source} from the inbox, so it was not moved: ${(err as Error).message}`)
+    return { sourceNotRemoved: (err as Error).message }
   }
+  return {}
+}
+
+export interface PromoteResult {
+  /** Library paths of the files now in the library. */
+  promoted: string[]
+  /** Files left in the inbox, and why. */
+  errors: Array<{ path: string; error: string }>
+  /** Files moved into the library whose original could not be removed from the inbox. */
+  warnings: Array<{ path: string; warning: string }>
 }
 
 export async function promoteFiles(
   filePaths: string[],
   config: Config,
-): Promise<{ promoted: string[]; errors: Array<{ path: string; error: string }> }> {
+  opts: { copy?: string[] } = {},
+): Promise<PromoteResult> {
   const promoted: string[] = []
   const errors: Array<{ path: string; error: string }> = []
+  const warnings: Array<{ path: string; warning: string }> = []
+  // Files to copy rather than move: their originals stay where they are
+  const copy = new Set(opts.copy ?? [])
 
   // Work out every destination first: files of one batch that would share a
   // path (two discs' track 1 with the same title, say) are all left in the
@@ -160,7 +184,10 @@ export async function promoteFiles(
     }
     try {
       const createdRoot = await fs.mkdir(path.dirname(destPath), { recursive: true })
-      await moveWithoutOverwrite(filePath, destPath)
+      const { sourceNotRemoved } = await moveWithoutOverwrite(filePath, destPath, { copy: copy.has(filePath) })
+      if (sourceNotRemoved) {
+        warnings.push({ path: filePath, warning: `Moved to ${destPath}, but the original could not be removed from the inbox: ${sourceNotRemoved}` })
+      }
       fixOwnership(destPath, createdRoot)
       await rescanFile(destPath, driver)
       removeTracksByPaths(getDb(), [filePath])
@@ -191,5 +218,5 @@ export async function promoteFiles(
     }
   }
 
-  return { promoted, errors }
+  return { promoted, errors, warnings }
 }

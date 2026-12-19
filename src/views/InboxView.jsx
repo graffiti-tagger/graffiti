@@ -203,6 +203,11 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
           {fs.error}
         </div>
       )}
+      {fs.note && (
+        <div style={{ fontSize: 10, fontFamily: 'var(--f-mono)', color: 'var(--yellow)', margin: '2px 0 4px', wordBreak: 'break-word' }}>
+          {fs.note}
+        </div>
+      )}
       {activeSteps.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px' }}>
           {activeSteps.map(step => {
@@ -353,10 +358,13 @@ const ProcessPanel = ({ selected, autoStartTrigger, onPromoted }) => {
       })
       const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
       // Files promote could not move stay in the inbox, marked with the reason
-      const { promoted, failed, message } = promoteOutcome(res.ok, data, rgPaths)
+      const { promoted, failed, message, leftBehind, notice } = promoteOutcome(res.ok, data, rgPaths)
       for (const f of failed) patchFile(f.path, { phase: 'error', error: f.error })
       for (const p of promoted) patchFile(p, { phase: 'promoted' })
+      // In the library, but the original is still in the inbox: say so, as an FYI
+      for (const w of leftBehind) patchFile(w.path, { note: w.warning })
       if (message) toast(message, { tone: 'error' })
+      if (notice) toast(notice, { tone: 'warn', timeout: 12000 })
       if (promoted.length && onPromoted) onPromoted(promoted)
     } finally {
       setPromoteRunning(prev => { const n = new Set(prev); n.delete(group.dir); return n })

@@ -36,3 +36,20 @@ test('a clean promote has no message', () => {
   assert.deepEqual(outcome.failed, [])
   assert.equal(outcome.message, null)
 })
+
+test('a file moved to the library whose original stayed behind counts as promoted, with an FYI', () => {
+  const warning = 'Moved to /music/A/01.flac, but the original could not be removed from the inbox: EACCES: permission denied'
+  const data = { promoted: ['/music/A/01.flac', '/music/A/02.flac'], errors: [], warnings: [{ path: paths[0], warning }] }
+  const outcome = promoteOutcome(true, data, paths)
+  assert.deepEqual(outcome.promoted, paths)
+  assert.deepEqual(outcome.failed, [])
+  assert.deepEqual(outcome.leftBehind, [{ path: paths[0], warning }])
+  assert.equal(outcome.message, null)
+  assert.match(outcome.notice, /1 file is in the library, but its original could not be removed from the inbox: EACCES/)
+})
+
+test('a clean promote has no FYI', () => {
+  const outcome = promoteOutcome(true, { promoted: ['/music/A/01.flac'], errors: [], warnings: [] }, [paths[0]])
+  assert.deepEqual(outcome.leftBehind, [])
+  assert.equal(outcome.notice, null)
+})

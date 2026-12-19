@@ -2,6 +2,8 @@
  * Which inbox files a call to /api/inbox/promote moved, and which it didn't.
  * The endpoint lists failures by inbox path in `errors` (with a 500 when
  * nothing moved, and no `promoted` key then); everything else was moved.
+ * `warnings` lists files that made it into the library but whose original
+ * could not be removed from the inbox: a success, with an FYI (`notice`).
  */
 export function promoteOutcome(ok, data, paths) {
   const listed = Array.isArray(data?.errors) ? data.errors : []
@@ -14,5 +16,13 @@ export function promoteOutcome(ok, data, paths) {
     ? `${failed.length} file${failed.length === 1 ? ' was' : 's were'} not moved to the library: ${failed[0].error}` +
       (failed.length > 1 ? ` (and ${failed.length - 1} more)` : '')
     : null
-  return { promoted, failed, message }
+  const leftBehind = (Array.isArray(data?.warnings) ? data.warnings : [])
+    .filter(w => paths.includes(w.path) && !failedPaths.has(w.path))
+    .map(w => ({ path: w.path, warning: w.warning }))
+  const reason = leftBehind[0]?.warning.match(/could not be removed from the inbox: (.*)$/)?.[1] ?? leftBehind[0]?.warning
+  const notice = leftBehind.length
+    ? `${leftBehind.length} file${leftBehind.length === 1 ? ' is' : 's are'} in the library, but ` +
+      `${leftBehind.length === 1 ? 'its original' : 'their originals'} could not be removed from the inbox: ${reason}`
+    : null
+  return { promoted, failed, message, leftBehind, notice }
 }
