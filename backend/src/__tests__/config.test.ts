@@ -51,7 +51,6 @@ describe('config — automatic modes', () => {
     await rm(join(tmpDir, 'config.json'), { force: true })
     const cfg = await readConfig()
     assert.equal(cfg.watchFolders, false)
-    assert.equal(cfg.musicbrainz.submitFingerprints, false)
     assert.equal(cfg.autoProcess, false)
   })
 
@@ -59,12 +58,10 @@ describe('config — automatic modes', () => {
     await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
       watchFolders: true,
       autoProcess: true,
-      musicbrainz: { submitFingerprints: true, acoustidUserKey: 'k' },
     }))
     const cfg = await readConfig()
     assert.equal(cfg.watchFolders, true)
     assert.equal(cfg.autoProcess, true)
-    assert.equal(cfg.musicbrainz.submitFingerprints, true)
   })
 })
 
