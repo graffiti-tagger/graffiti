@@ -1,6 +1,8 @@
+import { randomUUID } from 'crypto'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
+import { errorDetails, log } from './eventLog.js'
 
 export interface Config {
   libraryPath: string
@@ -154,20 +156,90 @@ function migrateTagSettings(saved: Record<string, unknown>): void {
   }
 }
 
-export async function readConfig(options: { strict?: boolean } = {}): Promise<Config> {
-  try {
-    const raw = await fs.readFile(configPath(), 'utf-8')
-    const saved = JSON.parse(raw)
-    if (saved && typeof saved === 'object') { migrateTagSettings(saved); migratePathTemplate(saved); dropRemovedSettings(saved) }
-    return { ...DEFAULTS, ...saved }
-  } catch (error) {
-    if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    return { ...DEFAULTS }
-  }
+// Configs that readConfig built from defaults because config.json exists but
+// could not be read or parsed, with the reason. Their folders are not the
+// user's, so scan, rebuild and organize must not run on them.
+const failedReads = new WeakMap<Config, string>()
+
+/** Why `config` holds defaults after a failed read of config.json, or null if it does not. */
+export function configReadError(config: Config): string | null {
+  return failedReads.get(config) ?? null
 }
 
+// Contents of config.json already copied aside, so each bad version is
+// copied and logged once, not on every read.
+const copiedAside = new Set<string>()
+
+/** Copies a config.json that cannot be parsed to config.json.corrupt-<timestamp>. */
+async function keepCorruptCopy(p: string, raw: string): Promise<void> {
+  if (copiedAside.has(raw)) return
+  const dest = `${p}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
+  await fs.writeFile(dest, raw, { flag: 'wx' })
+  copiedAside.add(raw)
+  log.error('config', `config.json could not be parsed; a copy was saved as ${path.basename(dest)}. Default settings are in use until settings are saved; scan, rebuild and organize are disabled.`, { path: p })
+}
+
+export async function readConfig(options: { strict?: boolean } = {}): Promise<Config> {
+  const p = configPath()
+  let raw: string
+  try {
+    raw = await fs.readFile(p, 'utf-8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULTS }
+    if (options.strict) throw error
+    log.error('config', 'config.json could not be read; default settings are in use', { path: p, details: errorDetails(error) })
+    return markFailed({ ...DEFAULTS }, `${p} could not be read: ${(error as Error).message}`)
+  }
+  let saved: unknown
+  try {
+    saved = JSON.parse(raw)
+  } catch (error) {
+    if (options.strict) throw error
+    await keepCorruptCopy(p, raw).catch(err =>
+      log.error('config', 'config.json could not be parsed, and a copy could not be saved', { path: p, details: errorDetails(err) }))
+    return markFailed({ ...DEFAULTS }, `${p} is not valid JSON (${(error as Error).message})`)
+  }
+  if (saved && typeof saved === 'object') {
+    const obj = saved as Record<string, unknown>
+    migrateTagSettings(obj); migratePathTemplate(obj); dropRemovedSettings(obj)
+    return { ...DEFAULTS, ...obj } as Config
+  }
+  return { ...DEFAULTS }
+}
+
+function markFailed(config: Config, reason: string): Config {
+  failedReads.set(config, `${reason}. Fix the file or save Settings, then try again.`)
+  return config
+}
+
+/**
+ * Writes config.json to a temporary file in the same folder and renames it
+ * into place, so a crash or full disk never leaves a truncated file. A file
+ * that cannot be parsed is copied aside first.
+ */
 export async function writeConfig(config: Config): Promise<void> {
   const p = configPath()
   await fs.mkdir(path.dirname(p), { recursive: true })
-  await fs.writeFile(p, JSON.stringify(config, null, 2), 'utf-8')
+  const existing = await fs.readFile(p, 'utf-8').catch(() => null)
+  if (existing !== null) {
+    try { JSON.parse(existing) } catch { await keepCorruptCopy(p, existing) }
+  }
+  // Follow a symlinked config.json, and keep the file's permissions
+  const target = await fs.realpath(p).catch(() => p)
+  const mode = await fs.stat(target).then(st => st.mode & 0o777, () => null)
+  const tmp = `${target}.${randomUUID()}.tmp`
+  try {
+    const handle = await fs.open(tmp, 'wx', mode ?? 0o666)
+    try {
+      await handle.writeFile(JSON.stringify(config, null, 2), 'utf-8')
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    if (mode !== null) await fs.chmod(tmp, mode)
+    await fs.rename(tmp, target)
+  } catch (err) {
+    await fs.rm(tmp, { force: true })
+    throw err
+  }
 }

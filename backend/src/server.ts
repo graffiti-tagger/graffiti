@@ -11,7 +11,7 @@ import {
 } from './art.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-import { readConfig, writeConfig, Config } from './config.js'
+import { readConfig, writeConfig, configReadError, Config } from './config.js'
 import { getVersion } from './version.js'
 import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
 import { initDrivers, driverFor } from './drivers/index.js'
@@ -1114,6 +1114,14 @@ async function start() {
 
   app.get('/api/library/rebuild/status', async () => rebuildStatus)
 
+  // When config.json could not be read, readConfig returns defaults (such as
+  // ~/Music). Scan, rebuild and organize must not run against those folders.
+  function refuseOnConfigReadError(config: Config, action: string): string | null {
+    const readError = configReadError(config)
+    if (readError) log.error(action === 'Organize' ? 'organize' : 'scan', `${action} refused: settings could not be read`, { details: { error: readError } })
+    return readError
+  }
+
   app.post('/api/library/rebuild', async (req, reply) => {
     if (rebuildStatus.running) {
       reply.code(409)
@@ -1124,6 +1132,8 @@ async function start() {
       reply.code(400)
       return { error: 'Library path not configured — check Settings > Folders' }
     }
+    const readError = refuseOnConfigReadError(config, 'Rebuild')
+    if (readError) { reply.code(500); return { error: readError } }
     rebuildStatus = { running: true, result: null }
     reply.code(202).send({ running: true })
     const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
@@ -1139,6 +1149,8 @@ async function start() {
       reply.code(400)
       return { error: 'Library path not configured — check Settings > Folders' }
     }
+    const readError = refuseOnConfigReadError(config, 'Scan')
+    if (readError) { reply.code(500); return { error: readError } }
     try {
       const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
       // scanLibrary logs start, finish and failure itself
@@ -1197,14 +1209,22 @@ async function start() {
     return { albums: rows, total: rows.length }
   })
 
-  app.get('/api/library/path-review', async () => ({ results: reviewLibraryPaths(await readConfig()) }))
+  app.get('/api/library/path-review', async (req, reply) => {
+    const config = await readConfig()
+    const readError = configReadError(config)
+    if (readError) { reply.code(500); return { error: readError } }
+    return { results: reviewLibraryPaths(config) }
+  })
   app.post<{ Body: { moves: Array<{ path: string; destination: string }> } }>('/api/library/path-review', async (req, reply) => {
     const moves = req.body?.moves
     if (!Array.isArray(moves) || !moves.length || moves.some(m => !m || typeof m.path !== 'string' || typeof m.destination !== 'string') ||
         new Set(moves.map(m => m.path)).size !== moves.length) {
       reply.code(400); return { error: 'moves must contain unique paths and reviewed destinations' }
     }
-    const results = await organizeLibrary(moves, await readConfig())
+    const config = await readConfig()
+    const readError = refuseOnConfigReadError(config, 'Organize')
+    if (readError) { reply.code(500); return { error: readError } }
+    const results = await organizeLibrary(moves, config)
     for (const r of results) {
       if (r.error) log.error('organize', `Not renamed: ${r.error}`, { path: r.path, details: { destination: moves.find(m => m.path === r.path)?.destination } })
       else log.info('organize', 'Renamed', { path: r.destination ?? r.path, details: { from: r.path } })
