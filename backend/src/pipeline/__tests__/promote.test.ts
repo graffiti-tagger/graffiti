@@ -157,3 +157,23 @@ test('promote keeps per-file tag preferences and pending AcoustID submissions', 
   assert.deepEqual(db.prepare('SELECT submission_id FROM acoustid_submission_queue WHERE path = ?').all(dest), [{ submission_id: 4242 }])
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM track_tag_prefs WHERE path = ?').get(incoming)?.n ?? 0, 0)
 })
+
+test('a move whose source cannot be removed is undone', async t => {
+  const fsp = (await import('node:fs/promises')).default
+  const { moveWithoutOverwrite } = await import('../promote.js')
+  const here = await mkdtemp(join(tmpdir(), 'gt-move-'))
+  t.after(() => rm(here, { recursive: true, force: true }))
+  const source = join(here, 'incoming.flac')
+  const destination = join(here, 'library.flac')
+  await writeFile(source, 'incoming')
+  // The inbox folder is not writable by the app user: the link into the
+  // library works, removing the inbox copy does not
+  t.mock.method(fsp, 'unlink', async () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }) })
+
+  await assert.rejects(moveWithoutOverwrite(source, destination), /permission denied/)
+  t.mock.restoreAll()
+  assert.ok(await exists(source), 'the file stays in the inbox')
+  // Before: the library copy was left behind, unindexed, and every retry
+  // failed with "A file already exists"
+  assert.ok(!(await exists(destination)), 'no copy is left in the library')
+})

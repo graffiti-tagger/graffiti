@@ -113,7 +113,16 @@ export async function moveWithoutOverwrite(source: string, destination: string):
       throw copyErr
     }
   }
-  await fs.unlink(source)
+  try {
+    await fs.unlink(source)
+  } catch (err: unknown) {
+    // The library copy was just made by us (a hard link or an exclusive
+    // copy), so removing it leaves things as they were: the file in the inbox
+    // only. Otherwise it would sit in the library unindexed, and every retry
+    // would fail with "A file already exists".
+    await fs.rm(destination, { force: true })
+    throw new Error(`Could not remove ${source} from the inbox, so it was not moved: ${(err as Error).message}`)
+  }
 }
 
 export async function promoteFiles(
