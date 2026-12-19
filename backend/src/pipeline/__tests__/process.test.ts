@@ -84,7 +84,7 @@ const testConfig = {
   sanitizeChars: true,
   lowercaseExtension: true,
   padTrackNumber: false,
-  musicbrainz: { server: 'musicbrainz.org', port: 443, username: '', password: '', acoustidUserKey: '', submitFingerprints: false },
+  musicbrainz: { server: 'musicbrainz.org', port: 443, username: '', password: '', acoustidUserKey: '' },
   bins: {
     metaflac: BINS.metaflac, vorbiscomment: 'vorbiscomment',
     AtomicParsley: 'AtomicParsley', fpcalc: BINS.fpcalc, rsgain: BINS.rsgain,

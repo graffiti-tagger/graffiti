@@ -18,7 +18,6 @@ export interface Config {
     username: string
     password: string
     acoustidUserKey: string
-    submitFingerprints: boolean
   }
   bins: {
     metaflac: string
@@ -56,7 +55,6 @@ const DEFAULTS: Config = {
     username: '',
     password: '',
     acoustidUserKey: '',
-    submitFingerprints: false,
   },
   bins: {
     metaflac: 'metaflac',
@@ -139,6 +137,13 @@ function migratePathTemplate(saved: Record<string, unknown>): void {
   if (saved.pathTemplate === OLD_DEFAULT_PATH_TEMPLATE) saved.pathTemplate = DEFAULTS.pathTemplate
 }
 
+// Settings that were removed because nothing used them. Old configs may still
+// have them; drop them so they aren't written back.
+function dropRemovedSettings(saved: Record<string, unknown>): void {
+  const mb = saved.musicbrainz
+  if (mb && typeof mb === 'object') delete (mb as Record<string, unknown>).submitFingerprints
+}
+
 function migrateTagSettings(saved: Record<string, unknown>): void {
   const tagSettings = saved.tagSettings
   if (!tagSettings || typeof tagSettings !== 'object') return
@@ -154,7 +159,7 @@ export async function readConfig(options: { strict?: boolean } = {}): Promise<Co
   try {
     const raw = await fs.readFile(configPath(), 'utf-8')
     const saved = JSON.parse(raw)
-    if (saved && typeof saved === 'object') { migrateTagSettings(saved); migratePathTemplate(saved) }
+    if (saved && typeof saved === 'object') { migrateTagSettings(saved); migratePathTemplate(saved); dropRemovedSettings(saved) }
     return { ...DEFAULTS, ...saved }
   } catch (error) {
     if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error

@@ -112,3 +112,14 @@ describe('config — writeConfig / round-trip', () => {
     }
   })
 })
+
+describe('config — removed settings', () => {
+  test('an old config with submitFingerprints still loads, without it', async () => {
+    await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
+      musicbrainz: { username: 'u', password: 'p', acoustidUserKey: 'k', submitFingerprints: true },
+    }))
+    const cfg = await readConfig()
+    assert.equal(cfg.musicbrainz.acoustidUserKey, 'k')
+    assert.ok(!('submitFingerprints' in cfg.musicbrainz))
+  })
+})

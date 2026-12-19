@@ -68,3 +68,8 @@ Inbox ingest (`backend/src/inbox-ingest.ts`), the inbox watcher (`backend/src/wa
 
 The backend uses Node's built-in test runner for most tests and Vitest for two files (`src/__tests__/watcher.test.ts` and `src/pipeline/__tests__/coverart.test.ts`), wired together in the `test` script in `backend/package.json`. Consolidate on one.
 
+## Future features
+
+### Submit unmatched fingerprints to AcoustID automatically
+
+Settings had a "Submit unmatched fingerprints" toggle, but nothing read it. A finished version would, for a track AcoustID doesn't know, submit its fingerprint with the MusicBrainz recording ID once a release is confirmed, so the next lookup finds it. It needs the user's AcoustID key, must be opt-in and off by default, and should log what it submitted.
