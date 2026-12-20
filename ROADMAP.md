@@ -42,10 +42,6 @@ The inbox used to accept `.wav`, `.aiff` and `.aac`, but no tag driver can read 
 
 Settings → Tags → "Same tag as…" gives a tag its own name per format (a Vorbis comment, an MP3 TXXX or text frame, an M4A `----:com.apple.iTunes` atom), stored in the `tag_format_keys` table and built into the drivers' key tables (`backend/src/tagMappings.ts`, `backend/src/drivers/keyTables.ts`). Not covered yet: the core fields that have their own column in `tracks` (title, artist, album...), tags stored their own way in a format (track and disc numbers, the date, TIPL/TMCL roles, comments, lyrics, M4A atoms such as `©grp`), and reading one tag from more than one name in the same format. The unused `multi_json`, `standard_json` and `native_json` columns are still in the database. Custom tag groups (`PUT`/`DELETE /api/tags/schema/groups`) and deleting vocabulary values were API-only and were removed; they belong in the same Settings work.
 
-### Cover-art detection for OGG and M4A
-
-`hasEmbeddedArt` in `backend/src/pipeline/process.ts` only checks FLAC and MP3 and returns true for everything else, so library health always counts an OGG or M4A file as having a cover, and the pipeline never fetches art for one. A finished version would read embedded pictures from OGG (`METADATA_BLOCK_PICTURE`) and M4A (`covr`), so health and art fetching work the same for every format.
-
 ### Fixing files in bulk
 
 This is a major feature and needs design before code. Today you fix albums one at a time (Fix, Refetch from MusicBrainz, the tag editor). A bulk version would let you pick many albums, or a health problem across the whole library, and apply one fix to all of them. Open questions: how to preview hundreds of changes before writing, how to handle albums where the fix doesn't apply, how to stop a run part way, and how to undo it (see the backups entry above).

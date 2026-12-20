@@ -238,8 +238,13 @@ curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
 | `POST /api/library/musicbrainz/apply-tags` `{writes, prefsToSet?, prefsToClear?}` | Write the tags chosen in the release picker |
 | `GET /api/art?path=` / `GET /api/art/list?folder=&sampleTrack=` | Read embedded or folder cover art |
 | `GET /api/art/fetch?releaseId=&releaseGroupId=&size=` | Fetch front cover from the Cover Art Archive (release, then release group); returns the image. Embed it via `POST /api/art/embed` |
-| `POST /api/art/embed` `{trackPaths, mimeType, data or fromFilePath, pictureType?}` | Embed cover art (`data`: base64 image; `fromFilePath`: an image in the library or inbox) |
+| `POST /api/art/embed` `{trackPaths, mimeType, data or fromFilePath, pictureType?, onlyMissing?}` | Embed cover art in FLAC, MP3, Ogg Vorbis or M4A files (`data`: base64 image; `fromFilePath`: an image in the library or inbox). Replaces pictures of that type only; `onlyMissing` skips tracks that have one (checked under the file's lock). A track whose pictures can't be read is left alone and listed in `unreadable`. M4A holds a front cover only: it replaces the first covr image and keeps the others. Returns `{embedded, skipped, unreadable?}` |
 | `DELETE /api/art/embed` `{trackPaths}` | Remove embedded cover art |
+| `POST /api/art/album` `{trackPaths, pictureType?}` | An album's art track by track: which tracks lack it, the different images the others carry, the folder's images, and tracks whose format can't hold the type |
+| `GET /api/art/candidates?releaseId=&releaseGroupId=&group=` | The Cover Art Archive's images for a release; when it has none, the release group's |
+| `GET /api/art/caa?release=&image=&size=` | One Cover Art Archive image |
+| `POST /api/art/fetch-missing` `{trackPaths, releaseId, releaseGroupId?}` | After a match is accepted: the release's front cover into the tracks without one (Settings: "Add cover art when a match is accepted") |
+| `POST /api/art/file` `{folder, data, filename?, mimeType?, replace?}` / `DELETE /api/art/file` `{filePath}` | Save or delete a folder image. Without `filename`, the Folder image name setting is used. An existing file is only replaced with `replace: true` (409 otherwise) |
 
 ### Use case 6: Long-running jobs (list and cancel)
 

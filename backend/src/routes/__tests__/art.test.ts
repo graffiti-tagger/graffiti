@@ -6,6 +6,10 @@ import { join } from 'node:path'
 import { artRoutes } from '../art.js'
 import { BINS, execFileP } from '../../__tests__/helpers.js'
 import { setupEnv, routeApp, flacFile, canTagFlac, badRequest } from './routeHelpers.js'
+import { getDb, getTrackByPath } from '../../db.js'
+import { addEmbeddedArt, extractAllArt } from '../../art.js'
+import { readConfig, writeConfig } from '../../config.js'
+import { makeSilentM4a, hasBin } from '../../__tests__/helpers.js'
 
 const env = await setupEnv('art')
 after(env.cleanup)
@@ -25,8 +29,14 @@ test('embed, list, read and remove embedded art', async t => {
   if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
   const tracks = await setup()
   const app = await routeApp(artRoutes)
+  const row = (p: string) => getTrackByPath(getDb(), p)!
+  assert.equal(row(tracks[0]).has_cover_art, 0)
   const embed = await app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: tracks, data: `data:image/png;base64,${png.toString('base64')}`, mimeType: 'image/png' } })
-  assert.equal(embed.statusCode, 204)
+  assert.equal(embed.statusCode, 200)
+  assert.deepEqual(embed.json(), { embedded: tracks, skipped: [] })
+  // The library index is brought up to date, so health follows
+  assert.equal(row(tracks[0]).has_cover_art, 1)
+  assert.equal(row(tracks[0]).picture_types, '[3]')
 
   const list = (await app.inject({ url: `/api/art/list?folder=${encodeURIComponent(album)}&sampleTrack=${encodeURIComponent(tracks[0])}` })).json()
   assert.equal(list.embedded.length, 1)
@@ -39,6 +49,7 @@ test('embed, list, read and remove embedded art', async t => {
 
   assert.equal((await app.inject({ method: 'DELETE', url: '/api/art/embed', payload: { trackPaths: tracks } })).statusCode, 204)
   assert.equal((await app.inject({ url: `/api/art?path=${encodeURIComponent(tracks[0])}` })).statusCode, 404)
+  assert.equal(row(tracks[0]).has_cover_art, 0)
 })
 
 test('save, read and delete a folder image', async t => {
@@ -48,6 +59,12 @@ test('save, read and delete a folder image', async t => {
   assert.equal(saved.statusCode, 201)
   const filePath = join(album, 'cover.png')
   assert.deepEqual(saved.json(), { filePath, name: 'cover.png' })
+  // An existing image is not replaced without asking
+  const again = await app.inject({ method: 'POST', url: '/api/art/file', payload: { folder: album, filename: 'cover.png', data: Buffer.from('other').toString('base64') } })
+  assert.equal(again.statusCode, 409)
+  assert.equal(again.json().exists, true)
+  assert.deepEqual(await readFile(filePath), png)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/art/file', payload: { folder: album, filename: 'cover.png', data: png.toString('base64'), replace: true } })).statusCode, 201)
 
   const file = await app.inject({ url: `/api/art/file?path=${encodeURIComponent(filePath)}` })
   assert.equal(file.headers['content-type'], 'image/png')
@@ -65,7 +82,7 @@ test('embed from a folder image', async t => {
   const image = join(album, 'front.png')
   await writeFile(image, png)
   const res = await app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: [join(album, '01.flac')], fromFilePath: image, mimeType: 'image/png' } })
-  assert.equal(res.statusCode, 204)
+  assert.equal(res.statusCode, 200)
 })
 
 test('GET /api/art/fetch returns the downloaded cover', async () => {
@@ -98,4 +115,239 @@ test('art routes refuse invalid input', async () => {
   assert.match(badRequest(await app.inject({ method: 'DELETE', url: '/api/art/file', payload: { filePath: '' } })), /filePath must NOT have fewer than 1 characters/)
   // Shape is fine, but the folder is outside the library and inbox
   assert.equal((await app.inject({ method: 'POST', url: '/api/art/file', payload: { folder: '/tmp', filename: 'x.png', data: 'eA==' } })).statusCode, 403)
+})
+
+// --- The album art step ------------------------------------------------------
+
+const colour = async (name: string, c: string) => {
+  const file = join(env.dir, `${name}.png`)
+  await execFileP(BINS.ffmpeg, ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=${c}:s=8x8`, '-frames:v', '1', file])
+  return readFile(file)
+}
+
+async function mixedAlbum(name: string) {
+  const dir = join(env.library, 'Mixed', name)
+  const tracks = [
+    await flacFile(join(dir, '01.flac'), { album: name }),
+    await flacFile(join(dir, '02.flac'), { album: name }),
+    await flacFile(join(dir, '03.flac'), { album: name }),
+  ]
+  const red = await colour('red', 'red')
+  const blue = await colour('blue', 'blue')
+  await addEmbeddedArt(tracks[0], red, 'image/png', 3, BINS)
+  await addEmbeddedArt(tracks[1], blue, 'image/png', 3, BINS)
+  await addEmbeddedArt(tracks[1], red, 'image/png', 4, BINS)
+  return { dir, tracks, red, blue }
+}
+
+test('POST /api/art/album: which tracks lack art, the different images the others carry, and the folder images', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const { dir, tracks } = await mixedAlbum('Mixed One')
+  await writeFile(join(dir, 'Folder.JPG'), png ?? Buffer.from('x'))
+  await writeFile(join(dir, 'back.jpg'), 'x')
+  const app = await routeApp(artRoutes)
+  const res = await app.inject({ method: 'POST', url: '/api/art/album', payload: { trackPaths: tracks } })
+  assert.equal(res.statusCode, 200)
+  const body = res.json()
+  assert.deepEqual(body.tracks.map((t: { path: string; has: boolean }) => [t.path, t.has]), [[tracks[0], true], [tracks[1], true], [tracks[2], false]])
+  // Front covers only: the red back cover on 02 is another type
+  assert.equal(body.images.length, 2)
+  assert.deepEqual(body.images.map((i: { paths: string[] }) => i.paths), [[tracks[0]], [tracks[1]]])
+  assert.equal(body.tracks[0].image, body.images[0].key)
+  assert.equal(body.tracks[2].image, null)
+  const img = await app.inject({ url: body.images[1].url })
+  assert.equal(img.headers['content-type'], 'image/png')
+  assert.deepEqual(body.folderImages.map((f: { name: string; cover: boolean }) => [f.name, f.cover]), [['back.jpg', false], ['Folder.JPG', true]])
+  assert.deepEqual(body.cannotHold, [])
+})
+
+test('POST /api/art/embed with onlyMissing fills the tracks without art and leaves the others', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const { tracks, red, blue } = await mixedAlbum('Mixed Two')
+  const green = await colour('green', 'green')
+  const app = await routeApp(artRoutes)
+  const res = await app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: tracks, data: green.toString('base64'), mimeType: 'image/png', onlyMissing: true } })
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(res.json(), { embedded: [tracks[2]], skipped: [tracks[0], tracks[1]] })
+  const front = async (p: string) => (await extractAllArt(p, BINS)).filter(a => a.pictureType === 3).map(a => a.data)
+  assert.deepEqual(await front(tracks[0]), [red])
+  assert.deepEqual(await front(tracks[1]), [blue])
+  assert.deepEqual(await front(tracks[2]), [green])
+  assert.equal(getTrackByPath(getDb(), tracks[2])!.has_cover_art, 1)
+})
+
+test('POST /api/art/album: M4A files can only take a front cover', async t => {
+  if (!(await canTagFlac()) || !(await hasBin(BINS.AtomicParsley))) return t.skip('needs ffmpeg and AtomicParsley')
+  const dir = join(env.library, 'M4A', 'Album')
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(dir, { recursive: true })
+  const m4a = join(dir, '01.m4a')
+  await makeSilentM4a(m4a)
+  const flac = await flacFile(join(dir, '02.flac'))
+  const app = await routeApp(artRoutes)
+  const back = (await app.inject({ method: 'POST', url: '/api/art/album', payload: { trackPaths: [m4a, flac], pictureType: 4 } })).json()
+  assert.deepEqual(back.cannotHold, [{ path: m4a, reason: 'M4A files hold a front cover only: covr has no picture types' }])
+  const front = (await app.inject({ method: 'POST', url: '/api/art/album', payload: { trackPaths: [m4a, flac] } })).json()
+  assert.deepEqual(front.cannotHold, [])
+})
+
+test('POST /api/art/file: the name comes from the setting, the extension from the image; folder covers count in health when set', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const dir = join(env.library, 'Folder Art', 'Album')
+  const track = await flacFile(join(dir, '01.flac'), { album: 'Album' })
+  await writeConfig({ ...(await readConfig()), folderImageCountsAsCover: true, folderArtFileName: 'Folder.jpg' })
+  try {
+    const app = await routeApp(artRoutes)
+    assert.equal(getTrackByPath(getDb(), track)!.has_folder_cover, 0)
+    const before = getTrackByPath(getDb(), track)!.health_score!
+    const saved = await app.inject({ method: 'POST', url: '/api/art/file', payload: { folder: dir, data: (png ?? Buffer.from('x')).toString('base64'), mimeType: 'image/png' } })
+    assert.equal(saved.statusCode, 201)
+    assert.deepEqual(saved.json(), { filePath: join(dir, 'Folder.png'), name: 'Folder.png' })
+    assert.equal(getTrackByPath(getDb(), track)!.has_folder_cover, 1)
+    assert.ok(getTrackByPath(getDb(), track)!.health_score! > before)
+    assert.equal((await app.inject({ method: 'DELETE', url: '/api/art/file', payload: { filePath: join(dir, 'Folder.png') } })).statusCode, 204)
+    assert.equal(getTrackByPath(getDb(), track)!.has_folder_cover, 0)
+    assert.equal(getTrackByPath(getDb(), track)!.health_score, before)
+  } finally {
+    await writeConfig({ ...(await readConfig()), folderImageCountsAsCover: false, folderArtFileName: 'cover.jpg' })
+  }
+})
+
+const RID = '11111111-2222-3333-4444-555555555555'
+const GID = '66666666-7777-8888-9999-aaaaaaaaaaaa'
+const OTHER = '99999999-2222-3333-4444-555555555555'
+
+test('GET /api/art/candidates: the release\'s images; when it has none, says so and lists the release group\'s', async () => {
+  const asked: string[] = []
+  const app = await routeApp(artRoutes, {
+    listCoverArt: async (kind, id) => {
+      asked.push(`${kind}:${id}`)
+      if (kind === 'release') return id === RID ? { releaseId: RID, images: [{ imageId: '1', types: ['Front'], front: true, comment: '', pictureType: 3 }] } : null
+      return { releaseId: OTHER, images: [{ imageId: '7', types: ['Front'], front: true, comment: '', pictureType: 3 }] }
+    },
+  })
+  const hit = (await app.inject({ url: `/api/art/candidates?releaseId=${RID}&releaseGroupId=${GID}` })).json()
+  assert.equal(hit.release.images[0].imageId, '1')
+  assert.equal(hit.release.images[0].thumbUrl, `/api/art/caa?release=${RID}&image=1&size=250`)
+  assert.equal(hit.releaseGroup, null)
+  assert.deepEqual(asked, [`release:${RID}`])
+
+  const miss = (await app.inject({ url: `/api/art/candidates?releaseId=${OTHER}&releaseGroupId=${GID}` })).json()
+  assert.equal(miss.release, null)
+  assert.equal(miss.releaseGroup.releaseId, OTHER)
+  assert.equal(miss.releaseGroup.images[0].thumbUrl, `/api/art/caa?release=${OTHER}&image=7&size=250`)
+  // Asked for, the release group is listed too
+  const both = (await app.inject({ url: `/api/art/candidates?releaseId=${RID}&releaseGroupId=${GID}&group=1` })).json()
+  assert.equal(both.releaseGroup.images.length, 1)
+  assert.match(badRequest(await app.inject({ url: '/api/art/candidates' })), /releaseId or releaseGroupId required/)
+})
+
+test('GET /api/art/caa returns one archive image', async () => {
+  const calls: string[] = []
+  const app = await routeApp(artRoutes, {
+    fetchCoverImage: async (release, image, size) => { calls.push(`${release}/${image}${size}`); return image === '1' ? { data: Buffer.from('img'), mimeType: 'image/jpeg', source: 'release' } : null },
+  })
+  const res = await app.inject({ url: `/api/art/caa?release=${RID}&image=1&size=1200` })
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body, 'img')
+  assert.equal((await app.inject({ url: `/api/art/caa?release=${RID}&image=2` })).statusCode, 404)
+  assert.deepEqual(calls, [`${RID}/1-1200`, `${RID}/2`])
+  assert.match(badRequest(await app.inject({ url: `/api/art/caa?release=${RID}&image=abc` })), /image/)
+})
+
+test('POST /api/art/fetch-missing: after a match is accepted, the release\'s cover goes into the tracks without one', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const { tracks, red } = await mixedAlbum('Mixed Three')
+  const green = await colour('green', 'green')
+  const asked: unknown[] = []
+  let found = true
+  const app = await routeApp(artRoutes, {
+    fetchCoverArt: async ids => { asked.push(ids); return found ? { data: green, mimeType: 'image/png', source: 'release' } : null },
+  })
+  const res = await app.inject({ method: 'POST', url: '/api/art/fetch-missing', payload: { trackPaths: tracks, releaseId: RID, releaseGroupId: GID } })
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(res.json(), { added: [tracks[2]], had: [tracks[0], tracks[1]], source: 'release', notFound: false })
+  assert.deepEqual(asked, [{ releaseId: RID, releaseGroupId: GID }])
+  const front = async (p: string) => (await extractAllArt(p, BINS)).filter(a => a.pictureType === 3).map(a => a.data)
+  assert.deepEqual(await front(tracks[0]), [red])
+  assert.deepEqual(await front(tracks[2]), [green])
+  assert.equal(getTrackByPath(getDb(), tracks[2])!.has_cover_art, 1)
+
+  // Every track has art now: nothing is downloaded
+  asked.length = 0
+  assert.deepEqual((await app.inject({ method: 'POST', url: '/api/art/fetch-missing', payload: { trackPaths: tracks, releaseId: RID } })).json(),
+    { added: [], had: tracks, source: null, notFound: false })
+  assert.equal(asked.length, 0)
+
+  // The archive has nothing for the release
+  const bare = await flacFile(join(env.library, 'Mixed', 'Bare', '01.flac'))
+  found = false
+  assert.deepEqual((await app.inject({ method: 'POST', url: '/api/art/fetch-missing', payload: { trackPaths: [bare], releaseId: RID } })).json(),
+    { added: [], had: [], source: null, notFound: true })
+})
+
+test('POST /api/art/fetch-missing does nothing when the setting is off', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const bare = await flacFile(join(env.library, 'Mixed', 'Off', '01.flac'))
+  await writeConfig({ ...(await readConfig()), fetchArtOnAccept: false })
+  try {
+    let asked = 0
+    const app = await routeApp(artRoutes, { fetchCoverArt: async () => { asked++; return null } })
+    assert.deepEqual((await app.inject({ method: 'POST', url: '/api/art/fetch-missing', payload: { trackPaths: [bare], releaseId: RID } })).json(),
+      { added: [], had: [], source: null, notFound: false, off: true })
+    assert.equal(asked, 0)
+  } finally {
+    await writeConfig({ ...(await readConfig()), fetchArtOnAccept: true })
+  }
+})
+
+// --- Data safety: onlyMissing never replaces art it could not see -------------
+
+test('POST /api/art/embed with onlyMissing keeps an existing M4A cover when asked for type 0', async t => {
+  if (!(await canTagFlac()) || !(await hasBin(BINS.AtomicParsley))) return t.skip('needs ffmpeg and AtomicParsley')
+  const { mkdir } = await import('node:fs/promises')
+  const dir = join(env.library, 'M4A', 'Other type')
+  await mkdir(dir, { recursive: true })
+  const m4a = join(dir, '01.m4a')
+  await makeSilentM4a(m4a)
+  const red = await colour('red', 'red')
+  await addEmbeddedArt(m4a, red, 'image/png', 3, BINS)
+  const blue = await colour('blue', 'blue')
+  const app = await routeApp(artRoutes)
+  const res = await app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: [m4a], data: blue.toString('base64'), mimeType: 'image/png', pictureType: 0, onlyMissing: true } })
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(res.json().skipped, [m4a])
+  assert.deepEqual((await extractAllArt(m4a, BINS)).map(a => a.data), [red])
+})
+
+test('POST /api/art/embed with onlyMissing skips and reports a file whose pictures cannot be read', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const { mkdir } = await import('node:fs/promises')
+  const dir = join(env.library, 'Unreadable', 'Album')
+  await mkdir(dir, { recursive: true })
+  const bad = join(dir, '01.ogg')
+  await writeFile(bad, 'not an ogg file')
+  const good = await flacFile(join(dir, '02.flac'))
+  const app = await routeApp(artRoutes)
+  const res = await app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: [bad, good], data: png.toString('base64'), mimeType: 'image/png', onlyMissing: true } })
+  assert.equal(res.statusCode, 200)
+  const body = res.json()
+  assert.deepEqual(body.embedded, [good])
+  assert.deepEqual(body.skipped, [])
+  assert.equal(body.unreadable.length, 1)
+  assert.equal(body.unreadable[0].path, bad)
+  assert.equal(await readFile(bad, 'utf8'), 'not an ogg file', 'the file is not written')
+})
+
+test('POST /api/art/embed with onlyMissing checks inside the file lock: two at once add one picture', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const track = await flacFile(join(env.library, 'Race', 'Album', '01.flac'))
+  const red = await colour('red', 'red')
+  const blue = await colour('blue', 'blue')
+  const app = await routeApp(artRoutes)
+  const embed = (img: Buffer) => app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: [track], data: img.toString('base64'), mimeType: 'image/png', onlyMissing: true } })
+  const [a, b] = await Promise.all([embed(red), embed(blue)])
+  assert.deepEqual([a.json().embedded, b.json().embedded], [[track], []])
+  assert.deepEqual(b.json().skipped, [track])
+  assert.deepEqual((await extractAllArt(track, BINS)).map(x => x.data), [red])
 })

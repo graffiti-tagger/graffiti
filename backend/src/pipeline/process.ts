@@ -6,8 +6,8 @@ import { lookupAcoustID, type AcoustIDMatch } from './acoustid.js'
 import { ACOUSTID_APP_KEY } from '../constants.js'
 import { musicbrainz, musicbrainzCredentials, normalizeMusicBrainzText, type MBRecording, type MBRelease, type MBReleaseCandidate, type MBReleaseDetail } from '../musicbrainz/client.js'
 import { generateFingerprint } from '../fingerprint.js'
-import { extractAllFlacArt, extractAllMp3Art, addEmbeddedArt } from '../art.js'
-import { fetchCoverArt } from './coverart.js'
+import { addEmbeddedArt, findFolderCover } from '../art.js'
+import { coverSizeSuffix, fetchCoverArt } from './coverart.js'
 import { driverFor } from '../drivers/index.js'
 import { updateTags } from '../tagWriter.js'
 import { getDb, getAllTracks } from '../db.js'
@@ -17,7 +17,7 @@ import { logicalTagKey } from '../tagKeys.js'
 import { otherNameKey } from '../drivers/standardTags.js'
 import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
 import { currentSignal, isCancelled, throwIfCancelled } from '../cancel.js'
-import { healthPolicy, scoreOnceTagged, trackHealth } from './health.js'
+import { hasFrontCover, healthPolicy, scoreOnceTagged, trackHealth } from './health.js'
 
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
 // 'cancelled': the job was cancelled before this file finished. Tags written
@@ -386,17 +386,19 @@ export function logProcessEvent(event: ProcessEvent, threshold: number): void {
 
 export const CONCURRENCY = 5
 
-export async function hasEmbeddedArt(filePath: string): Promise<boolean> {
-  const ext = path.extname(filePath).slice(1).toLowerCase()
+/** The picture types embedded in a file; [] (with a warning) when they can't be read. */
+export async function embeddedPictureTypes(filePath: string): Promise<number[]> {
   try {
-    if (ext === 'flac') return (await extractAllFlacArt(filePath)).length > 0
-    if (ext === 'mp3') return (await extractAllMp3Art(filePath)).length > 0
-    // OGG and M4A art is not checked yet (see ROADMAP.md); count it as present
-    return true
+    return await driverFor(filePath).readPictureTypes(filePath)
   } catch (err) {
     log.warn('art', `Could not check for embedded cover art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
-    return false
+    return []
   }
+}
+
+/** Whether the file has an embedded front cover, by the rule health uses (hasFrontCover). */
+export async function hasEmbeddedArt(filePath: string): Promise<boolean> {
+  return hasFrontCover(await embeddedPictureTypes(filePath))
 }
 
 export async function processFiles(
@@ -710,16 +712,19 @@ export async function processFiles(
 
       checkpoint()
       // ── 8. Cover art ────────────────────────────────────────────────
+      let pictureTypes: number[] | null = null
       emit({ path: filePath, step: 'art', status: 'running' })
       try {
-        let hasArt = await hasEmbeddedArt(filePath)
+        pictureTypes = await embeddedPictureTypes(filePath)
+        let hasArt = hasFrontCover(pictureTypes)
         if (!hasArt && chosenRelease && shouldFetchCoverArt(result, config.acoustidConfidenceThreshold)) {
           const rel = chosenRelease
           try {
-            const cover = await fetchCoverArt({ releaseId: rel.id, releaseGroupId: rel.releaseGroupId })
+            const cover = await fetchCoverArt({ releaseId: rel.id, releaseGroupId: rel.releaseGroupId }, coverSizeSuffix(config.coverArtSize))
             if (cover) {
               await addEmbeddedArt(filePath, cover.data, cover.mimeType, 3, config.bins)
               hasArt = true
+              pictureTypes = [...pictureTypes, 3]
             }
           } catch (e: unknown) {
             // Cover art is best-effort: processing goes on without it
@@ -737,7 +742,10 @@ export async function processFiles(
       }
 
       if (tagsNow) {
-        const health = trackHealth(tagsNow, result.artPresent, policy)
+        // The same facts as Health: the picture types, and a folder cover when that counts
+        const album = tagsNow.album === undefined ? null : String(Array.isArray(tagsNow.album) ? tagsNow.album[0] : tagsNow.album)
+        const folderCover = policy.folderCover ? (await findFolderCover(path.dirname(filePath), album)) !== null : false
+        const health = trackHealth(tagsNow, pictureTypes ? { pictureTypes, folderCover } : { pictureTypes: null, hasCoverArt: result.artPresent, folderCover }, policy)
         result.health = health.score
         result.healthOnceTagged = scoreOnceTagged(health)
       }

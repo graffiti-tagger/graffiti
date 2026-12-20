@@ -1,11 +1,23 @@
 // M4A files, through AtomicParsley. With --overWrite it writes a new file
 // and renames it over the original, so its writes are already atomic.
-import { BaseTagDriver, type FileInfo, type TagMap, type TagValue } from './ITagDriver.js'
+import fs from 'fs/promises'
+import os from 'os'
+import path from 'path'
+import { BaseTagDriver, type FileInfo, type PictureImage, type TagMap, type TagValue } from './ITagDriver.js'
 import { customName, MP4_ATOM_FLAGS, otherNameKey, sameName, type Mp4KeyTable } from './standardTags.js'
 import { freeformName, M4A_NUMBER_ATOMS, m4aNumberArgs, m4aOther, m4aRemoveArgs, parseAtomList, type M4aAtom } from './m4aAtoms.js'
 import { DEFAULT_BINS, extOf, formatDuration, MAX_BUFFER } from './cliTools.js'
 import { mp4Seconds } from './audioLength.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS } from '../runTool.js'
+import { replaceViaWorkFile } from '../workFile.js'
+
+/** Why an image can't go into an M4A file's covr, or null. */
+export function m4aArtProblem(pictureType: number, mimeType: string): string | null {
+  // Type 0 ("Other") counts as a front cover in health
+  if (pictureType !== 3 && pictureType !== 0) return 'M4A files hold a front cover only: covr has no picture types'
+  if (mimeType !== 'image/jpeg' && mimeType !== 'image/png') return 'M4A cover art must be JPEG or PNG'
+  return null
+}
 
 const first = (value: TagValue | undefined) => Array.isArray(value) ? value[0] : value
 
@@ -176,6 +188,58 @@ export class M4aDriver extends BaseTagDriver {
   // M4A keeps artwork in covr with no picture type: it is the front cover
   override async readPictureTypes(filePath: string): Promise<number[]> {
     return (await this.listAtoms(filePath)).some(a => a.name === 'covr') ? [3] : []
+  }
+
+  async readPictures(filePath: string): Promise<PictureImage[]> {
+    if (!(await this.readPictureTypes(filePath)).length) return []
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-m4a-art-'))
+    try {
+      await runTool(this.atomicParsley, [filePath, '--extractPixToPath', path.join(tmpDir, 'art')], { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, file: filePath })
+      // art_artwork_1.jpg, art_artwork_2.png...
+      const names = (await fs.readdir(tmpDir)).sort((a, b) => (Number(/(\d+)\.\w+$/.exec(a)?.[1]) || 0) - (Number(/(\d+)\.\w+$/.exec(b)?.[1]) || 0))
+      return Promise.all(names.map(async name => ({
+        data: await fs.readFile(path.join(tmpDir, name)),
+        mimeType: path.extname(name).toLowerCase() === '.png' ? 'image/png' : 'image/jpeg',
+        pictureType: 3,
+      })))
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
+  }
+
+  /**
+   * Replaces the cover: the first covr image. Other covr images (another tool
+   * may store a back cover there) are kept, in order. covr has no picture
+   * types, so it takes a front cover only. Other atoms keep their values.
+   */
+  async setPicture(filePath: string, image: PictureImage): Promise<void> {
+    const problem = m4aArtProblem(image.pictureType, image.mimeType)
+    if (problem) throw new Error(problem)
+    const kept = (await this.readPictures(filePath)).slice(1)
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-m4a-art-'))
+    try {
+      const files: string[] = []
+      for (const [i, img] of [image, ...kept].entries()) {
+        const file = path.join(tmpDir, `${i}${img.mimeType === 'image/png' ? '.png' : '.jpg'}`)
+        await fs.writeFile(file, img.data)
+        files.push(file)
+      }
+      // covr is rewritten as a whole: the new cover first, then the others
+      await this.rewrite(filePath, ['--artwork', 'REMOVE_ALL', ...files.flatMap(f => ['--artwork', f])])
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
+  }
+
+  async removePictures(filePath: string): Promise<void> {
+    if ((await this.readPictureTypes(filePath)).length) await this.rewrite(filePath, ['--artwork', 'REMOVE_ALL'])
+  }
+
+  /** Runs AtomicParsley into a work file that is renamed over the original. */
+  private async rewrite(filePath: string, args: string[]): Promise<void> {
+    const timeoutMs = await tagWriteTimeout([filePath])
+    await replaceViaWorkFile(filePath, work =>
+      runTool(this.atomicParsley, [filePath, ...args, '--output', work], { timeoutMs, maxBuffer: MAX_BUFFER, file: filePath }).then(() => {}))
   }
 
   private async listAtoms(filePath: string): Promise<M4aAtom[]> {

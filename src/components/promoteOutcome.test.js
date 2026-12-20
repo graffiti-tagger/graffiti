@@ -53,3 +53,16 @@ test('a clean promote has no FYI', () => {
   assert.deepEqual(outcome.leftBehind, [])
   assert.equal(outcome.notice, null)
 })
+
+test('folder images left in the inbox are reported, except while the album is still there', () => {
+  const data = { promoted: ['/music/A/01.flac', '/music/A/02.flac'], errors: [], folderImages: { moved: ['/music/A/front.jpg'], left: [
+    { path: '/inbox/A/cover.jpg', reason: 'cover.jpg already exists in /music/A; the inbox copy was left' },
+  ] } }
+  const outcome = promoteOutcome(true, data, paths)
+  assert.match(outcome.imagesNotice, /cover\.jpg already exists in \/music\/A; the inbox copy was left/)
+  const partial = promoteOutcome(true, { promoted: ['/music/A/01.flac'], folderImages: { moved: [], left: [
+    { path: '/inbox/A/cover.jpg', reason: 'Some of the album is still in the inbox' },
+  ] } }, paths)
+  assert.equal(partial.imagesNotice, null)
+  assert.equal(promoteOutcome(true, { promoted: [] }, paths).imagesNotice, null)
+})

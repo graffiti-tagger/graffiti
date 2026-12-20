@@ -7,12 +7,12 @@ import { uncancellable } from './cancel.js'
 import { withPathLock } from './pathLock.js'
 import { runTool, tagWriteTimeout } from './runTool.js'
 import { errorDetails, log } from './eventLog.js'
+import { TagDrivers, type CliBinaries, type PictureImage } from './drivers/index.js'
+import { normaliseMime, parseFlacPicture } from './drivers/flacPicture.js'
 
-export interface ArtImage {
-  data: Buffer
-  mimeType: string
-  pictureType: number
-}
+export type ArtImage = PictureImage
+/** The tools art reads and writes use: metaflac (FLAC), vorbiscomment (Ogg), AtomicParsley (M4A). */
+export type ArtBins = CliBinaries & { metaflac: string }
 
 export const PICTURE_TYPE_LABELS: Record<number, string> = {
   0: 'Other', 1: 'File icon', 2: 'Other file icon', 3: 'Front cover',
@@ -34,14 +34,6 @@ function synchsafeToInt(buf: Buffer, offset: number): number {
           (buf[offset+3] & 0x7f)
 }
 
-function normaliseMime(raw: string): string {
-  const lower = raw.toLowerCase()
-  if (lower === 'image/jpg' || lower === 'jpg' || lower === 'jpeg') return 'image/jpeg'
-  if (lower === 'png') return 'image/png'
-  if (lower === 'webp') return 'image/webp'
-  return lower || 'image/jpeg'
-}
-
 // --- FLAC binary parser ---
 
 export async function extractAllFlacArt(filePath: string): Promise<ArtImage[]> {
@@ -51,6 +43,16 @@ export async function extractAllFlacArt(filePath: string): Promise<ArtImage[]> {
 // Each PICTURE block with its metadata block number (STREAMINFO is 0), as
 // metaflac's --block-number counts them.
 async function readFlacPictures(filePath: string): Promise<Array<{ blockNumber: number; image: ArtImage }>> {
+  try {
+    return await readFlacPicturesOrThrow(filePath)
+  } catch (err) {
+    // Callers treat [] as "no art"; say that it couldn't be read
+    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+    return []
+  }
+}
+
+async function readFlacPicturesOrThrow(filePath: string): Promise<Array<{ blockNumber: number; image: ArtImage }>> {
   let handle: fs.FileHandle | null = null
   try {
     handle = await fs.open(filePath, 'r')
@@ -86,29 +88,8 @@ async function readFlacPictures(filePath: string): Promise<Array<{ blockNumber: 
     }
 
     return results
-  } catch (err) {
-    // Callers treat [] as "no art"; say that it couldn't be read
-    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
-    return []
   } finally {
     await handle?.close()
-  }
-}
-
-function parseFlacPicture(body: Buffer): ArtImage | null {
-  try {
-    let i = 0
-    const pictureType = body.readUInt32BE(i); i += 4
-    const mimeLen = body.readUInt32BE(i); i += 4
-    const mimeType = normaliseMime(body.toString('ascii', i, i + mimeLen)); i += mimeLen
-    const descLen = body.readUInt32BE(i); i += 4
-    i += descLen
-    i += 16 // width, height, depth, colorCount
-    const dataLen = body.readUInt32BE(i); i += 4
-    if (i + dataLen > body.length) return null
-    return { data: Buffer.from(body.subarray(i, i + dataLen)), mimeType, pictureType }
-  } catch {
-    return null
   }
 }
 
@@ -144,6 +125,16 @@ function parseApicFrame(frame: Buffer, v22: boolean): ArtImage | null {
 }
 
 export async function extractAllMp3Art(filePath: string): Promise<ArtImage[]> {
+  try {
+    return await readMp3ArtOrThrow(filePath)
+  } catch (err) {
+    // Callers treat [] as "no art"; say that it couldn't be read
+    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+    return []
+  }
+}
+
+async function readMp3ArtOrThrow(filePath: string): Promise<ArtImage[]> {
   let handle: fs.FileHandle | null = null
   try {
     handle = await fs.open(filePath, 'r')
@@ -188,26 +179,70 @@ export async function extractAllMp3Art(filePath: string): Promise<ArtImage[]> {
     }
 
     return results
-  } catch (err) {
-    // Callers treat [] as "no art"; say that it couldn't be read
-    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
-    return []
   } finally {
     await handle?.close()
   }
 }
 
+// --- Any format ---
+
+/** A file's pictures could not be read, so whether it has art is unknown. */
+export class UnreadableArtError extends Error {
+  constructor(filePath: string, cause: Error) {
+    super(`Could not read the pictures in ${path.basename(filePath)}, so it was left alone: ${cause.message}`)
+  }
+}
+
+/** The picture types embedded in a file. Throws UnreadableArtError when they can't be read. */
+export async function readEmbeddedPictureTypes(filePath: string, bins: CliBinaries = {}): Promise<number[]> {
+  const ext = path.extname(filePath).toLowerCase()
+  try {
+    if (ext === '.flac') return (await readFlacPicturesOrThrow(filePath)).map(p => p.image.pictureType)
+    if (ext === '.mp3') return (await readMp3ArtOrThrow(filePath)).map(a => a.pictureType)
+    if (ext === '.ogg' || ext === '.m4a') return await new TagDrivers(bins).readPictureTypes(filePath)
+    return []
+  } catch (err) {
+    throw new UnreadableArtError(filePath, err as Error)
+  }
+}
+
+/**
+ * Whether a file with these picture types already has the wanted one. A front
+ * cover follows the rule health uses (hasFrontCover: 3 or 0). M4A's covr has
+ * no types and reads as 3, so any covr satisfies 0 and 3 there.
+ */
+export function hasPictureOfType(types: number[], wanted: number, filePath: string): boolean {
+  const front = wanted === 3 || (wanted === 0 && path.extname(filePath).toLowerCase() === '.m4a')
+  return types.some(t => front ? t === 3 || t === 0 : t === wanted)
+}
+
+/** Every picture embedded in a file, in file order. [] for formats without art. */
+export async function extractAllArt(filePath: string, bins: CliBinaries = {}): Promise<ArtImage[]> {
+  const ext = path.extname(filePath).toLowerCase()
+  if (ext === '.flac') return extractAllFlacArt(filePath)
+  if (ext === '.mp3') return extractAllMp3Art(filePath)
+  if (ext !== '.ogg' && ext !== '.m4a') return []
+  try {
+    return await new TagDrivers(bins).readPictures(filePath)
+  } catch (err) {
+    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+    return []
+  }
+}
+
 // --- Folder images ---
 
-const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'])
+export const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'])
 
 export interface FolderImage {
   filePath: string
   name: string
   mimeType: string
+  /** Whether the name is one of the cover conventions (folderCoverRank). */
+  cover: boolean
 }
 
-function mimeFromExt(ext: string): string {
+export function mimeFromExt(ext: string): string {
   if (ext === '.png') return 'image/png'
   if (ext === '.webp') return 'image/webp'
   if (ext === '.gif') return 'image/gif'
@@ -215,7 +250,44 @@ function mimeFromExt(ext: string): string {
   return 'image/jpeg'
 }
 
-export async function listFolderImages(dirPath: string): Promise<FolderImage[]> {
+// The folder image names that mean "this album's front cover", best first.
+// The one list of them: the art routes, health ("a folder image counts as
+// front cover") and the Fix art step all use folderCoverRank. Names are
+// compared without case, and any image extension (IMAGE_EXTS) counts.
+const FOLDER_COVER_NAMES: RegExp[] = [
+  /^cover$/,
+  /^folder$/,
+  /^front$/,
+  // cover-front, cover_front, front cover...
+  /^(cover[\s._-]*front|front[\s._-]*cover)$/,
+  /^album$/,
+  // <album name>: rank 5, see below
+  // Windows Media Player: AlbumArt_{GUID}_Large, AlbumArt_{GUID}_Small, AlbumArtSmall
+  /^albumart(?!.*small)/,
+  /^albumart.*small/,
+]
+const ALBUM_NAME_RANK = 5
+
+/** Letters and digits only, in lower case: file names can't hold every character a tag can. */
+const looseName = (s: string) => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+
+/**
+ * Where a folder image's name comes in the cover conventions (lower is
+ * better), or null when it is not a cover name. albumName: the album's
+ * title, so an image named after the album counts too.
+ */
+export function folderCoverRank(fileName: string, albumName?: string | null): number | null {
+  const ext = path.extname(fileName).toLowerCase()
+  if (!IMAGE_EXTS.has(ext)) return null
+  const stem = path.basename(fileName, path.extname(fileName)).toLowerCase().trim()
+  const i = FOLDER_COVER_NAMES.findIndex(re => re.test(stem))
+  if (i !== -1) return i < ALBUM_NAME_RANK ? i : i + 1
+  if (albumName && looseName(albumName) !== '' && looseName(stem) === looseName(albumName)) return ALBUM_NAME_RANK
+  return null
+}
+
+/** The image files in a folder, by name. albumName lets an image named after the album count as a cover. */
+export async function listFolderImages(dirPath: string, albumName?: string | null): Promise<FolderImage[]> {
   try {
     const entries = await fs.readdir(dirPath, { withFileTypes: true })
     return entries
@@ -224,6 +296,7 @@ export async function listFolderImages(dirPath: string): Promise<FolderImage[]> 
         filePath: path.join(dirPath, e.name),
         name: e.name,
         mimeType: mimeFromExt(path.extname(e.name).toLowerCase()),
+        cover: folderCoverRank(e.name, albumName) !== null,
       }))
       .sort((a, b) => a.name.localeCompare(b.name))
   } catch {
@@ -231,21 +304,14 @@ export async function listFolderImages(dirPath: string): Promise<FolderImage[]> 
   }
 }
 
-// --- Folder cover fallback ---
-
-const COVER_STEMS = ['cover', 'folder']
-
-export async function findFolderCover(dirPath: string): Promise<{ filePath: string; mimeType: string } | null> {
-  for (const stem of COVER_STEMS) {
-    for (const ext of ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']) {
-      const filePath = path.join(dirPath, stem + ext)
-      try {
-        await fs.access(filePath)
-        return { filePath, mimeType: mimeFromExt(ext) }
-      } catch { /* not found, try next */ }
-    }
+/** The folder's cover image: the best match of the conventions (folderCoverRank), or null. */
+export async function findFolderCover(dirPath: string, albumName?: string | null): Promise<{ filePath: string; mimeType: string } | null> {
+  let best: { filePath: string; mimeType: string; rank: number } | null = null
+  for (const image of await listFolderImages(dirPath, albumName)) {
+    const rank = folderCoverRank(image.name, albumName)
+    if (rank !== null && (!best || rank < best.rank)) best = { filePath: image.filePath, mimeType: image.mimeType, rank }
   }
-  return null
+  return best && { filePath: best.filePath, mimeType: best.mimeType }
 }
 
 // --- Write operations ---
@@ -253,11 +319,11 @@ export async function findFolderCover(dirPath: string): Promise<{ filePath: stri
 // Art writes take the file's lock, as tag writes do (see pathLock.ts), and
 // a job cancel doesn't stop one part way (see cancel.ts)
 
-export function removeEmbeddedArt(filePath: string, bins: { metaflac: string }): Promise<void> {
+export function removeEmbeddedArt(filePath: string, bins: ArtBins): Promise<void> {
   return uncancellable(() => withPathLock(filePath, () => removeArt(filePath, bins)))
 }
 
-async function removeArt(filePath: string, bins: { metaflac: string }): Promise<void> {
+async function removeArt(filePath: string, bins: ArtBins): Promise<void> {
   const ext = path.extname(filePath).toLowerCase()
   if (ext === '.flac') {
     await replaceViaWorkFile(filePath, async work => {
@@ -275,19 +341,32 @@ async function removeArt(filePath: string, bins: { metaflac: string }): Promise<
     tag.frames = tag.frames.filter(f => f.id !== 'APIC')
     const updated = buildId3File(original, tag)
     await replaceViaWorkFile(filePath, work => fs.writeFile(work, updated))
+  } else if (ext === '.ogg' || ext === '.m4a') {
+    await new TagDrivers(bins).removePictures(filePath)
   } else {
     throw new Error(`Removing embedded art not supported for ${ext} files`)
   }
 }
 
+/**
+ * Embeds a picture, replacing pictures of the same type. onlyMissing: only if
+ * the file has none of that type; the check runs under the file's lock, with
+ * the write, so two at once can't both write. A file whose pictures can't be
+ * read is never treated as missing: UnreadableArtError.
+ */
 export function addEmbeddedArt(
   filePath: string,
   imageData: Buffer,
   mimeType: string,
   pictureType: number,
-  bins: { metaflac: string }
-): Promise<void> {
-  return uncancellable(() => withPathLock(filePath, () => addArt(filePath, imageData, mimeType, pictureType, bins)))
+  bins: ArtBins,
+  opts: { onlyMissing?: boolean } = {},
+): Promise<'added' | 'skipped'> {
+  return uncancellable(() => withPathLock(filePath, async () => {
+    if (opts.onlyMissing && hasPictureOfType(await readEmbeddedPictureTypes(filePath, bins), pictureType, filePath)) return 'skipped'
+    await addArt(filePath, imageData, mimeType, pictureType, bins)
+    return 'added'
+  }))
 }
 
 async function addArt(
@@ -295,13 +374,15 @@ async function addArt(
   imageData: Buffer,
   mimeType: string,
   pictureType: number,
-  bins: { metaflac: string }
+  bins: ArtBins
 ): Promise<void> {
   const ext = path.extname(filePath).toLowerCase()
   if (ext === '.flac') {
     await setFlacPicture(filePath, imageData, mimeType, pictureType, bins)
   } else if (ext === '.mp3') {
     await addMp3ApicFrame(filePath, imageData, mimeType, pictureType)
+  } else if (ext === '.ogg' || ext === '.m4a') {
+    await new TagDrivers(bins).setPicture(filePath, { data: imageData, mimeType: normaliseMime(mimeType), pictureType })
   } else {
     throw new Error(`Adding embedded art not supported for ${ext} files`)
   }

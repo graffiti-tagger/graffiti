@@ -17,6 +17,13 @@ export const sameValues = (a: TagValue | undefined, b: TagValue | undefined): bo
   return x.length === y.length && x.every((v, i) => v === y[i])
 }
 
+/** An embedded picture. pictureType uses ID3 APIC / FLAC PICTURE numbering (3 front cover). */
+export interface PictureImage {
+  data: Buffer
+  mimeType: string
+  pictureType: number
+}
+
 export interface FileInfo {
   path: string
   format: 'flac' | 'mp3' | 'ogg' | 'm4a' | 'unknown'
@@ -40,6 +47,14 @@ export interface ITagDriver {
    * removed. [] when it has none.
    */
   readPictureTypes(filePath: string): Promise<number[]>
+  /**
+   * Picture reads and writes for formats whose art is written through the
+   * driver (Ogg, M4A); FLAC and MP3 art is in art.ts. Writes replace the
+   * pictures of the image's type and keep everything else.
+   */
+  readPictures?(filePath: string): Promise<PictureImage[]>
+  setPicture?(filePath: string, image: PictureImage): Promise<void>
+  removePictures?(filePath: string): Promise<void>
   /** Files whose tags can't be read are logged and left out of the map. */
   readTagsBatch(filePaths: string[]): Promise<Map<string, TagMap>>
   readDurationsBatch(filePaths: string[]): Promise<Map<string, string | null>>

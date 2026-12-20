@@ -335,10 +335,44 @@ describe('scan stores what health needs', () => {
     const row = (p: string) => getDb().prepare('SELECT picture_types, duration, has_cover_art, album_gain, health_score FROM tracks WHERE path = ?').get(p) as Record<string, unknown>
     // A back cover only: some art, but no front cover. 1 of 8 checks fails
     // (7 tags and art, track length; FLAC MD5 set is info, so not scored)
-    assert.deepEqual(row(flac), { picture_types: '[4]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 88 })
+    assert.deepEqual(row(flac), { picture_types: '[4]', duration: '0:02', has_cover_art: 0, album_gain: '-7.50 dB', health_score: 88 })
     assert.deepEqual(row(mp3), { picture_types: '[3]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 100 })
     const summary = getHealthSummary(getDb(), healthPolicy({ tagSettings: { cover_art: 'mandatory' } }))
     assert.deepEqual(summary, { tracks: 2, checked: 2, passing: 1, passingPercent: 50, albums: 1, albumsWithIssues: 1 })
+  })
+})
+
+describe('a cover image in the album folder', () => {
+  test('counts as the front cover when the policy says so; adding or removing one updates unchanged tracks too', async () => {
+    if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
+    const { writeConfig, readConfig } = await import('../config.js')
+    const savedConfigDir = process.env.GT_CONFIG_DIR
+    process.env.GT_CONFIG_DIR = await mkdtemp(join(tmpdir(), 'gt-scanner-cfg-'))
+    try {
+      await writeConfig({ ...(await readConfig()), folderImageCountsAsCover: true })
+      const dir = join(tmpLib, 'folder-cover', 'Revolver')
+      mkdirSync(dir, { recursive: true })
+      const flac = join(dir, '1.flac')
+      await makeSilentFlac(flac, 2)
+      await driver.writeTags(flac, { title: 'T', artist: 'A', albumartist: 'A', album: 'Revolver', tracknumber: '1', date: '1966' })
+      const row = () => getDb().prepare('SELECT has_folder_cover, health_score FROM tracks WHERE path = ?').get(flac) as Record<string, unknown>
+
+      await scanLibrary(join(tmpLib, 'folder-cover'), driver)
+      assert.deepEqual(row(), { has_folder_cover: 0, health_score: 88 })
+
+      // Named after the album: a cover by the conventions. The audio is unchanged.
+      await writeFile(join(dir, 'revolver.JPG'), 'x')
+      await scanLibrary(join(tmpLib, 'folder-cover'), driver)
+      assert.deepEqual(row(), { has_folder_cover: 1, health_score: 100 })
+
+      await rm(join(dir, 'revolver.JPG'))
+      await writeFile(join(dir, 'back.jpg'), 'x')
+      await rescanFile(flac, driver)
+      assert.deepEqual(row(), { has_folder_cover: 0, health_score: 88 })
+    } finally {
+      process.env.GT_CONFIG_DIR = savedConfigDir
+      if (savedConfigDir === undefined) delete process.env.GT_CONFIG_DIR
+    }
   })
 })
 

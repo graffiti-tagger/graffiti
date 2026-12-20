@@ -1,6 +1,6 @@
 import path from 'path'
 import { musicbrainz, musicbrainzCredentials, MusicBrainzNotFoundError, normalizeMusicBrainzText, type MBReleaseCandidate, type MBReleaseDetail, type MusicBrainzCredentials } from '../musicbrainz/client.js'
-import { fetchCoverArt } from './coverart.js'
+import { coverSizeSuffix, fetchCoverArt } from './coverart.js'
 import { addEmbeddedArt } from '../art.js'
 import { driverFor } from '../drivers/index.js'
 import { updateTags } from '../tagWriter.js'
@@ -311,7 +311,7 @@ export async function refetchAlbums(
       try {
         cover = await fetchCoverArt(
           { releaseId: release.id, releaseGroupId: release.releaseGroupId || null },
-          '-1200'
+          coverSizeSuffix(config.coverArtSize)
         )
       } catch (e) {
         if (!signal?.aborted) emit({ path: group.paths[0], step: 'coverart', status: 'warn', message: (e as Error).message })

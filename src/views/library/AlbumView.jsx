@@ -12,6 +12,7 @@ import { writeTags } from './libraryApi.js'
 import TagField, { AddTag, tagLabel } from './TagField.jsx'
 import AlbumArt from './AlbumArt.jsx'
 import ArtDialog from './ArtDialog.jsx'
+import { artTargets } from './coverArt.js'
 import DeleteDialog from './DeleteDialog.jsx'
 import EditReviewDialog from './EditReviewDialog.jsx'
 import MenuButton from './MenuButton.jsx'
@@ -127,22 +128,24 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
     { label: 'ReplayGain: all tracks', disabled: rgRunning || !loaded, onSelect: () => replayGain('all') },
     'separator',
     { label: 'Fix missing tags…', disabled: !loaded, onSelect: () => setDialog('fix') },
-    ...(isMobile ? [{ label: 'Cover art…', disabled: !loaded, onSelect: () => setDialog('art') }] : []),
+    { label: 'Cover art…', disabled: !loaded, onSelect: () => setDialog('art') },
     'separator',
     { label: 'Delete album…', danger: true, disabled: !loaded, onSelect: () => setDialog('delete') },
   ]
 
   // Album gain that differs is fixed by scanning ReplayGain again; the rest by the fix dialog
   const gainOnly = issues?.length > 0 && issues.every(i => i.kind === 'album_gain_differs')
+  // Missing art only: the art step is the fix
+  const artOnly = issues?.length > 0 && issues.every(i => i.kind === 'missing_art')
   const issueText = albumIssueText(issues, issueName)
   const healthLink = unhealthy && loaded && (
     <button type="button" className="lib-health" disabled={gainOnly && rgRunning}
-      onClick={() => gainOnly ? replayGain('all') : setDialog('fix')}
+      onClick={() => gainOnly ? replayGain('all') : setDialog(artOnly ? 'art' : 'fix')}
       title={issueText.title}
       style={isMobile ? { margin: '0 16px 16px', minHeight: 44, fontSize: 14, display: 'flex' } : undefined}>
       <span className="lib-dot" />
       <span style={{ flex: isMobile ? 1 : undefined }}>{issueText.text}</span>
-      <span className="go">{gainOnly ? (rgRunning ? 'ReplayGain running…' : 'Run ReplayGain') : 'Fix'}</span>
+      <span className="go">{gainOnly ? (rgRunning ? 'ReplayGain running…' : 'Run ReplayGain') : artOnly ? 'Add cover art' : 'Fix'}</span>
     </button>
   )
 
@@ -250,7 +253,7 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
 
   const dialogs = (
     <>
-      {dialog === 'art' && <ArtDialog albumObj={{ name: album, tracks: list }} onClose={() => { setDialog(null); setArtVersion(v => v + 1); onChanged?.() }} />}
+      {dialog === 'art' && <ArtDialog albumObj={{ name: album, tracks: list }} targets={artTargets(issues)} onClose={() => { setDialog(null); setArtVersion(v => v + 1); onChanged?.() }} />}
       {dialog === 'refetch' && (
         <LibraryReleaseDialog paths={paths} artist={artist} album={album}
           onClose={() => setDialog(null)} onApplied={() => onChanged?.()} />

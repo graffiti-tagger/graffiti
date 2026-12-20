@@ -81,6 +81,8 @@ export interface TrackFacts {
   pictureTypes: number[] | null
   /** Whether the file has any embedded picture; used when pictureTypes is null. */
   hasCoverArt?: boolean | null
+  /** Whether the file's folder holds a cover image (folderCoverRank in art.ts). */
+  folderCover?: boolean | null
   /** The duration as the drivers give it ("m:ss"). null or "": unknown. undefined: not read, so not checked. */
   duration?: string | null
   /** Integrity probe results that still describe the file (integrityChecks.ts). */
@@ -149,15 +151,17 @@ export function healthChecksProblem(value: unknown): string | null {
 export interface HealthPolicy {
   tagSettings: TagSettings
   checks: HealthChecks
+  /** A cover image in the album's folder (folderCoverRank in art.ts) counts as the front cover. */
+  folderCover: boolean
 }
 
 /** The health policy in a config. */
-export function healthPolicy(config: { tagSettings?: TagSettings; healthChecks?: unknown }): HealthPolicy {
-  return { tagSettings: config.tagSettings ?? {}, checks: normalizeHealthChecks(config.healthChecks) }
+export function healthPolicy(config: { tagSettings?: TagSettings; healthChecks?: unknown; folderImageCountsAsCover?: boolean }): HealthPolicy {
+  return { tagSettings: config.tagSettings ?? {}, checks: normalizeHealthChecks(config.healthChecks), folderCover: config.folderImageCountsAsCover === true }
 }
 
 const asPolicy = (p: HealthPolicy | TagSettings): HealthPolicy =>
-  isHealthPolicy(p) ? p : { tagSettings: p, checks: normalizeHealthChecks(undefined) }
+  isHealthPolicy(p) ? p : { tagSettings: p, checks: normalizeHealthChecks(undefined), folderCover: false }
 const isHealthPolicy = (p: HealthPolicy | TagSettings): p is HealthPolicy =>
   typeof (p as HealthPolicy).tagSettings === 'object' && typeof (p as HealthPolicy).checks === 'object'
 
@@ -202,7 +206,13 @@ export function healthScore(checks: number, failing: number): number {
   return checks === 0 ? 100 : Math.round(((checks - failing) / checks) * 100)
 }
 
-function hasArt(art: ArtType, facts: TrackFacts): boolean {
+/** Whether these picture types hold a front cover, by the rule health uses. */
+export function hasFrontCover(pictureTypes: number[]): boolean {
+  return ART_BY_KEY.get(COVER_ART)!.pictureTypes.some(t => pictureTypes.includes(t))
+}
+
+function hasArt(art: ArtType, facts: TrackFacts, policy: HealthPolicy): boolean {
+  if (art.key === COVER_ART && policy.folderCover && facts.folderCover === true) return true
   // Picture types not read: the old rule, any picture is a front cover
   if (facts.pictureTypes === null) return art.key === COVER_ART && facts.hasCoverArt === true
   return art.pictureTypes.some(t => facts.pictureTypes!.includes(t))
@@ -228,7 +238,7 @@ export function trackHealth(fileTags: Record<string, unknown>, facts: boolean | 
     mandatory.push(key)
     const art = ART_BY_KEY.get(key)
     if (art) {
-      if (!hasArt(art, known)) issues.push({ kind: 'missing_art', key })
+      if (!hasArt(art, known, policy)) issues.push({ kind: 'missing_art', key })
     } else if (!isPresent(tags[key])) {
       issues.push({ kind: 'missing_tag', key })
     }
@@ -262,6 +272,8 @@ export interface HealthRow {
   tags_json: string | null
   has_cover_art?: number | null
   picture_types?: string | null
+  /** 1 when the track's folder holds a cover image (folderCoverRank in art.ts). */
+  has_folder_cover?: number | null
   duration?: string | null
   /** Integrity probe results (integrityChecks.ts), with the size and mtime they were taken at. */
   integrity_json?: string | null
@@ -277,13 +289,14 @@ export interface HealthRow {
  */
 export function rowFacts(row: HealthRow): TrackFacts {
   const hasCoverArt = row.has_cover_art == null ? null : row.has_cover_art === 1
-  if (row.picture_types == null) return { pictureTypes: null, hasCoverArt }
+  const folderCover = row.has_folder_cover === 1
+  if (row.picture_types == null) return { pictureTypes: null, hasCoverArt, folderCover }
   let pictureTypes: number[] = []
   try {
     const parsed: unknown = JSON.parse(row.picture_types)
     if (Array.isArray(parsed)) pictureTypes = parsed.filter((n): n is number => typeof n === 'number')
   } catch { /* an unreadable list counts as no pictures */ }
-  return { pictureTypes, hasCoverArt, duration: row.duration ?? null, probes: currentProbes(row.integrity_json, row.file_size, row.file_mtime) }
+  return { pictureTypes, hasCoverArt, folderCover, duration: row.duration ?? null, probes: currentProbes(row.integrity_json, row.file_size, row.file_mtime) }
 }
 
 /** A track's health from its database row. */
@@ -437,9 +450,12 @@ const INTEGRITY_HINTS: Record<string, string> = {
   musicbrainz_length: 'Check that the release matches. A much shorter file may be cut short.',
 }
 
-/** { label } for art and checks (and severity for integrity checks); {} for tags, which the UI names (their names can be changed). */
-export function issueLabel(issue: { kind: IssueKind; key: string }): { label?: string; severity?: Severity } {
+/** { label } for art (with the picture type to embed) and checks (and severity for integrity checks); {} for tags, which the UI names (their names can be changed). */
+export function issueLabel(issue: { kind: IssueKind; key: string }): { label?: string; severity?: Severity; pictureType?: number } {
   if (issue.kind === 'missing_tag') return {}
+  // The picture type to embed to fix missing art
+  const art = ART_BY_KEY.get(issue.key)
+  if (issue.kind === 'missing_art' && art) return { label: art.label, pictureType: art.pictureTypes[0] }
   const check = INTEGRITY_CHECKS.find(c => c.id === issue.key)
   return check ? { label: check.label, severity: check.severity } : { label: checkLabel(issue.key) }
 }

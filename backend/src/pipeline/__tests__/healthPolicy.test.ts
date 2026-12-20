@@ -172,3 +172,34 @@ test('info hits are shown but not scored: the score stays 100 and the album has 
   assert.deepEqual(crc.missing, ['mp3_crc'])
   assert.ok(crc.score < 100)
 })
+
+test('hasFrontCover: the front cover rule Health uses (Front cover or Other)', async () => {
+  const { hasFrontCover } = await import('../health.js')
+  assert.equal(hasFrontCover([3]), true)
+  assert.equal(hasFrontCover([4, 0]), true)
+  assert.equal(hasFrontCover([4, 8]), false)
+  assert.equal(hasFrontCover([]), false)
+})
+
+test('a folder cover image counts as the front cover only when the policy says so', () => {
+  const off = healthPolicy({ tagSettings: defaults })
+  assert.equal(off.folderCover, false)
+  assert.deepEqual(trackHealth(full, { pictureTypes: [], folderCover: true }, off).missing, ['cover_art'])
+  const on = healthPolicy({ tagSettings: defaults, folderImageCountsAsCover: true })
+  assert.equal(on.folderCover, true)
+  assert.deepEqual(trackHealth(full, { pictureTypes: [], folderCover: true }, on).missing, [])
+  assert.deepEqual(trackHealth(full, { pictureTypes: [], folderCover: false }, on).missing, ['cover_art'])
+  // Only the front cover: other art types still need a picture in the file
+  const back = healthPolicy({ tagSettings: { ...defaults, art_back: 'mandatory' }, folderImageCountsAsCover: true })
+  assert.deepEqual(trackHealth(full, { pictureTypes: [], folderCover: true }, back).missing, ['art_back'])
+  // From the database row
+  const row = { tags_json: JSON.stringify(full), has_cover_art: 0, picture_types: '[]', has_folder_cover: 1, duration: '3:00' }
+  assert.equal(storedTrackHealth(row, on).score, 100)
+  assert.equal(storedTrackHealth(row, off).score, 88)
+})
+
+test('missing art issues say which picture type fixes them', async () => {
+  const { issueLabel } = await import('../health.js')
+  assert.deepEqual(issueLabel({ kind: 'missing_art', key: 'cover_art' }), { label: 'Front cover', pictureType: 3 })
+  assert.deepEqual(issueLabel({ kind: 'missing_art', key: 'art_back' }), { label: 'Back cover', pictureType: 4 })
+})

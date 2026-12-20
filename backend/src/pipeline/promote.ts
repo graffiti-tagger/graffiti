@@ -9,6 +9,9 @@ import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
 import { errorDetails, log } from '../eventLog.js'
 import { currentSignal, uncancellable } from '../cancel.js'
 import { moveFile } from '../fileMove.js'
+import { isSupportedAudio, isUnsupportedAudio } from '../audioFormats.js'
+import { listFolderImages } from '../art.js'
+import { refreshFolderCovers } from '../scanner.js'
 
 const tagText = (tags: Record<string, string | string[]>, k: string): string => {
   const v = tags[k]
@@ -98,6 +101,65 @@ export interface PromoteResult {
   errors: Array<{ path: string; error: string }>
   /** Files moved into the library whose original could not be removed from the inbox. */
   warnings: Array<{ path: string; warning: string }>
+  /** Folder images (see FOLDER_COVER_NAMES) carried into the library, and those left in the inbox with why. */
+  folderImages: { moved: string[]; left: Array<{ path: string; reason: string }> }
+}
+
+const isAudio = (name: string) => isSupportedAudio(name) || isUnsupportedAudio(name)
+
+/**
+ * Carries each album folder's images into the library, by the same rules as
+ * organize: only when all the folder's audio went to one library folder, and
+ * never over an image already there. Copied albums get copied images.
+ */
+async function carryFolderImages(
+  done: Array<{ from: string; to: string; copied: boolean }>,
+  inboxPath: string | undefined,
+): Promise<PromoteResult['folderImages']> {
+  const result: PromoteResult['folderImages'] = { moved: [], left: [] }
+  const byFolder = new Map<string, typeof done>()
+  for (const d of done) {
+    const folder = path.dirname(d.from)
+    // Files at the inbox root aren't one album
+    if (inboxPath && path.resolve(folder) === path.resolve(inboxPath)) continue
+    byFolder.set(folder, [...(byFolder.get(folder) ?? []), d])
+  }
+  for (const [folder, files] of byFolder) {
+    const images = (await listFolderImages(folder)).filter(i => i.cover)
+    if (!images.length) continue
+    const leave = (reason: string) => { for (const i of images) result.left.push({ path: i.filePath, reason }) }
+    const targets = new Set(files.map(f => path.dirname(f.to)))
+    const copied = files.every(f => f.copied)
+    let entries: string[] = []
+    try { entries = await fs.readdir(folder) } catch { continue }
+    if (!copied && entries.some(isAudio)) { leave('Some of the album is still in the inbox'); continue }
+    if (targets.size > 1) { leave(`The album went to ${targets.size} library folders: ${[...targets].join(', ')}`); continue }
+    const destination = [...targets][0]
+    let carried = false
+    for (const image of images) {
+      const to = path.join(destination, image.name)
+      try {
+        await uncancellable(async () => {
+          const { sourceNotRemoved } = await moveFile(image.filePath, to, { copy: copied })
+          fixOwnership(to)
+          result.moved.push(to)
+          carried = true
+          if (sourceNotRemoved) result.left.push({ path: image.filePath, reason: `Copied, but the original could not be removed: ${sourceNotRemoved}` })
+        })
+      } catch (err: unknown) {
+        const reason = /already exists/.test((err as Error).message)
+          ? `${image.name} already exists in ${destination}; the inbox copy was left`
+          : (err as Error).message
+        result.left.push({ path: image.filePath, reason })
+        log.warn('promote', `Folder image not moved to the library: ${reason}`, { path: image.filePath })
+      }
+    }
+    if (carried) {
+      log.info('promote', 'Moved folder images to the library', { path: destination })
+      await refreshFolderCovers(destination).catch(() => {})
+    }
+  }
+  return result
 }
 
 export async function promoteFiles(
@@ -106,6 +168,7 @@ export async function promoteFiles(
   opts: { copy?: string[] } = {},
 ): Promise<PromoteResult> {
   const promoted: string[] = []
+  const done: Array<{ from: string; to: string; copied: boolean }> = []
   const errors: Array<{ path: string; error: string }> = []
   const warnings: Array<{ path: string; warning: string }> = []
   // Files to copy rather than move: their originals stay where they are
@@ -163,6 +226,7 @@ export async function promoteFiles(
         removeTracksByPaths(getDb(), [filePath])
         moveTrackSideRows(getDb(), filePath, destPath)
         promoted.push(destPath)
+        done.push({ from: filePath, to: destPath, copied: copy.has(filePath) })
         log.info('promote', 'Moved to the library', { path: destPath, details: { from: filePath } })
       })
     } catch (err: unknown) {
@@ -176,6 +240,8 @@ export async function promoteFiles(
     if (errors.length) log.warn('promote', `${summary}; ${errors.length} left in the inbox`, { details: { failed: errors.map(e => e.path) } })
     else log.info('promote', summary)
   }
+
+  const folderImages = await carryFolderImages(done, config.inboxPath)
 
   // Remove empty inbox subdirectories left behind after promotion
   if (config.inboxPath && promoted.length > 0) {
@@ -193,5 +259,5 @@ export async function promoteFiles(
     }
   }
 
-  return { promoted, errors, warnings }
+  return { promoted, errors, warnings, folderImages }
 }

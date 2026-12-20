@@ -100,7 +100,7 @@ describe('db — getUnhealthyAlbums', () => {
       { key: 'albumartist', kind: 'missing_tag', count: 2 },
       { key: 'tracknumber', kind: 'missing_tag', count: 1 },
       { key: 'date', kind: 'missing_tag', count: 1 },
-      { key: 'cover_art', kind: 'missing_art', label: 'Front cover', count: 1 },
+      { key: 'cover_art', kind: 'missing_art', label: 'Front cover', pictureType: 3, count: 1 },
     ])
   })
 

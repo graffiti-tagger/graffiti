@@ -33,6 +33,8 @@ export interface BatchJob {
   promoted: number
   /** Files in the library whose original could not be removed from the inbox. */
   warnings: Array<{ path: string; warning: string }>
+  /** Album folder images promote left in the inbox, and why. */
+  imagesLeft: Array<{ path: string; reason: string }>
   startedAt: number
   finishedAt: number | null
   /** A cancel was asked for and the job is stopping (POST /api/jobs/:id/cancel). */
@@ -47,7 +49,7 @@ export const waitForBatchJob = (id: string): Promise<void> => waitForJob(id)
 export const listBatchJobs = () => [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt)
 export const getBatchJob = (id: string) => jobs.get(id)
 export const snapshotJob = (job: BatchJob): BatchJob => ({
-  ...job, needsReview: [...job.needsReview], failed: [...job.failed], skipped: [...job.skipped], warnings: [...job.warnings],
+  ...job, needsReview: [...job.needsReview], failed: [...job.failed], skipped: [...job.skipped], warnings: [...job.warnings], imagesLeft: [...(job.imagesLeft ?? [])],
 })
 
 export function dismissBatchJob(id: string): boolean {
@@ -72,7 +74,7 @@ export function startBatchJob(
   const job: BatchJob = {
     id: '', stage: 'queued', total: mine.length, processed: 0, ready: 0,
     needsReview: [], failed: [], skipped: unique.filter(p => held.has(p)),
-    replaygainDone: 0, promoted: 0, warnings: [], startedAt: Date.now(), finishedAt: null,
+    replaygainDone: 0, promoted: 0, warnings: [], imagesLeft: [], startedAt: Date.now(), finishedAt: null,
   }
   const { job: info } = startJob(
     { kind: 'batch', label: `Batch job (${mine.length} file${mine.length === 1 ? '' : 's'})`, paths: mine, unit: 'files' },
@@ -141,10 +143,11 @@ async function run(job: BatchJob, handle: JobHandle, paths: string[], config: Co
 
     if (opts.promote && toPromote.length && !signal.aborted) {
       job.stage = 'promoting'
-      const { promoted, errors, warnings } = await promoteFiles(toPromote, config, { copy: opts.copy ? toPromote : [] })
+      const { promoted, errors, warnings, folderImages } = await promoteFiles(toPromote, config, { copy: opts.copy ? toPromote : [] })
       job.promoted = promoted.length
       job.failed.push(...errors)
       job.warnings.push(...warnings)
+      job.imagesLeft.push(...folderImages.left)
     }
     job.stage = signal.aborted ? 'cancelled' : 'done'
   } catch (err) {

@@ -306,3 +306,86 @@ test('processing refuses a symlinked inbox file instead of writing tags to it', 
   assert.ok(!events.some(e => 'step' in e), 'no pipeline step ran')
   assert.deepEqual(await readFile(target), before, 'the original is unchanged')
 })
+
+// ── Folder images follow the album into the library ─────────────────────────
+
+async function albumInInbox(t: import('node:test').TestContext, names: string[]) {
+  const fx = await promoteFixture(t)
+  const folder = join(fx.config.inboxPath, 'Some Album')
+  await mkdir(folder)
+  const driver = new TagDrivers({ metaflac: BINS.metaflac })
+  const tracks: string[] = []
+  for (const name of names) {
+    const file = join(folder, `${name}.flac`)
+    await makeSilentFlac(file)
+    await driver.writeTags(file, { artist: 'Artist', album: 'Some Album', title: name })
+    tracks.push(file)
+  }
+  return { ...fx, folder, tracks }
+}
+
+test('promote carries the album folder images into the library', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { library, folder, tracks, config } = await albumInInbox(t, ['One', 'Two'])
+  await writeFile(join(folder, 'Folder.JPG'), 'folder image')
+  await writeFile(join(folder, 'cover.png'), 'cover image')
+  await writeFile(join(folder, 'AlbumArtSmall.jpg'), 'small image')
+  await writeFile(join(folder, 'holiday.jpg'), 'not a folder image')
+
+  const result = await promoteFiles(tracks, config)
+
+  const dest = join(library, 'Artist')
+  assert.equal(result.promoted.length, 2)
+  assert.deepEqual(result.folderImages.moved.sort(), ['AlbumArtSmall.jpg', 'Folder.JPG', 'cover.png'].map(n => join(dest, n)).sort())
+  assert.deepEqual(result.folderImages.left, [])
+  assert.equal(await readFile(join(dest, 'Folder.JPG'), 'utf8'), 'folder image')
+  assert.equal(await readFile(join(dest, 'cover.png'), 'utf8'), 'cover image')
+  assert.ok(!(await exists(join(folder, 'cover.png'))), 'moved, not copied')
+  assert.ok(await exists(join(folder, 'holiday.jpg')), 'images outside the conventions stay in the inbox')
+  assert.ok(!(await exists(join(dest, 'holiday.jpg'))))
+})
+
+test('promote never replaces a folder image already in the library, and says so', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { library, folder, tracks, config } = await albumInInbox(t, ['One'])
+  await mkdir(join(library, 'Artist'))
+  await writeFile(join(library, 'Artist', 'cover.jpg'), 'the library cover')
+  await writeFile(join(folder, 'cover.jpg'), 'the inbox cover')
+  await writeFile(join(folder, 'front.jpg'), 'the inbox front')
+
+  const result = await promoteFiles(tracks, config)
+
+  assert.equal(result.promoted.length, 1)
+  assert.equal(await readFile(join(library, 'Artist', 'cover.jpg'), 'utf8'), 'the library cover')
+  assert.equal(await readFile(join(folder, 'cover.jpg'), 'utf8'), 'the inbox cover', 'the inbox copy stays')
+  assert.deepEqual(result.folderImages.moved, [join(library, 'Artist', 'front.jpg')])
+  assert.equal(result.folderImages.left.length, 1)
+  assert.equal(result.folderImages.left[0].path, join(folder, 'cover.jpg'))
+  assert.match(result.folderImages.left[0].reason, /already exists/i)
+})
+
+test('promote leaves folder images while some of the album stays in the inbox', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { folder, tracks, config } = await albumInInbox(t, ['One', 'Two'])
+  await writeFile(join(folder, 'folder.jpg'), 'folder image')
+
+  const result = await promoteFiles([tracks[0]], config)
+
+  assert.equal(result.promoted.length, 1)
+  assert.deepEqual(result.folderImages.moved, [])
+  assert.equal(result.folderImages.left[0].path, join(folder, 'folder.jpg'))
+  assert.match(result.folderImages.left[0].reason, /still in the inbox/i)
+  assert.ok(await exists(join(folder, 'folder.jpg')))
+})
+
+test('promote copies folder images when the album is copied', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const { library, folder, tracks, config } = await albumInInbox(t, ['One'])
+  await writeFile(join(folder, 'folder.jpg'), 'folder image')
+
+  const result = await promoteFiles(tracks, config, { copy: tracks })
+
+  assert.deepEqual(result.folderImages.moved, [join(library, 'Artist', 'folder.jpg')])
+  assert.equal(await readFile(join(library, 'Artist', 'folder.jpg'), 'utf8'), 'folder image')
+  assert.ok(await exists(join(folder, 'folder.jpg')), 'the original stays with the copied album')
+})

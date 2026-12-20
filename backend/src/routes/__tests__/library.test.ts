@@ -268,7 +268,7 @@ test('health-issues lists exactly what the stored score counts as missing', asyn
   const app = await routeApp(libraryRoutes)
   const issues = (await app.inject(post('/api/library/health-issues', { paths: ['/m/rg.flac', '/m/not-indexed.flac'] }))).json()
   // Before, ReplayGain and the recording ID were listed too, though the score counted them
-  assert.deepEqual(issues, { issues: [{ key: 'cover_art', kind: 'missing_art', missing: 1, total: 1, label: 'Front cover', hint: 'Refetch to download the cover, or add an image.' }], total: 1, tracks: [] })
+  assert.deepEqual(issues, { issues: [{ key: 'cover_art', kind: 'missing_art', missing: 1, total: 1, label: 'Front cover', pictureType: 3, hint: 'Refetch to download the cover, or add an image.' }], total: 1, tracks: [] })
   assert.equal(getTrackByPath(db, '/m/rg.flac')!.health_score, 75)
   await writeConfig(config)
 })
@@ -331,4 +331,25 @@ test('delete refuses invalid input', async () => {
   const app = await routeApp(libraryRoutes)
   assert.match(badRequest(await app.inject(post('/api/library/delete', { paths: [] }))), /paths must NOT have fewer than 1 items/)
   assert.match(badRequest(await app.inject(post('/api/library/delete', {}))), /paths/)
+})
+
+test('recompute-health after "a folder image counts as front cover" is turned on reads folders not looked at yet', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const dir = join(env.library, 'Folder Cover', 'Album')
+  const file = await flacFile(join(dir, '01.flac'), { album: 'Album' })
+  await writeFile(join(dir, 'folder.jpg'), 'x')
+  const db = getDb()
+  // As rows from before the column existed
+  db.prepare('UPDATE tracks SET has_folder_cover = NULL WHERE path = ?').run(file)
+  const config = await readConfig()
+  await writeConfig({ ...config, folderImageCountsAsCover: true })
+  try {
+    const app = await routeApp(libraryRoutes)
+    await app.inject(post('/api/library/recompute-health'))
+    assert.equal(getTrackByPath(db, file)!.has_folder_cover, 1)
+    const issues = (await app.inject(post('/api/library/health-issues', { paths: [file] }))).json()
+    assert.equal(issues.issues.find((i: { key: string }) => i.key === 'cover_art'), undefined)
+  } finally {
+    await writeConfig(config)
+  }
 })
