@@ -26,7 +26,7 @@ import { runTool, ToolTimeoutError, VERSION_TIMEOUT_MS } from './runTool.js'
 import { fetchWithTimeout, MUSICBRAINZ_TIMEOUT_MS } from './fetchWithTimeout.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, MAX_INGEST_BYTES, type IngestEvent } from './inbox-ingest.js'
 import { processFiles, type ProcessEvent } from './pipeline/process.js'
-import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
+import { refetchAlbums, logRefetchEvent, type RefetchEvent } from './pipeline/refetchAlbums.js'
 import { runReplayGain, libraryReplayGainGroups } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
 import { auditTags } from './pipeline/tagAudit.js'
@@ -1327,11 +1327,7 @@ async function start() {
     }
 
     const sendAndLog = (event: RefetchEvent) => {
-      if ('phase' in event && event.phase === 'album' && (event.status === 'skipped' || event.status === 'error')) {
-        log[event.status === 'error' ? 'error' : 'warn']('refetch', `${event.album || 'Album'} ${event.status === 'error' ? 'failed' : 'skipped'}${event.message ? `: ${event.message}` : ''}`, { path: event.path || null })
-      } else if ('phase' in event && event.phase === 'done' && !dryRun) {
-        log.info('refetch', `${event.albumartist} - ${event.album}: ${event.nWritten} written, ${event.nSkipped} skipped`, { path: path.dirname(event.paths[0] ?? event.path) })
-      }
+      logRefetchEvent(event, dryRun)
       send(event)
     }
     try {

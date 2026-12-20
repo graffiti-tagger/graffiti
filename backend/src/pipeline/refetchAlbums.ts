@@ -6,8 +6,7 @@ import { addEmbeddedArt } from '../art.js'
 import { driverFor } from '../drivers/index.js'
 import { getDb, getTagPrefs, getTrackByPath, TrackRow } from '../db.js'
 import { computeHealth } from './health.js'
-import { toLogicalTags } from '../tagKeys.js'
-import { makeRateLimiter } from './process.js'
+import { fileIdentifiers, makeRateLimiter } from './process.js'
 import { rescanFile } from '../scanner.js'
 import type { Config } from '../config.js'
 import { errorDetails, log } from '../eventLog.js'
@@ -15,21 +14,48 @@ import { errorDetails, log } from '../eventLog.js'
 export type RefetchStep = 'resolve' | 'tags' | 'coverart' | 'health' | 'write'
 
 export type RefetchEvent =
-  | { path: string; phase: 'album'; album: string; status: 'running' | 'done' | 'skipped' | 'error'; message?: string }
+  // 'warn': some files were written and some failed; 'error' covers an album
+  // where no file could be written. `failed` lists the files that failed.
+  | { path: string; phase: 'album'; album: string; status: 'running' | 'done' | 'warn' | 'skipped' | 'error'; message?: string; failed?: FailedWrite[] }
   | { path: string; step: RefetchStep; status: 'running' | 'ok' | 'warn' | 'error'; message?: string }
   | { path: string; phase: 'done'; album: string; albumartist: string; paths: string[]; healthBefore: number; healthAfter: number; nWritten: number; nSkipped: number; diff: number }
 
+export interface FailedWrite { path: string; error: string }
+
+function inReleaseGroups(candidates: MBReleaseCandidate[], releaseGroupIds: string[]): MBReleaseCandidate[] {
+  if (!releaseGroupIds.length) return candidates
+  return candidates.filter(c => !!c.releaseGroupId && releaseGroupIds.includes(c.releaseGroupId))
+}
+
+/**
+ * The release for a manual refetch (no score threshold). Same checks as
+ * automatic refetch: exact artist and album, the album's track count, and no
+ * tie at the top score. When the files carry a release group ID, only
+ * releases in that group are considered.
+ */
 export function findExactReleaseCandidate(
   candidates: MBReleaseCandidate[],
   artist: string,
-  album: string
+  album: string,
+  trackCount: number,
+  releaseGroupIds: string[] = []
 ): MBReleaseCandidate | undefined {
-  const normalizedArtist = normalizeMusicBrainzText(artist)
-  const normalizedAlbum = normalizeMusicBrainzText(album)
-  return candidates.find(candidate =>
-    normalizeMusicBrainzText(candidate.title) === normalizedAlbum &&
-    normalizeMusicBrainzText(candidate.artist) === normalizedArtist
+  return findConfidentReleaseCandidate(inReleaseGroups(candidates, releaseGroupIds), artist, album, trackCount, -Infinity)
+}
+
+/** Why findExactReleaseCandidate found nothing. */
+export function explainExactRejection(
+  candidates: MBReleaseCandidate[], artist: string, album: string, trackCount: number, releaseGroupIds: string[] = []
+): string {
+  if (!candidates.length) return 'No MusicBrainz search results'
+  const inGroup = inReleaseGroups(candidates, releaseGroupIds)
+  if (!inGroup.length) return `No search result is in the release group the files are tagged with (release group ${releaseGroupIds.join(', ')})`
+  const named = inGroup.filter(c =>
+    normalizeMusicBrainzText(c.title) === normalizeMusicBrainzText(album) &&
+    normalizeMusicBrainzText(c.artist) === normalizeMusicBrainzText(artist)
   )
+  if (!named.length) return 'No exact artist and album match'
+  return explainReleaseRejection(named, artist, album, trackCount, -Infinity)
 }
 
 export function findConfidentReleaseCandidate(
@@ -92,6 +118,7 @@ interface ReleaseDetails {
 interface AlbumGroup {
   releaseId: string | null
   releaseIds: string[]
+  releaseGroupIds: string[]
   albumartist: string
   album: string
   paths: string[]
@@ -103,8 +130,9 @@ export function groupByAlbum(tracks: TrackRow[]): AlbumGroup[] {
 
   for (const t of tracks) {
     let tags: Record<string, unknown> = {}
-    try { tags = toLogicalTags(JSON.parse(t.tags_json || '{}')) } catch { /* keep empty */ }
-    const releaseId = firstStr(tags, 'musicbrainz_releaseid') ?? null
+    try { tags = JSON.parse(t.tags_json || '{}') } catch { /* keep empty */ }
+    // Read through the canonical keys (Picard's MUSICBRAINZ_ALBUMID too)
+    const ids = fileIdentifiers(tags)
     const albumartist = t.albumartist || t.artist || 'Unknown Artist'
     const album = t.album || 'Unknown Album'
 
@@ -114,8 +142,9 @@ export function groupByAlbum(tracks: TrackRow[]): AlbumGroup[] {
     let group = byName.get(key)
     if (!group) {
       group = {
-        releaseId: releaseId ?? null,
-        releaseIds: releaseId ? [releaseId] : [],
+        releaseId: null,
+        releaseIds: [],
+        releaseGroupIds: [],
         albumartist,
         album,
         paths: [],
@@ -123,9 +152,13 @@ export function groupByAlbum(tracks: TrackRow[]): AlbumGroup[] {
       }
       byName.set(key, group)
     }
-    if (releaseId && !group.releaseIds.includes(releaseId)) {
+    for (const releaseId of ids.releaseIds) {
+      if (group.releaseIds.includes(releaseId)) continue
       group.releaseIds.push(releaseId)
       if (!group.releaseId) group.releaseId = releaseId
+    }
+    for (const id of ids.releaseGroupIds) {
+      if (!group.releaseGroupIds.includes(id)) group.releaseGroupIds.push(id)
     }
     group.paths.push(t.path)
     group.tracks.push(t)
@@ -260,7 +293,7 @@ export async function refetchAlbums(
         try {
           const candidates = await lookupReleasesTextWithRetry(group.albumartist, group.album, creds, minScore === undefined ? 10 : 100, acquireMB)
           const best = minScore === undefined
-            ? findExactReleaseCandidate(candidates, group.albumartist, group.album)
+            ? findExactReleaseCandidate(candidates, group.albumartist, group.album, group.tracks.length, group.releaseGroupIds)
             : findConfidentReleaseCandidate(candidates, group.albumartist, group.album, group.tracks.length, minScore)
           if (best) {
             try {
@@ -269,8 +302,10 @@ export async function refetchAlbums(
             } catch (e) {
               resolveMessage = `Could not fetch MusicBrainz release details: ${(e as Error).message}`
             }
-          } else if (minScore !== undefined) {
-            resolveMessage = explainReleaseRejection(candidates, group.albumartist, group.album, group.tracks.length, minScore)
+          } else {
+            resolveMessage = minScore === undefined
+              ? explainExactRejection(candidates, group.albumartist, group.album, group.tracks.length, group.releaseGroupIds)
+              : explainReleaseRejection(candidates, group.albumartist, group.album, group.tracks.length, minScore)
           }
         } catch (e) {
           resolveMessage = `MusicBrainz search failed: ${(e as Error).message}`
@@ -346,6 +381,7 @@ export async function refetchAlbums(
       let nWritten = 0
       let nSkipped = 0
       const skippedPaths: string[] = []
+      const failed: FailedWrite[] = []
 
       for (const t of group.tracks) {
         try {
@@ -401,6 +437,7 @@ export async function refetchAlbums(
         } catch (e) {
           nSkipped++
           skippedPaths.push(t.path)
+          failed.push({ path: t.path, error: (e as Error).message })
           emit({ path: t.path, step: 'write', status: 'error', message: (e as Error).message })
         }
       }
@@ -411,9 +448,23 @@ export async function refetchAlbums(
       result.skippedPaths = skippedPaths
       result.diff = result.healthAfter - result.healthBefore
 
-      emit({ path: group.paths[0], step: 'write', status: 'ok', message: `${nWritten} written, ${nSkipped} skipped` })
-      emit({ path: group.paths[0], phase: 'done', album: group.album, albumartist: group.albumartist, paths: group.paths, healthBefore: result.healthBefore, healthAfter: result.healthAfter, nWritten, nSkipped, diff: result.diff })
-      emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'done' })
+      const total = group.tracks.length
+      if (nWritten === 0 && nSkipped > 0) {
+        // Nothing was written: the album failed, whatever the earlier steps did.
+        const message = `No files written: ${nSkipped} of ${total} failed`
+        result.error = message
+        emit({ path: group.paths[0], step: 'write', status: 'error', message })
+        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'error', message, failed })
+      } else if (nSkipped > 0) {
+        const message = `${nWritten} of ${total} files written; ${nSkipped} failed`
+        emit({ path: group.paths[0], step: 'write', status: 'warn', message })
+        emit({ path: group.paths[0], phase: 'done', album: group.album, albumartist: group.albumartist, paths: group.paths, healthBefore: result.healthBefore, healthAfter: result.healthAfter, nWritten, nSkipped, diff: result.diff })
+        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'warn', message, failed })
+      } else {
+        emit({ path: group.paths[0], step: 'write', status: 'ok', message: `${nWritten} written, ${nSkipped} skipped` })
+        emit({ path: group.paths[0], phase: 'done', album: group.album, albumartist: group.albumartist, paths: group.paths, healthBefore: result.healthBefore, healthAfter: result.healthAfter, nWritten, nSkipped, diff: result.diff })
+        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'done' })
+      }
 
     } catch (e) {
       emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'error', message: (e as Error).message })
@@ -423,4 +474,22 @@ export async function refetchAlbums(
   }
 
   return results
+}
+
+/**
+ * Event log entries for a refetch run: skipped and failed albums, albums
+ * where only some files were written, and (outside dry runs) albums that
+ * were written in full.
+ */
+export function logRefetchEvent(event: RefetchEvent, dryRun: boolean): void {
+  if (!('phase' in event)) return
+  if (event.phase === 'album' && (event.status === 'skipped' || event.status === 'error' || event.status === 'warn')) {
+    const outcome = event.status === 'error' ? 'failed' : event.status === 'skipped' ? 'skipped' : 'partly written'
+    log[event.status === 'error' ? 'error' : 'warn']('refetch', `${event.album || 'Album'} ${outcome}${event.message ? `: ${event.message}` : ''}`, {
+      path: event.path || null,
+      details: event.failed?.length ? { failed: event.failed } : null,
+    })
+  } else if (event.phase === 'done' && !dryRun && event.nSkipped === 0) {
+    log.info('refetch', `${event.albumartist} - ${event.album}: ${event.nWritten} written, ${event.nSkipped} skipped`, { path: path.dirname(event.paths[0] ?? event.path) })
+  }
 }

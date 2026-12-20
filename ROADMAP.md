@@ -12,10 +12,6 @@ The HTTP API has no login: anyone who can reach the port can use it. The README 
 
 `GET /api/library/tracks` in `backend/src/server.ts` loads every track into memory and filters, sorts and pages in JavaScript (`backend/src/trackQuery.ts`) on every request. Fine for small libraries, slow for large ones. Filtering and sorting should move into SQL. `countTracks` and `getTracksPage` in `backend/src/db.ts` are a starting point.
 
-### Manual refetch takes the first search result
-
-`findExactReleaseCandidate` in `backend/src/pipeline/refetchAlbums.ts` (used when refetching a single album without a stored release ID) takes the first of up to ten search results whose artist and title match, without checking the track count. For an album with several editions this can pick the wrong one. It should use the same track-count and tie checks as automatic refetch.
-
 ### Picard MusicBrainz IDs in MP3 and M4A files are not recognised
 
 Picard writes MusicBrainz IDs to MP3 `TXXX` frames and M4A freeform atoms named `MusicBrainz Album Id`, `MusicBrainz Artist Id` and so on. The MP3 reader in `backend/src/drivers/CliTagDriver.ts` lowercases the description to `musicbrainz album id`, which nothing maps to `musicbrainz_releaseid`, so files tagged by Picard look untagged to refetch and health checks.
@@ -23,10 +19,6 @@ Picard writes MusicBrainz IDs to MP3 `TXXX` frames and M4A freeform atoms named 
 ### A flat inbox is grouped by folder only
 
 Refetch and batch jobs treat a folder as an album. An inbox with many albums' files in one folder is grouped by folder plus album tags for refetch, but ReplayGain album gain (`backend/src/replaygain.ts`) uses the whole folder, so it computes one album gain across several albums.
-
-### Refetch reports success when every file failed
-
-`refetchAlbums` emits `status: 'ok'` for the resolve step and a `done` event per album even when no file could be written; the UI shows the album as done. A run where every write failed should be reported as an error.
 
 ### Jobs can't be cancelled
 
