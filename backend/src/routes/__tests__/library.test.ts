@@ -103,6 +103,10 @@ test('tracks take Grid conditions and a search; values counts a tag\'s values', 
   assert.deepEqual(paths(await app.inject({ url: where([{ key: 'albumartist', op: 'is', value: 'B' }]) })), ['/m/B/X/1.flac', '/m/B/X/2.flac'])
   assert.deepEqual(paths(await app.inject({ url: where([{ key: 'albumartist', op: 'isNot', value: 'B' }, { key: '', op: 'unhealthy' }]) })), ['/m/C/Z/1.flac'])
   assert.deepEqual(paths(await app.inject({ url: '/api/library/tracks?search=rx' })), ['/m/B/X/2.flac'])
+  // Missing mandatory checks: the tracks Health counts as not passing
+  const summary = (await app.inject({ url: '/api/library/health-summary' })).json()
+  const unhealthy = (await app.inject({ url: where([{ key: '', op: 'unhealthy' }]) })).json()
+  assert.equal(unhealthy.total, summary.checked - summary.passing)
 
   const values = (await app.inject({ url: '/api/library/values?key=albumartist&q=b' })).json()
   assert.deepEqual(values, { values: [{ value: 'B', count: 2 }] })

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { makeTestDb } from './helpers.js'
-import { upsertTrack, getAllTracks, trackToApiRow, queryTracks, libraryValues, foldText, getDb, dbPath, type TrackQuery, type TrackCondition } from '../db.js'
+import { healthPolicy, type HealthPolicy } from '../pipeline/health.js'
+import { upsertTrack, getAllTracks, trackToApiRow, queryTracks, libraryValues, getHealthSummary, foldText, getDb, dbPath, type TrackQuery, type TrackCondition } from '../db.js'
 
 type Db = ReturnType<typeof makeTestDb>
 type Track = Parameters<typeof upsertTrack>[1]
@@ -127,11 +128,20 @@ describe('queryTracks', () => {
     assert.deepEqual(differs('genre'), [])
   })
 
-  test('the unhealthy condition keeps tracks below full health', () => {
+  test('the unhealthy condition keeps the tracks Health counts as not passing', () => {
     upsertTrack(db, track(1, { health_score: 100 }))
     upsertTrack(db, track(2, { health_score: 80 }))
     upsertTrack(db, track(3, { health_score: null }))
-    assert.deepEqual(ids(queryTracks(db, { conditions: [{ key: '', op: 'unhealthy' }] })), [2])
+    // Full track health, but the album's gain differs: Health's album check fails
+    const gain = (n: number, g: string) => track(n, { health_score: 100, albumartist: 'A', album: 'G' }, { replaygain_album_gain: g })
+    upsertTrack(db, gain(4, '-7 dB'))
+    upsertTrack(db, gain(5, '-6 dB'))
+    const unhealthy = (policy?: HealthPolicy) => ids(queryTracks(db, { conditions: [{ key: '', op: 'unhealthy' }], policy })).sort()
+    assert.deepEqual(unhealthy(healthPolicy({})), [2, 4, 5])
+    assert.deepEqual(unhealthy(healthPolicy({ healthChecks: { album: { album_gain_differs: { enabled: false } } } })), [2])
+    // The same tracks as getHealthSummary's checked minus passing
+    const s = getHealthSummary(db, healthPolicy({}))
+    assert.equal(s.checked - s.passing, 3)
   })
 
   test('search matches any tag value, the path or the format, ignoring case and accents', () => {

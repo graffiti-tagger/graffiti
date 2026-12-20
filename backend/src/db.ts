@@ -1034,7 +1034,8 @@ function fillGridColumns(db: Database.Database): void {
  * filters do; is and isNot compare the whole value exactly, so a value that
  * differs only in case (a typo) is told apart. differs keeps the tracks of
  * every album folder whose tracks don't all have the same value. unhealthy
- * (no key) keeps tracks below full health: some mandatory tag is missing.
+ * (no key) keeps the tracks the Health page counts as not passing: some
+ * mandatory check fails on the track or its album.
  */
 export type ConditionOp = 'contains' | 'is' | 'isNot' | 'startsWith' | 'empty' | 'notEmpty' | 'differs' | 'unhealthy'
 export const CONDITION_OPS: readonly ConditionOp[] = ['contains', 'is', 'isNot', 'startsWith', 'empty', 'notEmpty', 'differs', 'unhealthy']
@@ -1048,6 +1049,8 @@ export interface TrackCondition {
 export interface TrackQuery {
   /** Grid filters; all must match. */
   conditions?: TrackCondition[]
+  /** The health policy, for the unhealthy condition's album checks. */
+  policy?: HealthPolicy
   /** Text any tag value, the path or the format must contain, ignoring case and accents. */
   search?: string
   /** Keys whose text must contain the given text, ignoring case and accents. */
@@ -1126,7 +1129,7 @@ function sqlBuilder() {
 type SqlBuilder = ReturnType<typeof sqlBuilder>
 
 /** The SQL for one condition, or null when it keeps every track (a blank needle). */
-function conditionSql(b: SqlBuilder, c: TrackCondition): string | null {
+function conditionSql(b: SqlBuilder, c: TrackCondition, policy?: HealthPolicy): string | null {
   const value = c.value ?? ''
   switch (c.op) {
     case 'contains':
@@ -1143,7 +1146,14 @@ function conditionSql(b: SqlBuilder, c: TrackCondition): string | null {
     case 'notEmpty': return `NOT (${b.blank(c.key)})`
     case 'differs':
       return `${FOLDER_SQL} IN (SELECT ${FOLDER_SQL} FROM tracks GROUP BY 1 HAVING COUNT(DISTINCT ${b.textOf(c.key)}) > 1)`
-    case 'unhealthy': return 'health_score < 100'
+    case 'unhealthy': {
+      // What Health counts as not passing (getHealthSummary): a checked track
+      // below full health, or in an album whose album checks fail
+      const albumFails = policy
+        ? ` OR (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT ${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL} FROM tracks GROUP BY 1, 2 HAVING ${albumCheckFailsSql(policy)})`
+        : ''
+      return `(health_score IS NOT NULL AND (health_score < 100${albumFails}))`
+    }
   }
 }
 
@@ -1165,7 +1175,7 @@ export function queryTracks(db: Database.Database, query: TrackQuery): TrackQuer
 
   const where: string[] = []
   for (const c of query.conditions ?? []) {
-    const sql = conditionSql(b, c)
+    const sql = conditionSql(b, c, query.policy)
     if (sql) where.push(sql)
   }
   if (query.search) {

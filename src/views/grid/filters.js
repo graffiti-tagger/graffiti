@@ -13,7 +13,8 @@ export const MATCH_OPS = [
 ]
 
 const VALUE_OPS = new Set(['contains', 'is', 'isNot', 'startsWith'])
-// unhealthy has no match of its own: only the "Missing mandatory tags" preset makes it
+// unhealthy has no match of its own: only the "Fails a health check" preset makes it.
+// It keeps the tracks the Health page counts as not passing.
 const KNOWN_OPS = new Set([...MATCH_OPS.map(m => m.op), 'unhealthy'])
 
 export const needsValue = op => VALUE_OPS.has(op)
@@ -22,7 +23,7 @@ const matchLabel = op => MATCH_OPS.find(m => m.op === op)?.label ?? ''
 
 /** What a filter chip shows. */
 export function chipParts(filter, labelOf) {
-  if (filter.op === 'unhealthy') return { tag: 'Missing mandatory tags', match: '', value: '' }
+  if (filter.op === 'unhealthy') return { tag: 'Fails a health check', match: '', value: '' }
   return { tag: labelOf(filter.key), match: matchLabel(filter.op), value: needsValue(filter.op) ? filter.value : '' }
 }
 
@@ -49,7 +50,7 @@ export const removeFilter = (list, index) => list.filter((_, i) => i !== index)
 /** The presets offered in the filter panel. */
 export function filterPresets(labelOf) {
   return [
-    { label: 'Missing mandatory tags', filter: { key: '', op: 'unhealthy' } },
+    { label: 'Fails a health check', filter: { key: '', op: 'unhealthy' } },
     { label: `${labelOf('albumartist')} differs within album`, filter: { key: 'albumartist', op: 'differs' } },
     { label: `${labelOf('genre')} is empty`, filter: { key: 'genre', op: 'empty' } },
   ]

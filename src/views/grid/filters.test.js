@@ -20,7 +20,7 @@ test('the match options are the seven the maintainer chose, no regex', () => {
 test('a chip reads tag, match, value', () => {
   assert.deepEqual(chipParts({ key: 'album', op: 'contains', value: 'Salt' }, labelOf), { tag: 'Album', match: 'contains', value: 'Salt' })
   assert.deepEqual(chipParts({ key: 'genre', op: 'empty' }, labelOf), { tag: 'Genre', match: 'is empty', value: '' })
-  assert.deepEqual(chipParts({ key: '', op: 'unhealthy' }, labelOf), { tag: 'Missing mandatory tags', match: '', value: '' })
+  assert.deepEqual(chipParts({ key: '', op: 'unhealthy' }, labelOf), { tag: 'Fails a health check', match: '', value: '' })
 })
 
 test('adding a filter that is already there changes nothing; removing takes it out', () => {
@@ -37,7 +37,7 @@ test('adding a filter that is already there changes nothing; removing takes it o
 
 test('presets: missing mandatory tags, album artist differs within album, genre is empty', () => {
   const p = filterPresets(labelOf)
-  assert.deepEqual(p.map(x => x.label), ['Missing mandatory tags', 'Album Artist differs within album', 'Genre is empty'])
+  assert.deepEqual(p.map(x => x.label), ['Fails a health check', 'Album Artist differs within album', 'Genre is empty'])
   assert.deepEqual(p[0].filter, { key: '', op: 'unhealthy' })
 })
 

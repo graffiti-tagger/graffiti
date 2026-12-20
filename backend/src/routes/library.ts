@@ -150,7 +150,7 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     const sortDir = req.query.sortDir ?? 'asc'
     // Filter/sort across the full library so totals and page counts match the
     // filtered result set rather than a single page.
-    const { rows, total } = queryTracks(deps.db(), { conditions, search: req.query.search, filters, exact, emptyOnly, sortKey, sortDir, limit, offset })
+    const { rows, total } = queryTracks(deps.db(), { conditions, policy: healthPolicy(config), search: req.query.search, filters, exact, emptyOnly, sortKey, sortDir, limit, offset })
     return { libraryPath: config.libraryPath, tracks: rows, total, limit, offset }
   })
 

@@ -27,7 +27,7 @@ The dashboard gives you library health at a glance — incomplete metadata, susp
 - **Duplicate detection** — flags tracks already in your library before tagging
 - **Per-track tag editing** — review and override any field before writing
 - **Tag policy configuration** — mark fields as mandatory, optional, or ignored to match your standards
-- **Library browser** — tree view (artist → album → track) and grid view with cover art
+- **Library browser** — tree view (artist → album → track) and a Grid of every track for filtering and bulk tag edits
 - **Library health reports** — albums missing the tags you marked mandatory, with suggested fixes
 - **Format support** — FLAC, MP3, M4A, OGG
 
@@ -102,10 +102,9 @@ When it needs your input — multiple MusicBrainz matches, missing release info,
 
 ### Browsing your library
 
-The **Library** tab offers two views:
+The **Library** tab offers a **tree view**: a hierarchical artist → album → track browser with search and an **Albums below 100% health** filter.
 
-- **Tree view** — hierarchical artist → album → track browser with search and an **Albums below 100% health** filter
-- **Grid view** — visual album browsing with cover art
+The **Grid** tab is a table of every track, one column per tag. Filter with chips (contains, is, is not, starts with, is empty, is not empty, differs within album, and presets such as "Fails a health check"), search all tags, and pick and order columns; filters and columns are remembered. Click a cell or use the keyboard to edit, with suggestions from values already in your library. Filling an empty tag writes straight away; a change that replaces a value waits for a per-file review. Tick rows to set one tag on all of them.
 
 Click any album to see its tags, health status, and available actions. Selecting an artist or album edits tags in bulk.
 The health filter shows albums whose rounded average track health is below 100%; albums without a health score are excluded. Artist counts and bulk edits still cover the whole artist.
