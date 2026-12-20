@@ -221,6 +221,22 @@ describe('config — corrupt config.json', () => {
     }
   })
 
+  test('two different corrupt files in the same millisecond both get a copy', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-02T03:04:05.678Z') })
+    const first = '{"same ms": 1, '
+    const second = '{"same ms": 2, '
+    await writeFile(join(tmpDir, 'config.json'), first)
+    const before = (await corruptCopies()).length
+    await readConfig()
+    await writeFile(join(tmpDir, 'config.json'), second)
+    await readConfig()
+    const copies = await corruptCopies()
+    assert.equal(copies.length, before + 2)
+    const contents = await Promise.all(copies.map(c => readFile(join(tmpDir, c), 'utf-8')))
+    assert.ok(contents.includes(first))
+    assert.ok(contents.includes(second))
+  })
+
   test('strict reads still throw', async () => {
     await writeFile(join(tmpDir, 'config.json'), '{not json')
     await assert.rejects(readConfig({ strict: true }), SyntaxError)
