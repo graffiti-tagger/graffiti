@@ -1,6 +1,6 @@
 import React from 'react'
 import { TAG_BY_KEY } from '../../data/tags.js'
-import { sendJSON, errorMessage } from '../../lib/api.js'
+import { sendJSON } from '../../lib/api.js'
 import FixDialog from '../../components/FixDialog.jsx'
 import LibraryReleaseDialog from '../../components/LibraryReleaseDialog.jsx'
 import { toast } from '../../components/Toast.jsx'
@@ -18,6 +18,9 @@ import DeleteDialog from './DeleteDialog.jsx'
 import EditReviewDialog from './EditReviewDialog.jsx'
 import MenuButton from './MenuButton.jsx'
 import { BackIcon, ChevronIcon } from './icons.jsx'
+import { runReplayGainJob, replayGainTag, replayGainProblem } from '../../components/replayGainJob.js'
+import { useJobBusy } from '../../hooks/useJobs.js'
+import { useReveal } from '../../lib/reveal.js'
 
 const COVER_ART = 'cover_art'
 const issueName = key => key === COVER_ART ? 'Cover art' : tagLabel(key)
@@ -33,12 +36,15 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
   const [orig, setOrig] = React.useState({})
   const [added, setAdded] = React.useState([])
   const [moreOpen, setMoreOpen] = React.useState(false)
+  // Opened on request: scrolled into view and focused (useReveal)
+  const moreRef = useReveal(moreOpen)
   const [review, setReview] = React.useState(null)
   const [writing, setWriting] = React.useState(false)
   const [writeError, setWriteError] = React.useState(null)
   const [dialog, setDialog] = React.useState(null) // 'art' | 'refetch' | 'fix' | 'delete'
   const [artVersion, setArtVersion] = React.useState(0)
-  const [rgRunning, setRgRunning] = React.useState(false)
+  // ReplayGain runs as a background job; started here, on Health or in Fix
+  const [rgStarting, setRgStarting] = React.useState(false)
   const [issues, setIssues] = React.useState(null)
 
   // A new album starts read-only
@@ -48,6 +54,7 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
 
   const loaded = Array.isArray(tracks) && tracks.length > 0
   const paths = React.useMemo(() => (tracks ?? []).map(t => t.path), [tracks])
+  const rgRunning = useJobBusy(paths.length ? replayGainTag(paths) : null) || rgStarting
   const unhealthy = albumNode?.unhealthy || (tracks ?? []).some(t => t.health != null && t.health < 100)
 
   // What the album's issues are (the health link), as on the Health page
@@ -85,9 +92,12 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
   const plan = editing ? planAlbumEdit(list, changes) : null
 
   const write = async writes => {
-    setWriting(true)
+    // Blocks the editor while it writes, with n of N and Cancel (stops before the next file)
+    const cancel = new AbortController()
+    const progress = (done, total) => setWriting({ done, total, cancel: () => cancel.abort() })
+    progress(0, writes.length)
     setWriteError(null)
-    const { written, failed } = await writeTags(writes)
+    const { written, failed } = await writeTags(writes, undefined, { onProgress: progress, signal: cancel.signal })
     setWriting(false)
     if (failed.length) {
       setWriteError(`${failed.length} of ${writes.length} files not written: ${failed[0].error}`)
@@ -109,14 +119,15 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
 
   const replayGain = async scope => {
     if (scope === 'missing' && !lacksReplayGain(list)) { toast('Every track has ReplayGain'); return }
-    setRgRunning(true)
+    setRgStarting(true)
     try {
-      await sendJSON('/api/library/replaygain', 'POST', { paths })
+      await runReplayGainJob(paths, { onStart: () => setRgStarting(false) })
       toast(`ReplayGain written to ${plural(paths.length, 'track')}`, { tone: 'success' })
       onChanged?.()
     } catch (e) {
-      toast(`ReplayGain failed: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 })
-    } finally { setRgRunning(false) }
+      const [message, tone] = replayGainProblem(e)
+      toast(message, { tone, timeout: 8000 })
+    } finally { setRgStarting(false) }
   }
 
   const year = albumNode?.year ?? null
@@ -180,7 +191,7 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
       </span>
       <button className="btn" onClick={cancelEdit} disabled={writing}>Cancel</button>
       <button className="btn primary" onClick={save} disabled={writing || changed.length === 0}>
-        {writing ? 'Saving…' : plan?.replaces ? 'Review & save' : 'Save'}
+        {writing ? `Saving ${writing.done ?? 0} of ${writing.total ?? 0}…` : plan?.replaces ? 'Review & save' : 'Save'}
       </button>
     </div>
   )
@@ -188,10 +199,10 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
     <section style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <h2 className="label" style={{ margin: 0 }}>Album tags <span style={{ textTransform: 'none', letterSpacing: 0, fontWeight: 400 }}>· same on every track</span></h2>
       {isMobile && !editing
-        ? <div>{primary.map(phoneRow)}{showMore && more.map(phoneRow)}</div>
+        ? <div>{primary.map(phoneRow)}{showMore && <div ref={moreRef}>{more.map(phoneRow)}</div>}</div>
         : <>
             <div className="lib-fields two">{primary.map(field)}</div>
-            {showMore && more.length > 0 && <div className="lib-fields two">{more.map(field)}</div>}
+            {showMore && more.length > 0 && <div ref={moreRef} className="lib-fields two">{more.map(field)}</div>}
           </>}
       {moreToggle}
       {editing && <AddTag shown={[...primary, ...more]} onAdd={addKey} />}

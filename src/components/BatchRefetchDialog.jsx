@@ -1,9 +1,10 @@
 import React from 'react'
-import { readSSEStream } from './ProcessPanel.jsx'
+import { jobClient } from '../lib/jobClient.js'
 import { initialDryRun, albumStatusLabel, isResolved } from './batchRefetch.js'
 import CancelJobButton from './CancelJobButton.jsx'
+import { JobBar } from './JobProgress.jsx'
 import LibraryReleaseDialog from './LibraryReleaseDialog.jsx'
-import { getJob, cancelledText } from './jobs.js'
+import { cancelledText } from './jobs.js'
 
 const STATUS_COLOR = {
   queued: 'var(--ink-4)', running: 'var(--cyan)', done: 'var(--green)',
@@ -28,6 +29,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
   const [error, setError] = React.useState(null)
   // The server job behind the run, for Cancel; and how a cancelled run ended
   const [jobId, setJobId] = React.useState(null)
+  const [job, setJob] = React.useState(null)
   const [cancelNote, setCancelNote] = React.useState(null)
   // The album whose release the user is choosing (its row's path)
   const [choosing, setChoosing] = React.useState(null)
@@ -41,54 +43,45 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
     setRunning(true)
     setError(null)
     setCancelNote(null)
+    // A job: the events come over the shared job stream. Closing the
+    // dialog doesn't stop it; the top bar shows it until it has finished.
+    const onEvent = event => {
+      setEvents(previous => [...previous, event])
+      if (event.phase === 'album') {
+        setStatuses(previous => ({
+          ...previous,
+          [event.path]: {
+            ...previous[event.path], album: event.album, status: event.status, message: event.message,
+            ...(event.paths ? { paths: event.paths } : {}),
+            ...(event.albumartist ? { albumartist: event.albumartist } : {}),
+          },
+        }))
+      } else if (event.phase === 'done') {
+        setStatuses(previous => ({
+          ...previous,
+          [event.path]: {
+            ...previous[event.path],
+            album: event.album,
+            albumartist: event.albumartist,
+            paths: event.paths,
+            status: 'done',
+            previewed: dryRunOverride,
+            healthBefore: event.healthBefore,
+            healthAfter: event.healthAfter,
+            diff: event.diff,
+            nWritten: event.nWritten,
+            nSkipped: event.nSkipped,
+          },
+        }))
+      }
+    }
     try {
-      const response = await fetch('/api/library/refetch-albums', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: runPaths, dryRun: dryRunOverride, ...(automatic ? { minScore: Number(minScore) } : {}) }),
-      })
-      if (!response.ok || !response.body) {
-        const body = await response.json().catch(() => ({}))
-        throw new Error(body.error ?? `Refetch failed (HTTP ${response.status})`)
-      }
-      const id = response.headers.get('X-Job-Id')
-      setJobId(id)
-      for await (const event of readSSEStream(response)) {
-        setEvents(previous => [...previous, event])
-        if (event.phase === 'album') {
-          setStatuses(previous => ({
-            ...previous,
-            [event.path]: {
-              ...previous[event.path], album: event.album, status: event.status, message: event.message,
-              ...(event.paths ? { paths: event.paths } : {}),
-              ...(event.albumartist ? { albumartist: event.albumartist } : {}),
-            },
-          }))
-        } else if (event.phase === 'done') {
-          setStatuses(previous => ({
-            ...previous,
-            [event.path]: {
-              ...previous[event.path],
-              album: event.album,
-              albumartist: event.albumartist,
-              paths: event.paths,
-              status: 'done',
-              previewed: dryRunOverride,
-              healthBefore: event.healthBefore,
-              healthAfter: event.healthAfter,
-              diff: event.diff,
-              nWritten: event.nWritten,
-              nSkipped: event.nSkipped,
-            },
-          }))
-        }
-      }
-      if (id) {
-        const job = await getJob(id).catch(() => null)
-        if (job?.status === 'cancelled') setCancelNote(cancelledText(job))
-      }
+      await jobClient.run('/api/library/refetch-albums',
+        { paths: runPaths, dryRun: dryRunOverride, ...(automatic ? { minScore: Number(minScore) } : {}) },
+        { onEvent, onStart: job => { setJobId(job.id); setJob(job) }, onUpdate: setJob })
     } catch (e) {
-      setError(e.message)
+      if (e.cancelled) setCancelNote(cancelledText(e.job))
+      else setError(e.message)
     } finally {
       setJobId(null)
       setRunning(false)
@@ -175,7 +168,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
         onApplied={chosenWritten}
       />
     )}
-    <div className="dialog-backdrop" style={{ zIndex: 200 }} onClick={() => !running && onClose()}>
+    <div className="dialog-backdrop" style={{ zIndex: 200 }} onClick={onClose}>
       <div onClick={e => e.stopPropagation()} className="dialog" style={{ boxShadow: '4px 4px 0 var(--cyan)', width: 700, maxHeight: '85dvh' }}>
         <div className="dialog-bar" style={{ padding: '14px 20px', borderBottom: '1.5px solid var(--line)', background: 'var(--bg-2)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 13 }}>BATCH REFETCH</span>
@@ -184,7 +177,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
             <input type="checkbox" checked={dryRun} disabled={started} onChange={e => setDryRun(e.target.checked)} style={{ accentColor: 'var(--green)' }} />
             Dry run
           </label>
-          <button className="btn ghost" aria-label="Close" disabled={running} onClick={onClose} style={{ padding: '3px 10px', fontSize: 11 }}>✕</button>
+          <button className="btn ghost" aria-label={running ? 'Close; the refetch keeps running' : 'Close'} onClick={onClose} style={{ padding: '3px 10px', fontSize: 11 }}>✕</button>
         </div>
         <div style={{ flex: 1, overflow: 'auto', padding: '16px 20px' }}>
           {!started && <p style={{ fontSize: 12, color: 'var(--ink-3)' }}>Ready to refetch metadata and cover art for {paths.length} tracks. Albums are processed sequentially with MusicBrainz rate limiting.</p>}
@@ -192,7 +185,12 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
             <label style={{ fontSize: 12 }}>MusicBrainz search score greater than <input className="field" type="number" min="0" max="99" value={minScore} onChange={e => setMinScore(e.target.value)} style={{ width: 65 }} />%</label>
             <p style={{ fontSize: 11, color: 'var(--ink-3)' }}>This is MusicBrainz's search score, not the track/fingerprint match shown in manual search. Exact artist/album matches with the same track count are eligible; the first highest-scoring release is applied.</p>
           </>}
-          {running && <p style={{ fontSize: 12, color: 'var(--ink-3)' }}>Processing… {doneCount} album results received</p>}
+          {running && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+              {job ? <JobBar job={job} label={dryRun ? 'Previewing albums' : 'Refetching albums'} cancel={false} /> : <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>Starting…</span>}
+              <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>You can close this dialog: the refetch keeps running, and the top bar shows it.</span>
+            </div>
+          )}
           {error && <div style={{ color: 'var(--pink)', fontSize: 12, marginBottom: 10 }}>{error}</div>}
           {cancelNote && !running && <div data-testid="refetch-cancelled" style={{ color: 'var(--yellow)', fontSize: 12, marginBottom: 10 }}>{cancelNote}{dryRun ? '' : '. Albums written before the cancel keep their new tags.'}</div>}
           {statusEntries.map(([path, item]) => {
@@ -221,8 +219,8 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
           {!running && started && !dryRun && <button className="btn" onClick={resume}>Resume unfinished</button>}
           {!running && started && automatic && <button className="btn" onClick={startNewRun}>Start new run</button>}
           {!running && started && dryRun && doneCount > 0 && <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>Apply each previewed album separately.</span>}
-          {running && <button className="btn ghost" disabled>Running…</button>}
           {running && jobId && <CancelJobButton key={jobId} jobId={jobId} className="btn" />}
+          {running && <button className="btn" onClick={onClose}>Close (keeps running)</button>}
           {!running && started && <button className="btn" onClick={onClose}>Close</button>}
           <span style={{ flex: 1 }} />
           {!running && started && <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>{doneCount} albums completed · checkpoint saved</span>}

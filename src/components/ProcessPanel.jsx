@@ -11,31 +11,14 @@ import {
 } from './processStatus.js'
 import { artAfterAccept } from './acceptArt.js'
 import CancelJobButton from './CancelJobButton.jsx'
-import { getJob, cancelledText } from './jobs.js'
+import { BusyOverlay } from './JobProgress.jsx'
+import { cancelledText } from './jobs.js'
+import { jobClient } from '../lib/jobClient.js'
+import { runReplayGainJob, replayGainProblem } from './replayGainJob.js'
 import { spectrogramUrl } from '../data/health.js'
+import { useReveal } from '../lib/reveal.js'
 
 export { PIPELINE_STEPS, blankFileStatus }
-
-// ─── SSE stream reader ────────────────────────────────────────────────────────
-
-export async function* readSSEStream(response) {
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buf = ''
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buf += decoder.decode(value, { stream: true })
-    const blocks = buf.split('\n\n')
-    buf = blocks.pop() ?? ''
-    for (const block of blocks) {
-      const line = block.split('\n').find(l => l.startsWith('data: '))
-      if (line) {
-        try { yield JSON.parse(line.slice(6)) } catch { /* skip malformed */ }
-      }
-    }
-  }
-}
 
 // ─── Pipeline constants ───────────────────────────────────────────────────────
 
@@ -94,12 +77,13 @@ const Details = ({ label = 'details', text }) => (
 // A fake lossless hit: its spectrogram, on request (ffmpeg draws it, which takes a moment)
 function SpectrogramToggle({ path }) {
   const [open, setOpen] = React.useState(false)
+  const imgRef = useReveal(open)
   const name = path.split('/').pop()
   return (
     <div style={{ margin: '2px 0 4px' }}>
       <button type="button" className="btn sm" aria-expanded={open} onClick={() => setOpen(o => !o)}>{open ? 'Hide spectrogram' : 'Show spectrogram'}</button>
       {open && (
-        <img src={spectrogramUrl(path)} alt={`Spectrogram of ${name}: time across, frequency up. A flat ceiling where the treble stops means a lossy source.`}
+        <img ref={imgRef} src={spectrogramUrl(path)} alt={`Spectrogram of ${name}: time across, frequency up. A flat ceiling where the treble stops means a lossy source.`}
           style={{ display: 'block', width: '100%', maxWidth: 640, marginTop: 6, border: '1px solid var(--line)', background: 'var(--bg-3)', minHeight: 60 }} />
       )}
     </div>
@@ -254,20 +238,33 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
     }
   }
   const applyFn = applyTagsFn ?? defaultApplyTags
+  // Writing the tags: the dialog waits, showing n of N
+  const [applying, setApplying] = React.useState(null)
+  const applyAll = async writes => {
+    try {
+      for (let i = 0; i < writes.length; i++) {
+        setApplying({ title: 'Writing tags…', done: i, total: writes.length })
+        await applyFn(writes[i].path, writes[i].tags)
+      }
+    } finally { setApplying(null) }
+  }
 
   // A release: write the ticked changes
   const acceptRelease = async ({ release, writes, prefsToSet, prefsToClear }) => {
-    for (const { path: p, tags } of writes) await applyFn(p, tags)
+    await applyAll(writes)
     if (persistPrefsFn) await persistPrefsFn(prefsToSet, prefsToClear)
     // Accepting is the confirmation art waits for: the release's cover goes
     // into the tracks without one (unless turned off in Settings)
-    const art = await artAfterAccept(group.paths, release)
-    onAccepted(group.paths, art)
+    setApplying({ title: 'Adding the release cover…' })
+    try {
+      const art = await artAfterAccept(group.paths, release)
+      onAccepted(group.paths, art)
+    } finally { setApplying(null) }
   }
 
   // No release: write the typed-in fields
   const acceptTyped = async () => {
-    for (const p of group.paths) await applyFn(p, { ...sharedTags, ...trackTags[p] })
+    await applyAll(group.paths.map(p => ({ path: p, tags: { ...sharedTags, ...trackTags[p] } })))
     onAccepted(group.paths)
   }
 
@@ -347,8 +344,9 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
       <div
         onClick={e => e.stopPropagation()}
         className="dialog"
-        style={{ boxShadow: '4px 4px 0 var(--cyan)', width: 1200, maxHeight: '92dvh' }}
+        style={{ position: 'relative', boxShadow: '4px 4px 0 var(--cyan)', width: 1200, maxHeight: '92dvh' }}
       >
+        {applying && <BusyOverlay title={applying.title} done={applying.done} total={applying.total} unit="files" />}
         <div className="dialog-bar" style={{ padding: '12px 16px', borderBottom: '1.5px solid var(--line)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em' }}>
             {masterResult?.bestMatch ? 'REVIEW ALBUM' : 'TAG ALBUM'}
@@ -454,38 +452,28 @@ const ProcessPanel = ({
       for (const p of paths) next[p] = { ...blankFileStatus(), phase: 'running' }
       return next
     })
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths }),
-      })
-      if (!res.ok || !res.body) {
-        const d = await res.json().catch(() => ({}))
-        const error = d.error ?? `Request failed (${res.status})`
-        toast(`Processing failed: ${error}`, { tone: 'error' })
-        failFiles(paths, `Not processed: ${error}`)
+    // A job: the request answers at once and the events come over the
+    // shared job stream, so no connection stays tied up while it runs
+    const onEvent = event => {
+      // An error for the whole run comes with no path
+      if (!event.path && event.phase === 'error') {
+        toast(`Processing stopped: ${event.error ?? 'unknown error'}`, { tone: 'error' })
         return
       }
-      const id = res.headers.get('X-Job-Id')
-      setJobId(id)
-      for await (const event of readSSEStream(res)) {
-        // An error for the whole run comes with no path
-        if (!event.path && event.phase === 'error') {
-          toast(`Processing stopped: ${event.error ?? 'unknown error'}`, { tone: 'error' })
-          continue
-        }
-        applyEvent(event)
-      }
-      if (id) {
-        const job = await getJob(id).catch(() => null)
-        if (job?.status === 'cancelled') {
-          cancelled = true
-          setCancelNote(cancelledText(job))
-        }
-      }
+      applyEvent(event)
+    }
+    try {
+      await jobClient.run(endpoint, { paths }, { onEvent, onStart: job => setJobId(job.id) })
     } catch (e) {
-      toast(`Processing stopped: ${errorMessage(e)}`, { tone: 'error' })
+      if (e.cancelled) {
+        cancelled = true
+        setCancelNote(cancelledText(e.job))
+      } else if (e.status) {
+        // Not started (another job has the files, or the request was refused)
+        toast(`Processing failed: ${errorMessage(e)}`, { tone: 'error' })
+        failFiles(paths, `Not processed: ${errorMessage(e)}`)
+        return
+      } else toast(`Processing stopped: ${errorMessage(e)}`, { tone: 'error' })
     } finally {
       // Anything the stream left unfinished did not complete
       setFileStatuses(prev => {
@@ -527,15 +515,11 @@ const ProcessPanel = ({
     if (qualifiedPaths.length === 0) return
     setRgRunning(prev => new Set([...prev, group.dir]))
     try {
-      const res = await fetch(replaygainEndpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: qualifiedPaths }),
-      })
-      if (!res.ok) { toast(`ReplayGain failed: ${(await res.json().catch(() => ({}))).error ?? res.status}`, { tone: 'error' }); return }
+      await runReplayGainJob(qualifiedPaths, { endpoint: replaygainEndpoint })
       for (const p of qualifiedPaths) patchFile(p, { phase: 'rg-done' })
     } catch (e) {
-      toast(`ReplayGain failed: ${errorMessage(e)}`, { tone: 'error' })
+      const [message, tone] = replayGainProblem(e)
+      toast(message, { tone })
     } finally {
       setRgRunning(prev => { const n = new Set(prev); n.delete(group.dir); return n })
     }

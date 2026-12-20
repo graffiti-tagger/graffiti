@@ -4,10 +4,11 @@ import { TopNav, StatusBar } from '../components/shell.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useTagSchemaVersion } from '../data/tags.js'
 import { useId3GenresVersion } from '../data/id3genres.js'
-import CancelJobButton from '../components/CancelJobButton.jsx'
-import { findRunningJob, cancelledText } from '../components/jobs.js'
+import { cancelledText } from '../components/jobs.js'
+import { jobClient } from '../lib/jobClient.js'
+import { JobBar } from '../components/JobProgress.jsx'
 import { findSelectedTrack } from '../components/libraryTracks.js'
-import { getJSON, sendJSON } from '../lib/api.js'
+import { getJSON } from '../lib/api.js'
 import { treeKeyAction } from '../lib/a11y.js'
 import { useLibraryTree, useTreeSearch } from './library/useLibraryTree.js'
 import { albumKey, treeRows, isSelectedRow, selectionFromParams, selectionToParams } from './library/treeRows.js'
@@ -192,14 +193,15 @@ const LibraryTree = ({ onAddMusic }) => {
   }
   const deleted = () => { setSel(null); lib.refresh(keep(null)) }
 
+  // A scan job: n of N here, and in the top bar if the page is left
   const scan = async () => {
-    setScanning(true)
+    setScanning({ status: 'running', done: 0, total: 0, unit: 'files' })
     setScanResult(null)
     try {
-      setScanResult(await sendJSON('/api/library/scan', 'POST'))
+      setScanResult(await jobClient.run('/api/library/scan', undefined, { onStart: setScanning, onUpdate: setScanning }))
     } catch (e) {
-      // A cancelled scan answers 409 with the job; folders done so far are updated
-      setScanResult(e.body?.cancelled ? { cancelled: cancelledText(e.body.job) } : { error: e.message })
+      // Cancelled: folders done so far are updated
+      setScanResult(e.cancelled ? { cancelled: cancelledText(e.job) } : { error: e.message })
     } finally {
       setScanning(false)
       lib.refresh(keep())
@@ -371,8 +373,7 @@ const LibraryTree = ({ onAddMusic }) => {
       </div>
       {(scanning || scanText) && (
         <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: scanResult?.error ? 'var(--pink)' : 'var(--ink-3)' }}>
-          <span style={{ flex: 1 }}>{scanning ? 'Scanning the library folder…' : scanText}</span>
-          {scanning && <CancelJobButton jobId={() => findRunningJob('scan').then(j => j?.id)} label="Cancel scan" />}
+          {scanning ? <span style={{ flex: 1, minWidth: 0 }}><JobBar job={scanning} label="Scanning the library folder" /></span> : <span style={{ flex: 1 }}>{scanText}</span>}
         </div>
       )}
     </div>

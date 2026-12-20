@@ -1,4 +1,5 @@
 import React from 'react'
+import { BusyOverlay } from '../../components/JobProgress.jsx'
 import { groupPlan, editId } from './albumTags.js'
 import { tagLabel } from './TagField.jsx'
 
@@ -39,7 +40,8 @@ export default function EditReviewDialog({ plan, trackCount, writing, error, onW
 
   return (
     <div className="dialog-backdrop" style={{ zIndex: 120 }} onClick={() => !writing && onClose()}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={e => e.stopPropagation()} style={{ width: 640, maxHeight: '86dvh' }}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={e => e.stopPropagation()} style={{ position: 'relative', width: 640, maxHeight: '86dvh' }}>
+        {writing?.total > 0 && <BusyOverlay title="Writing tags…" done={writing.done} total={writing.total} unit="files" onCancel={writing.cancel} />}
         <div className="dialog-bar" style={{ padding: '14px 18px', borderBottom: '1.5px solid var(--line)' }}>
           <span id={titleId} style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em' }}>REVIEW CHANGES</span>
           <span style={{ flex: 1 }} />
@@ -73,7 +75,7 @@ export default function EditReviewDialog({ plan, trackCount, writing, error, onW
           <span style={{ flex: 1 }} />
           <button className="btn" onClick={onClose} disabled={writing}>Cancel</button>
           <button className="btn primary" onClick={() => onWrite(optOut)} disabled={writing || ticked === 0}>
-            {writing ? 'Writing…' : `Write ${ticked} change${ticked === 1 ? '' : 's'}`}
+            {writing ? 'Writing…' : ticked === 0 ? 'No changes selected' : `Write ${ticked} change${ticked === 1 ? '' : 's'}`}
           </button>
         </div>
       </div>

@@ -12,6 +12,7 @@ import { initDrivers, driverFor } from '../../drivers/index.js'
 import { rescanFile } from '../../scanner.js'
 import { createApp } from '../../app.js'
 import { appDeps, type AppDeps } from '../index.js'
+import { waitForJob, getJob } from '../../jobs.js'
 
 export interface TestEnv {
   dir: string
@@ -64,4 +65,12 @@ export async function flacFile(filePath: string, tags: Record<string, string> = 
 export function badRequest(res: { statusCode: number; json: () => { error?: string } }): string {
   if (res.statusCode !== 400) throw new Error(`expected 400, got ${res.statusCode}: ${JSON.stringify(res.json())}`)
   return res.json().error ?? ''
+}
+
+/** A reply that started a job (202 with jobId): waits for the job and returns it. */
+export async function finishedJob(res: { statusCode: number; body: string; json: () => { jobId?: string } }) {
+  if (res.statusCode !== 202) throw new Error(`expected 202, got ${res.statusCode}: ${res.body}`)
+  const id = res.json().jobId!
+  await waitForJob(id)
+  return getJob(id)!
 }

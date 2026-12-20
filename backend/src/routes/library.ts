@@ -11,7 +11,7 @@ import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary
 import { healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, storedTrackHealth } from '../pipeline/health.js'
 import { fixGroups, issueActions, issueFix, issueHint } from '../pipeline/healthFixes.js'
 import { fileIdentifiers } from '../pipeline/process.js'
-import { latestJob, getJob } from '../jobs.js'
+import { latestJob, startJob } from '../jobs.js'
 import { refreshFolderCovers } from '../scanner.js'
 import type { startScan } from '../jobKinds.js'
 import type { CoreDeps } from './types.js'
@@ -118,23 +118,19 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     }
   })
 
-  // Answers when the scan has finished; GET /api/jobs shows it meanwhile, for cancelling
+  // A scan job: answers 202 at once; the counts are the job's result
   app.post('/api/library/scan', async (_req, reply) => {
     const config = await deps.config()
     if (!config.libraryPath) { reply.code(400); return { error: NO_LIBRARY } }
     const readError = refuseOnConfigReadError(config, 'Scan')
     if (readError) { reply.code(500); return { error: readError } }
-    let started
     try {
-      started = deps.startScan(false, config)
+      const { job } = deps.startScan(false, config)
+      reply.code(202)
+      return { jobId: job.id, job }
     } catch (err) {
       return conflictReply(err, reply)
     }
-    await started.done
-    const job = getJob(started.job.id)!
-    if (job.status === 'cancelled') { reply.code(409); return { error: `Scan cancelled after ${job.done} of ${job.total} files`, cancelled: true, job } }
-    if (job.status === 'failed') { reply.code(500); return { error: job.error } }
-    return job.result
   })
 
   app.get<{ Querystring: {
@@ -265,17 +261,32 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     const config = await deps.config()
     const readError = refuseOnConfigReadError(config, 'Organize')
     if (readError) { reply.code(500); return { error: readError } }
-    const { results, folders } = await organizeLibrary(moves, config, deps.db())
-    for (const r of results) {
-      if (r.error) deps.log.error('organize', `Not renamed: ${r.error}`, { path: r.path, details: { destination: moves.find(m => m.path === r.path)?.destination } })
-      else deps.log.info('organize', 'Renamed', { path: r.destination ?? r.path, details: { from: r.path } })
+    // A job: 202 at once; { results, folders } is the job's result. Moves
+    // stop between files on cancel.
+    const plural = moves.length === 1 ? '' : 's'
+    try {
+      const { job } = startJob({
+        kind: 'organize', label: `Organize ${moves.length} file${plural}`, unit: 'files',
+        paths: moves.flatMap(m => [m.path, path.dirname(m.destination)]),
+      }, async job => {
+        job.progress(0, moves.length)
+        const { results, folders } = await organizeLibrary(moves, config, deps.db(), done => job.progress(done))
+        for (const r of results) {
+          if (r.error) deps.log.error('organize', `Not renamed: ${r.error}`, { path: r.path, details: { destination: moves.find(m => m.path === r.path)?.destination } })
+          else deps.log.info('organize', 'Renamed', { path: r.destination ?? r.path, details: { from: r.path } })
+        }
+        for (const f of folders) {
+          if (f.moved.length) deps.log.info('organize', `Moved ${f.moved.length} other files with the album`, { path: f.destination, details: { from: f.folder, files: f.moved } })
+          if (f.left.length) deps.log.warn('organize', `Left ${f.left.length} other files in the old folder`, { path: f.folder, details: { files: f.left } })
+          if (f.removed) deps.log.info('organize', 'Removed the emptied folder', { path: f.folder })
+        }
+        return { results, folders }
+      })
+      reply.code(202)
+      return { jobId: job.id, job }
+    } catch (err) {
+      return conflictReply(err, reply)
     }
-    for (const f of folders) {
-      if (f.moved.length) deps.log.info('organize', `Moved ${f.moved.length} other files with the album`, { path: f.destination, details: { from: f.folder, files: f.moved } })
-      if (f.left.length) deps.log.warn('organize', `Left ${f.left.length} other files in the old folder`, { path: f.folder, details: { files: f.left } })
-      if (f.removed) deps.log.info('organize', 'Removed the emptied folder', { path: f.folder })
-    }
-    return { results, folders }
   })
 
   // Compare the database snapshot with the tags on disk; repair is explicit.
@@ -288,7 +299,22 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
       reply.code(400); return { error: 'paths required for repair' }
     }
     if (paths) await deps.guardPaths(paths)
-    return { results: await auditTags(paths ? [...new Set(paths)] : undefined, repair) }
+    const config = await deps.config()
+    const list = paths ? [...new Set(paths)] : undefined
+    // A job: 202 at once; { results } is the job's result. Reading only,
+    // unless it repairs; stops between files on cancel.
+    const count = list?.length
+    const label = repair ? `Repair tags (${count} file${count === 1 ? '' : 's'})` : list ? `Tag audit (${count} file${count === 1 ? '' : 's'})` : 'Tag audit'
+    try {
+      const { job } = startJob({
+        kind: 'audit', label, unit: 'files', access: repair ? 'write' : 'read',
+        paths: list ?? (config.libraryPath ? [config.libraryPath] : []),
+      }, async job => ({ results: await auditTags(list, repair, (done, total) => job.progress(done, total)) }))
+      reply.code(202)
+      return { jobId: job.id, job }
+    } catch (err) {
+      return conflictReply(err, reply)
+    }
   })
 
   // Recompute health scores for all library tracks from what is stored

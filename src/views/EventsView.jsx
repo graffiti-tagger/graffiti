@@ -7,6 +7,7 @@ import {
 } from '../data/events.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { pressable } from '../lib/a11y.js'
+import { JobsPanel } from '../components/JobProgress.jsx'
 
 const REFRESH_MS = 5000
 
@@ -210,6 +211,8 @@ const EventsView = ({ onAddMusic }) => {
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto' }}>
+        {/* Jobs running now (and just finished): their outcome lands in the log below */}
+        <JobsPanel style={{ margin: isMobile ? '10px 12px 0' : '12px 20px 0' }} />
         {error && <div style={{ padding: 16, color: 'var(--pink)', fontSize: 12 }}>Could not load events: {error}</div>}
         {!error && !loading && events.length === 0 && (
           <div style={{ padding: 24, color: 'var(--ink-3)', fontSize: 12, fontFamily: 'var(--f-mono)' }}>

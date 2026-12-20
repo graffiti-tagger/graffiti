@@ -12,6 +12,7 @@ import AlbumArt from './AlbumArt.jsx'
 import MenuButton from './MenuButton.jsx'
 import DeleteDialog from './DeleteDialog.jsx'
 import { BackIcon, ChevronIcon } from './icons.jsx'
+import { useReveal } from '../../lib/reveal.js'
 
 const EXTRA_KEYS = 'gt:editor:extraFields'
 const NUMBER_KEYS = new Set(['tracknumber', 'tracktotal', 'discnumber', 'disctotal'])
@@ -29,6 +30,8 @@ export default function TrackEditor({ artist, album, track, albumPaths, albumNod
   const [saving, setSaving] = React.useState(false)
   const [message, setMessage] = React.useState(null)
   const [moreOpen, setMoreOpen] = React.useState(false)
+  // Opened on request: scrolled into view and focused (useReveal)
+  const moreRef = useReveal(moreOpen)
   const [dialog, setDialog] = React.useState(null) // 'refetch' | 'fix' | 'delete'
   const [extraKeys, setExtraKeys] = React.useState(() => {
     try { return JSON.parse(localStorage.getItem(EXTRA_KEYS) ?? '[]') } catch { return [] }
@@ -171,7 +174,7 @@ export default function TrackEditor({ artist, album, track, albumPaths, albumNod
             {numbers.length > 0 && <div className="lib-fields numbers">{numbers.map(field)}</div>}
             <div className="lib-fields">{restFields.map(field)}</div>
             {moreToggle}
-            {showMore && <div className="lib-fields">{more.map(field)}</div>}
+            {showMore && <div ref={moreRef} className="lib-fields">{more.map(field)}</div>}
             <AddTag shown={[...primary, ...more]} onAdd={addKey} />
           </>)}
           {relPath && <div className="lib-field"><span className="label">File path</span><div className="lib-path">{relPath}</div></div>}
@@ -205,7 +208,7 @@ export default function TrackEditor({ artist, album, track, albumPaths, albumNod
         {fileTags && (<>
           <div className="lib-fields">{primary.map(field)}</div>
           {moreToggle}
-          {showMore && <div className="lib-fields">{more.map(field)}</div>}
+          {showMore && <div ref={moreRef} className="lib-fields">{more.map(field)}</div>}
           <AddTag shown={[...primary, ...more]} onAdd={addKey} />
         </>)}
         {relPath && <div className="lib-field"><span className="label">File path</span><div className="lib-path">{relPath}</div></div>}

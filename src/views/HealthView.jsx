@@ -14,11 +14,16 @@ import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useEventMarker } from '../hooks/useEventMarker.js'
 import { TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
+import { runReplayGainJob, replayGainTag, replayGainProblem } from '../components/replayGainJob.js'
+import { jobClient } from '../lib/jobClient.js'
+import { useJobs } from '../hooks/useJobs.js'
+import { JobsPanel } from '../components/JobProgress.jsx'
 import {
   fetchHealthSummary, fetchAlbumIssues, fetchTrackHits, spectrogramUrl, issueLabel, issueTotals, albumsWithIssue, mapLimit,
   albumsWorstFirst, albumsByIssue, loadGroupBy, saveGroupBy, healthLinkState,
 } from '../data/health.js'
 import { ignoredTagCount } from './healthPolicy.js'
+import { useReveal } from '../lib/reveal.js'
 
 // One place for library health: the headline, the albums with issues (and
 // one album's detail), the library-wide tools, and a link to the event log.
@@ -122,6 +127,7 @@ const fileName = p => p.split(/[\\/]/).pop()
 function FileHits({ paths, labelOf }) {
   const [hits, setHits] = React.useState(undefined)
   const [shown, setShown] = React.useState(null)
+  const shownRef = useReveal(shown)
   React.useEffect(() => {
     let live = true
     fetchTrackHits(sendJSON, paths).then(h => { if (live) setHits(h) }, () => { if (live) setHits(null) })
@@ -146,7 +152,7 @@ function FileHits({ paths, labelOf }) {
                   {shown === h.path ? 'Hide spectrogram' : 'Show spectrogram'}
                 </button>
                 {shown === h.path && (
-                  <img src={spectrogramUrl(h.path)} alt={`Spectrogram of ${fileName(h.path)}: time across, frequency up. A flat ceiling where the treble stops means a lossy source.`}
+                  <img ref={shownRef} src={spectrogramUrl(h.path)} alt={`Spectrogram of ${fileName(h.path)}: time across, frequency up. A flat ceiling where the treble stops means a lossy source.`}
                     style={{ display: 'block', width: '100%', marginTop: 8, border: '1px solid var(--line)', background: 'var(--bg-3)', minHeight: 60 }} />
                 )}
               </div>
@@ -363,7 +369,10 @@ export default function HealthView({ onAddMusic }) {
   const [fixAlbum, setFixAlbum] = React.useState(null)
   const [refetchAlbum, setRefetchAlbum] = React.useState(null)
   const [artAlbum, setArtAlbum] = React.useState(null)
-  const [rgRunning, setRgRunning] = React.useState(() => new Set())
+  // Albums whose ReplayGain job is running (started here or anywhere else)
+  const jobs = useJobs()
+  // Asked for, the job not started yet
+  const [rgStarting, setRgStarting] = React.useState(() => new Set())
   const navigate = useNavigate()
   const loadId = React.useRef(0)
 
@@ -427,17 +436,21 @@ export default function HealthView({ onAddMusic }) {
     const fix = directFix(issuesByAlbum.get(album.key))
     if (fix === 'art') { setArtAlbum(album); return }
     if (fix !== 'replaygain') { setFixAlbum(album); return }
-    setRgRunning(r => new Set(r).add(album.key))
+    // A background job: the request answers at once, so other pages still
+    // load while rsgain runs (#1); the top bar shows its progress
+    const started = () => setRgStarting(r => { const n = new Set(r); n.delete(album.key); return n })
+    setRgStarting(r => new Set(r).add(album.key))
     try {
-      await sendJSON('/api/library/replaygain', 'POST', { paths: album.paths })
-      toast(`ReplayGain written to ${album.paths.length} track${album.paths.length !== 1 ? 's' : ''}`, { tone: 'success' })
+      await runReplayGainJob(album.paths, { onStart: started })
+      toast(`ReplayGain written to ${album.paths.length} track${album.paths.length !== 1 ? 's' : ''} of ${albumTitle(album)}`, { tone: 'success' })
       window.dispatchEvent(new CustomEvent('gt:library-refresh'))
     } catch (e) {
-      toast(`ReplayGain failed: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 })
-    } finally {
-      setRgRunning(r => { const n = new Set(r); n.delete(album.key); return n })
-    }
+      const [message, tone] = replayGainProblem(e, albumTitle(album))
+      toast(message, { tone, timeout: 8000 })
+    } finally { started() }
   }
+  const rgRunning = new Set([...rgStarting,
+    ...(summary?.albums ?? []).filter(a => a.paths.length && jobs.length && jobClient.busy(replayGainTag(a.paths))).map(a => a.key)])
   const pad = isMobile ? 14 : 28
 
   const listProps = { issuesByAlbum, isMobile, running: rgRunning, onOpen: a => setOpenKey(a.key), onFix: fixAlbumNow }
@@ -461,6 +474,7 @@ export default function HealthView({ onAddMusic }) {
 
   const tools = summary && (
     <aside aria-labelledby="health-tools" style={{ minWidth: 0 }}>
+      <JobsPanel />
       <IntegrityRuns />
       <div className="panel">
         <div className="panel-hd"><span className="title" id="health-tools">Tools</span></div>

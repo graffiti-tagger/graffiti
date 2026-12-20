@@ -9,6 +9,11 @@ import { artTargets } from '../views/library/coverArt.js'
 import { spectrogramUrl } from '../data/health.js'
 import { SEVERITY_WORD } from './integrityRuns.js'
 import { ACTION_LABEL, FIX_INFO, RELEASE_ID_KEYS, groupButtons, loadFixes, runFixAction } from './healthFixes.js'
+import { jobClient } from '../lib/jobClient.js'
+import { BusyOverlay, JobBar } from './JobProgress.jsx'
+import { replayGainTag } from './replayGainJob.js'
+import { useJobBusy } from '../hooks/useJobs.js'
+import { useReveal } from '../lib/reveal.js'
 
 // Apply tags to a library file via PUT /api/tags
 async function applyLibraryTags(filePath, tags) {
@@ -33,6 +38,7 @@ const IssueName = ({ issue }) => issue.kind && issue.kind !== 'missing_tag'
 // A file that fails a check: what is wrong, and its spectrogram for fake lossless
 function FileHit({ hit }) {
   const [open, setOpen] = React.useState(false)
+  const imgRef = useReveal(open)
   return (
     <li style={{ fontSize: 11, padding: '3px 0', display: 'flex', flexDirection: 'column', gap: 3 }}>
       <span>
@@ -43,7 +49,7 @@ function FileHit({ hit }) {
         <span>
           <button type="button" className="btn sm" aria-expanded={open} onClick={() => setOpen(o => !o)}>{open ? 'Hide spectrogram' : ACTION_LABEL.spectrogram}</button>
           {open && (
-            <img src={spectrogramUrl(hit.path)} alt={`Spectrogram of ${fileName(hit.path)}: time across, frequency up. A flat ceiling where the treble stops means a lossy source.`}
+            <img ref={imgRef} src={spectrogramUrl(hit.path)} alt={`Spectrogram of ${fileName(hit.path)}: time across, frequency up. A flat ceiling where the treble stops means a lossy source.`}
               style={{ display: 'block', width: '100%', maxWidth: 640, marginTop: 6, border: '1px solid var(--line)', background: 'var(--bg-3)', minHeight: 60 }} />
           )}
         </span>
@@ -53,7 +59,7 @@ function FileHit({ hit }) {
 }
 
 // One fix: the issues it addresses, what it does, and its buttons
-function FixGroup({ group, issues, hits, busy, done, onAction, disabledActions }) {
+function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActions }) {
   const info = FIX_INFO[group.fix] ?? { title: group.fix, text: '' }
   const buttons = groupButtons(group)
   return (
@@ -83,6 +89,12 @@ function FixGroup({ group, issues, hits, busy, done, onAction, disabledActions }
         ))}
         {done && <span role="status" style={{ fontSize: 12, color: 'var(--green)' }}>{done}</span>}
       </div>
+      {busy && job && group.fix === 'replaygain' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <JobBar job={job} label="ReplayGain" />
+          <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>Runs in the background: you can close this dialog.</span>
+        </div>
+      )}
     </section>
   )
 }
@@ -110,6 +122,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
   const [view, setView] = React.useState('fixes') // 'fixes' | 'musicbrainz'
   const [opened, setOpened] = React.useState(null) // 'art' | 'find_release' | 'review_match'
   const [busy, setBusy] = React.useState(null) // the fix running
+  const [busyJob, setBusyJob] = React.useState(null) // its job, for progress
   const [done, setDone] = React.useState({}) // fix → what was done
   const [activePaths, setActivePaths] = React.useState(new Set(paths))
 
@@ -134,9 +147,11 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
     if (action === 'edit_tags') { onEditTags?.(); return }
     if (action === 'open_library') { onOpenLibrary?.(); return }
     setBusy(group.fix)
+    setBusyJob(null)
+    const runJob = (url, body, opts) => jobClient.run(url, body, { ...opts, onStart: setBusyJob, onUpdate: setBusyJob })
     try {
       const message = await runFixAction(action, {
-        sendJSON, group, tracks: data?.tracks, paths, replayGainPaths,
+        sendJSON, runJob, group, tracks: data?.tracks, paths, replayGainPaths,
         open: a => a === 'musicbrainz' ? setView('musicbrainz') : setOpened(a),
       })
       if (message) {
@@ -144,9 +159,12 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
         changed()
       }
     } catch (e) {
-      toast(`${ACTION_LABEL[action] ?? action} failed: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 })
-    } finally { setBusy(null) }
+      if (e.cancelled) toast(`${ACTION_LABEL[action] ?? action}: ${errorMessage(e)}`, { tone: 'warn' })
+      else toast(`${ACTION_LABEL[action] ?? action} failed: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 })
+    } finally { setBusy(null); setBusyJob(null) }
   }
+  // ReplayGain started here or elsewhere (Health, the album page) and still running
+  const rgElsewhere = useJobBusy(replayGainPaths?.length ? replayGainTag(replayGainPaths) : null)
 
   const handleFixComplete = React.useCallback(async donePaths => {
     await sendJSON('/api/library/recompute-health', 'POST')
@@ -180,7 +198,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
         <>
           <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Each fix runs only when you choose it.</div>
           {data.fixes.map(group => (
-            <FixGroup key={group.fix} group={group} issues={issues} busy={busy === group.fix} done={done[group.fix]}
+            <FixGroup key={group.fix} group={group} issues={issues} busy={busy === group.fix || (group.fix === 'replaygain' && rgElsewhere)} job={busy === group.fix ? busyJob : null} done={done[group.fix]}
               hits={group.fix === 'file' ? data.tracks.filter(t => group.keys.includes(t.key)) : []}
               disabledActions={disabledActions} onAction={onAction} />
           ))}
@@ -237,7 +255,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
   return (
     <div className="dialog-backdrop" style={{ zIndex: 110 }} onClick={onClose}>
       <div onClick={e => e.stopPropagation()} className="dialog" role="dialog" aria-label={headerLabel}
-        style={{ width: view === 'musicbrainz' ? 'min(92vw, 1200px)' : 'min(92vw, 760px)', height: view === 'musicbrainz' ? 'min(90dvh, 820px)' : undefined, maxHeight: '90dvh', boxShadow: '4px 4px 0 var(--cyan)' }}>
+        style={{ position: 'relative', width: view === 'musicbrainz' ? 'min(92vw, 1200px)' : 'min(92vw, 760px)', height: view === 'musicbrainz' ? 'min(90dvh, 820px)' : undefined, maxHeight: '90dvh', boxShadow: '4px 4px 0 var(--cyan)' }}>
         <div className="dialog-bar" style={{ padding: '8px 16px', minHeight: 48, gap: 12, borderBottom: '1.5px solid var(--line)', background: 'var(--bg-2)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 14, letterSpacing: '0.04em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{headerLabel}</span>
           <span style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap', flexShrink: 0 }}>
@@ -252,6 +270,8 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
           <button className="btn ghost" onClick={onClose} style={{ padding: '3px 10px', fontSize: 11 }}>✕ Close</button>
         </div>
         {view === 'musicbrainz' ? musicBrainzView : fixesView}
+        {/* Re-check reads the files again: the dialog waits for it */}
+        {busy === 'file' && <BusyOverlay title="Checking the files again…" job={busyJob ?? undefined} />}
       </div>
       {opened === 'art' && (
         <ArtDialog albumObj={{ name: albumName ?? '', tracks: paths.map(path => ({ path })) }} targets={artTargets(issues)}

@@ -3,11 +3,20 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { replayGainRoutes } from '../replaygain.js'
-import { startJob } from '../../jobs.js'
+import { startJob, waitForJob, getJob } from '../../jobs.js'
 import { setupEnv, routeApp, flacFile, canTagFlac, badRequest } from './routeHelpers.js'
 
 const env = await setupEnv('replaygain')
 after(env.cleanup)
+
+/** Starts ReplayGain and waits for its job: 202 at once, the work in the job. */
+async function runToEnd(app: Awaited<ReturnType<typeof routeApp>>, url: string, paths: string[]) {
+  const res = await app.inject({ method: 'POST', url, payload: { paths } })
+  assert.equal(res.statusCode, 202, res.body)
+  const { jobId } = res.json()
+  await waitForJob(jobId)
+  return getJob(jobId)!
+}
 
 test('POST /api/library/replaygain runs once per folder and re-reads the files', async t => {
   if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
@@ -19,8 +28,10 @@ test('POST /api/library/replaygain runs once per folder and re-reads the files',
     runReplayGain: async paths => { runs.push(paths) },
     rescanFile: async p => { rescanned.push(p) },
   })
-  const res = await app.inject({ method: 'POST', url: '/api/library/replaygain', payload: { paths: [a, b] } })
-  assert.deepEqual(res.json(), { ok: true })
+  const job = await runToEnd(app, '/api/library/replaygain', [a, b])
+  assert.equal(job.status, 'done')
+  assert.equal(job.kind, 'replaygain')
+  assert.deepEqual([job.done, job.total], [2, 2])
   assert.deepEqual(runs, [[a], [b]])
   assert.deepEqual(rescanned, [a, b])
 })
@@ -32,8 +43,7 @@ test('POST /api/library/replaygain runs once per album when a folder holds sever
   const a2 = await flacFile(join(env.library, 'Mixed', 'a2.flac'), { albumartist: 'X', album: 'One' })
   const runs: string[][] = []
   const app = await routeApp(replayGainRoutes, { runReplayGain: async paths => { runs.push(paths) }, rescanFile: async () => {} })
-  const res = await app.inject({ method: 'POST', url: '/api/library/replaygain', payload: { paths: [a1, b1, a2] } })
-  assert.deepEqual(res.json(), { ok: true })
+  assert.equal((await runToEnd(app, '/api/library/replaygain', [a1, b1, a2])).status, 'done')
   assert.deepEqual(runs, [[a1, a2], [b1]])
 })
 
@@ -45,15 +55,60 @@ test('POST /api/inbox/replaygain runs once per album', async t => {
   const c1 = await flacFile(join(env.inbox, 'Other', 'c1.flac'), { album: 'One' })
   const runs: string[][] = []
   const app = await routeApp(replayGainRoutes, { runReplayGain: async paths => { runs.push(paths) } })
-  assert.deepEqual((await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: [a1, b1, a2, c1] } })).json(), { ok: true })
+  assert.equal((await runToEnd(app, '/api/inbox/replaygain', [a1, b1, a2, c1])).status, 'done')
   assert.deepEqual(runs, [[a1, a2], [b1], [c1]])
 })
 
-test('a failed rsgain run is a 500 naming the folder', async () => {
-  const app = await routeApp(replayGainRoutes, { runReplayGain: async () => { throw new Error('rsgain broke') } })
-  const res = await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: [join(env.inbox, 'A', '01.flac')] } })
-  assert.equal(res.statusCode, 500)
-  assert.equal(res.json().error, 'ReplayGain failed: rsgain broke')
+test('a failed rsgain run fails the job, naming the folder; the other albums still run', async () => {
+  const runs: string[][] = []
+  const app = await routeApp(replayGainRoutes, {
+    runReplayGain: async paths => { runs.push(paths); if (paths[0].includes('/A/')) throw new Error('rsgain broke') },
+  })
+  const a = join(env.inbox, 'A', '01.flac')
+  const b = join(env.inbox, 'B', '01.flac')
+  const job = await runToEnd(app, '/api/inbox/replaygain', [a, b])
+  assert.equal(job.status, 'failed')
+  assert.equal(job.error, `ReplayGain failed for ${join(env.inbox, 'A')}: rsgain broke`)
+  assert.equal(runs.length, 2)
+})
+
+// #1: album ReplayGain on several albums held the browser's connections
+// (6 per server) until rsgain finished, so Settings could not load
+test('ReplayGain on many albums answers at once and leaves requests free while rsgain runs', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(r => { release = r })
+  let started = 0
+  const app = await routeApp(replayGainRoutes, { runReplayGain: async () => { started++; await gate } })
+  const ids: string[] = []
+  for (let i = 0; i < 8; i++) {
+    const t0 = Date.now()
+    const res = await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: [join(env.inbox, `Busy${i}`, '01.flac')] } })
+    assert.equal(res.statusCode, 202)
+    assert.ok(Date.now() - t0 < 1000)
+    ids.push(res.json().jobId)
+  }
+  assert.ok(started >= 1)
+  assert.equal((await app.inject({ url: '/api/library/replaygain/batch' })).statusCode, 200)
+  for (const id of ids) assert.equal(getJob(id)!.status, 'running')
+  release()
+  for (const id of ids) await waitForJob(id)
+  for (const id of ids) assert.equal(getJob(id)!.status, 'done')
+})
+
+test('ReplayGain on an album that already has a ReplayGain job answers 409', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(r => { release = r })
+  const app = await routeApp(replayGainRoutes, { runReplayGain: async () => { await gate } })
+  const file = join(env.inbox, 'Twice', '01.flac')
+  const first = await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: [file] } })
+  assert.equal(first.statusCode, 202)
+  // Pages know the album's ReplayGain job by its key
+  assert.equal(first.json().job.key, `replaygain:${join(env.inbox, 'Twice')}`)
+  const second = await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: [file] } })
+  assert.equal(second.statusCode, 409)
+  assert.equal(second.json().job.id, first.json().jobId)
+  release()
+  await waitForJob(first.json().jobId)
 })
 
 test('ReplayGain routes refuse invalid input', async () => {

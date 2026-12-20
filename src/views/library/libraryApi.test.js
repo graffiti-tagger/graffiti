@@ -17,3 +17,15 @@ test('writeTags writes each file and reports the ones that failed', async () => 
   assert.deepEqual(calls, [['/ok', { genre: 'x' }], ['/bad', { genre: 'x' }]])
   assert.deepEqual(r, { written: ['/ok'], failed: [{ path: '/bad', error: 'read-only' }] })
 })
+
+test('writeTags reports progress, and a cancel stops before the next file', async () => {
+  const seen = []
+  const cancel = new AbortController()
+  const put = async path => { if (path === '/2') cancel.abort() }
+  const writes = ['/1', '/2', '/3', '/4'].map(path => ({ path, tags: { genre: 'x' } }))
+  const r = await writeTags(writes, put, { parallel: 1, signal: cancel.signal, onProgress: (done, total) => seen.push(`${done}/${total}`) })
+  assert.deepEqual(seen, ['0/4', '1/4', '2/4'])
+  assert.deepEqual(r.written, ['/1', '/2'])
+  assert.deepEqual(r.failed.map(f => f.path), ['/3', '/4'])
+  assert.match(r.failed[0].error, /Cancelled/)
+})

@@ -1,6 +1,5 @@
 // Helpers shared by the routes that start jobs.
-import type { FastifyReply } from 'fastify'
-import { JobConflictError, type JobInfo } from '../jobs.js'
+import { JobConflictError, emitJobEvent, type JobInfo } from '../jobs.js'
 
 export const isRunning = (job: JobInfo | undefined) => job?.status === 'running' || job?.status === 'cancelling'
 
@@ -14,40 +13,27 @@ export function conflictReply(err: unknown, reply: { code: (n: number) => unknow
 export const SSE_HEADERS = { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' }
 
 /**
- * A server-sent event stream for a job's events. Events sent before open()
- * (a job starts at once) are held until then. The X-Job-Id response header
- * names the job, for POST /api/jobs/:id/cancel.
+ * Starts a job whose code reports events through `send`, and answers 202
+ * with the job at once (409 when it conflicts with a running job). The
+ * events go to the job (GET /api/jobs/stream and /api/jobs/:id/events); the
+ * request is not held open while the job runs.
  */
-export function sseStream<T>(reply: FastifyReply) {
-  const raw = reply.raw
-  let opened = false
-  const pending: T[] = []
-  const write = (event: T) => { if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(event)}\n\n`) }
-  return {
-    send: (event: T) => { if (opened) write(event); else pending.push(event) },
-    open(jobId: string) {
-      reply.hijack()
-      raw.writeHead(200, { ...SSE_HEADERS, 'X-Job-Id': jobId })
-      opened = true
-      for (const event of pending.splice(0)) write(event)
-    },
-    end: () => { if (!raw.writableEnded) raw.end() },
-  }
-}
-
-/** Runs a job behind a server-sent event stream until it finishes. */
-export async function streamJob<T>(
-  reply: FastifyReply,
-  start: (send: (event: T) => void) => { job: JobInfo; done: Promise<void> },
+export function startJobReply<T>(
+  reply: { code: (n: number) => unknown },
+  start: (send: (event: T) => void) => { job: JobInfo },
 ) {
-  const stream = sseStream<T>(reply)
-  let started
+  // Events sent before start() returns (a job starts at once) wait for its id
+  let jobId: string | null = null
+  const early: T[] = []
+  const send = (event: T) => { if (jobId) emitJobEvent(jobId, event); else early.push(event) }
+  let job: JobInfo
   try {
-    started = start(stream.send)
+    job = start(send).job
   } catch (err) {
     return conflictReply(err, reply)
   }
-  stream.open(started.job.id)
-  await started.done
-  stream.end()
+  jobId = job.id
+  for (const event of early.splice(0)) emitJobEvent(jobId, event)
+  reply.code(202)
+  return { jobId, job }
 }

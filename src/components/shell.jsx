@@ -4,6 +4,7 @@ import { useAppVersion } from '../hooks/useAppVersion.js'
 import { useEventMarker } from '../hooks/useEventMarker.js'
 import { navItems } from './navItems.js'
 import { useHealthCount } from '../hooks/useHealthCount.js'
+import { JobIndicator } from './JobProgress.jsx'
 
 export const Marker = ({ tone }) => tone ? (
   <span role="img" aria-label={markerLabel(tone)} title={markerLabel(tone)} style={{
@@ -95,6 +96,7 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
         <SprayCan size={20} />
         <Wordmark size={17} />
         <span style={{ flex: 1 }} />
+        <JobIndicator />
         {pendingCount > 0 && (
           <button className="btn sm" onClick={onCommit} style={{ fontSize: 12, padding: '4px 10px' }}>
             Commit ({pendingCount})
@@ -137,6 +139,7 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
         ))}
       </nav>
       <div style={{ flex: 1 }} />
+      <JobIndicator />
       <button className="btn primary sm" onClick={onAddMusic} style={{ fontSize: 11, padding: '4px 12px' }}>
         + Add Music
       </button>

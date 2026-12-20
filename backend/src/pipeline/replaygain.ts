@@ -5,13 +5,60 @@ import { driverFor } from '../drivers/index.js'
 import { fileIdentifiers } from './process.js'
 import { runTool, timeoutForFiles, REPLAYGAIN_BASE_MS, REPLAYGAIN_MS_PER_MB } from '../runTool.js'
 
+/** rsgain runs at once, across every job; the rest wait their turn. */
+export const RSGAIN_SLOTS = 2
+let running = 0
+const waiting: Array<() => void> = []
+
+/** Waits for an rsgain slot. Gives up (throws the abort reason) when `signal` fires first. */
+async function takeSlot(signal?: AbortSignal | null, onWait?: () => void): Promise<() => void> {
+  if (running >= RSGAIN_SLOTS) {
+    onWait?.()
+    await new Promise<void>((resolve, reject) => {
+      const go = () => { signal?.removeEventListener('abort', stop); resolve() }
+      const stop = () => {
+        const i = waiting.indexOf(go)
+        if (i >= 0) waiting.splice(i, 1)
+        reject(signal?.reason ?? new Error('Cancelled'))
+      }
+      if (signal?.aborted) { stop(); return }
+      signal?.addEventListener('abort', stop, { once: true })
+      waiting.push(go)
+    })
+  } else running++
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    // The slot passes straight to the next in line, or is freed
+    const next = waiting.shift()
+    if (next) next()
+    else running--
+  }
+}
+
+/**
+ * rsgain on one album's files. At most RSGAIN_SLOTS run at once; `signal`
+ * cancels the wait for a slot, not a running rsgain. `onWait` is called when
+ * it has to wait for a slot.
+ */
 export async function runReplayGain(
   filePaths: string[],
   rsgainBin: string,
-  standard: 'r128' | 'legacy'
+  standard: 'r128' | 'legacy',
+  signal?: AbortSignal | null,
+  onWait?: () => void,
 ): Promise<void> {
   if (filePaths.length === 0) return
+  const release = await takeSlot(signal, onWait)
+  try {
+    await runRsgain(filePaths, rsgainBin, standard)
+  } finally {
+    release()
+  }
+}
 
+async function runRsgain(filePaths: string[], rsgainBin: string, standard: 'r128' | 'legacy'): Promise<void> {
   // -s i = scan and write ReplayGain 2.0 tags
   // -a   = calculate album gain
   const args = ['custom', '-a', '-s', 'i']

@@ -82,7 +82,8 @@ function RunRow({ plan, now, onConfirm }) {
         <div style={{ flexShrink: 0 }}>
           {active
             ? <CancelJobButton key={job.id} jobId={job.id} cancelling={job.status === 'cancelling'} />
-            : <button type="button" className="btn sm" disabled={!plan.enabled || plan.pending === 0} onClick={() => onConfirm(plan)}>Run…</button>}
+            : <button type="button" className="btn sm" disabled={!plan.enabled || plan.pending === 0} onClick={() => onConfirm(plan)}
+                title={!plan.enabled ? 'Turned off in Settings → Tags' : plan.pending === 0 ? `No ${plan.unit} left to check` : undefined}>Run…</button>}
         </div>
       </div>
       {active && (

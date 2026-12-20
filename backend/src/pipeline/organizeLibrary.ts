@@ -5,6 +5,7 @@ import type { Config } from '../config.js'
 import { getAllTracks, getDb, getTrackByPath, moveTrackSideRows } from '../db.js'
 import { libraryDestination } from './promote.js'
 import { moveFile, MoveRollbackError, MOVE_WORK_MARK } from '../fileMove.js'
+import { currentSignal, uncancellable } from '../cancel.js'
 import { isSupportedAudio, isUnsupportedAudio } from '../audioFormats.js'
 
 export interface PathReview {
@@ -86,11 +87,19 @@ async function ensureSafeDirectory(root: string, dir: string): Promise<void> {
  * Pass all of a folder's moves in one call: a folder whose audio is moved
  * over several calls keeps its sidecar files.
  */
-export async function organizeLibrary(moves: Array<{ path: string; destination: string }>, config: Config, db: Database.Database = getDb()): Promise<OrganizeResult> {
+export async function organizeLibrary(
+  moves: Array<{ path: string; destination: string }>, config: Config, db: Database.Database = getDb(),
+  onProgress?: (done: number) => void,
+): Promise<OrganizeResult> {
   if (!config.libraryPath) throw new Error('libraryPath not configured')
   const root = path.resolve(config.libraryPath)
   const results: PathReview[] = []
+  let done = 0
   for (const move of moves) {
+    // A cancel stops between files; the folders of files moved so far are still tidied
+    if (currentSignal()?.aborted) break
+    if (done) onProgress?.(done)
+    done++
     const file = move.path
     try {
       const row = getTrackByPath(db, file)
@@ -123,7 +132,8 @@ export async function organizeLibrary(moves: Array<{ path: string; destination: 
       results.push({ path: file, error: (error as Error).message })
     }
   }
-  return { results, folders: await tidySourceFolders(root, results) }
+  onProgress?.(done)
+  return { results, folders: await uncancellable(() => tidySourceFolders(root, results)) }
 }
 
 const isAudio = (name: string) => isSupportedAudio(name) || isUnsupportedAudio(name)
