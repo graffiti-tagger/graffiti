@@ -1,5 +1,6 @@
 // Times GET /api/library/tracks and GET /api/library/tree on a synthetic
-// library. Not part of the test suite or CI.
+// library, and what the Dashboard, the unhealthy album list and batch refetch
+// load. Not part of the test suite or CI.
 //
 //   cd backend && npx tsx scripts/bench-library.ts [tracks=40000] [runs=5]
 //
@@ -85,12 +86,14 @@ try {
   const app = await createApp({ logger: false })
   await app.register(libraryRoutes, appDeps())
 
-  const time = async (url: string) => {
+  type Request = string | { method: 'POST'; url: string; payload: object }
+  const time = async (request: Request) => {
+    const url = typeof request === 'string' ? request : request.url
     const ms: number[] = []
     let bytes = 0
     for (let i = 0; i < RUNS; i++) {
       t0 = performance.now()
-      const res = await app.inject({ url })
+      const res = await app.inject(request)
       ms.push(performance.now() - t0)
       if (res.statusCode !== 200) throw new Error(`${url}: ${res.statusCode} ${res.body}`)
       bytes = res.rawPayload.length
@@ -106,6 +109,27 @@ try {
   }
   const tree = await time('/api/library/tree')
   console.log(`\nGET /api/library/tree                  ${tree.median.toFixed(1).padStart(8)} ms  ${(tree.bytes / 1024).toFixed(0).padStart(7)} KB`)
+
+  // Each screen's requests, then (whole track list) and now. Health is random
+  // here, so nearly every album is below 100%: the unhealthy lists are as long
+  // as they get.
+  const unhealthy = (await app.inject({ url: '/api/library/albums/paths?unhealthy=1' })).json().paths as string[]
+  const resumePaths = unhealthy.slice(0, 1000)
+  const screens: Array<[string, Request[], Request[]]> = [
+    ['Dashboard', ['/api/library/tracks'], ['/api/library/stats']],
+    ['Unhealthy albums panel', ['/api/library/albums?unhealthy=1', '/api/library/tracks'], ['/api/library/albums?unhealthy=1&paths=1']],
+    ['Fix all / Refetch unhealthy', ['/api/library/albums?unhealthy=1', '/api/library/tracks'], ['/api/library/albums/paths?unhealthy=1']],
+    ['Batch refetch resume (1000 paths)', ['/api/library/tracks'], [{ method: 'POST', url: '/api/library/track-albums', payload: { paths: resumePaths } }]],
+  ]
+  const sum = async (requests: Request[]) => {
+    let ms = 0, bytes = 0
+    for (const r of requests) { const t = await time(r); ms += t.median; bytes += t.bytes }
+    return `${ms.toFixed(1).padStart(8)} ms ${(bytes / 1024).toFixed(0).padStart(7)} KB`
+  }
+  console.log(`\nPer screen (${unhealthy.length} tracks in unhealthy albums)       before                    after`)
+  for (const [label, before, now] of screens) {
+    console.log(`  ${label.padEnd(36)} ${await sum(before)}   ${await sum(now)}`)
+  }
   await app.close()
 } finally {
   getDb().close()

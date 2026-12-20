@@ -1,9 +1,9 @@
-// The library index: tracks, tree and unhealthy albums; scan and rebuild;
+// The library index: tracks, stats, tree and unhealthy albums; scan and rebuild;
 // health; tag audit; path review (organize); and deleting files.
 import type { FastifyPluginAsync } from 'fastify'
 import path from 'path'
 import { configReadError, type Config } from '../config.js'
-import { getAllTracks, getLibraryTree, getUnhealthyAlbums, getTrackByPath, queryTracks } from '../db.js'
+import { getAllTracks, getLibraryTree, getUnhealthyAlbums, getTrackByPath, queryTracks, getLibraryStats, getUnhealthyAlbumTracks, getTrackAlbums } from '../db.js'
 import { deleteLibraryFiles } from '../libraryDelete.js'
 import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
@@ -112,7 +112,6 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   } }>('/api/library/tracks', { schema: { querystring: tracksQuery } }, async req => {
     const config = await deps.config()
     // Pagination is opt-in: when `limit` is omitted, return all (filtered) tracks
-    // (the dashboard, batch refetch and the unhealthy panel want them all)
     const limit = req.query.limit ? Math.min(Number(req.query.limit), 1000) : null
     const offset = Number(req.query.offset ?? '0')
     const filters = parseMap(req.query.filters)
@@ -130,13 +129,37 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
 
   app.get('/api/library/tree', async () => getLibraryTree(deps.db()))
 
-  // Only the unhealthy rollup exists; the UI never asks for a full album list.
-  app.get<{ Querystring: { unhealthy: '1' } }>('/api/library/albums', {
-    schema: { querystring: object({ unhealthy: { type: 'string', const: '1' } }, ['unhealthy']) },
-  }, async () => {
-    const rows = getUnhealthyAlbums(deps.db())
-    return { albums: rows, total: rows.length }
+  // What the Dashboard shows, summed up in SQL
+  app.get('/api/library/stats', async () => {
+    const config = await deps.config()
+    return getLibraryStats(deps.db(), config.libraryPath)
   })
+
+  // Only the unhealthy rollup exists; the UI never asks for a full album list.
+  // paths=1 adds each album's tracks, in library order.
+  app.get<{ Querystring: { unhealthy: '1'; paths?: '1' } }>('/api/library/albums', {
+    schema: { querystring: object({ unhealthy: { type: 'string', const: '1' }, paths: { type: 'string', const: '1' } }, ['unhealthy']) },
+  }, async req => {
+    const rows = getUnhealthyAlbums(deps.db())
+    if (!req.query.paths) return { albums: rows, total: rows.length }
+    const paths = new Map<string, string[]>()
+    for (const t of getUnhealthyAlbumTracks(deps.db())) {
+      const key = `${t.albumartist}\u0000${t.album}`
+      paths.set(key, [...(paths.get(key) ?? []), t.path])
+    }
+    const albums = rows.map(a => ({ ...a, paths: paths.get(`${a.albumartist}\u0000${a.album}`) ?? [] }))
+    return { albums, total: albums.length }
+  })
+
+  // The tracks of every unhealthy album, in library order (for "Fix all" and refetch)
+  app.get('/api/library/albums/paths', {
+    schema: { querystring: object({ unhealthy: { type: 'string', const: '1' } }, ['unhealthy']) },
+  }, async () => ({ paths: getUnhealthyAlbumTracks(deps.db()).map(t => t.path) }))
+
+  // The album and release of each track (resuming a batch refetch)
+  app.post<{ Body: { paths: string[] } }>('/api/library/track-albums', {
+    schema: { body: object({ paths: pathList }, ['paths']) },
+  }, async req => ({ tracks: getTrackAlbums(deps.db(), req.body.paths) }))
 
   app.get('/api/library/path-review', async (_req, reply) => {
     const config = await deps.config()

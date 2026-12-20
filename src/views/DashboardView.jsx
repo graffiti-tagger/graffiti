@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar } from '../components/shell.jsx'
 import FixDialog from '../components/FixDialog.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
-import { unhealthyAlbums as unhealthyAlbumsOf } from './dashboardHealth.js'
 import { getJSON, errorMessage } from '../lib/api.js'
 import { pressable } from '../lib/a11y.js'
 
@@ -25,11 +24,6 @@ const GENRE_COLORS = [
   'var(--yellow)', 'var(--orange)', 'var(--ink-3)',
 ]
 
-function parseSecs(dur) {
-  if (!dur) return 0
-  const [m, s] = dur.split(':').map(Number)
-  return m * 60 + (s || 0)
-}
 function fmtDur(secs) {
   const h = Math.floor(secs / 3600)
   const m = Math.floor((secs % 3600) / 60)
@@ -121,35 +115,22 @@ function StatBlock({ label, value, accent, compact = false }) {
 export default function DashboardView({ onAddMusic }) {
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const [tracks, setTracks] = React.useState([])
+  const [stats, setStats] = React.useState(null)
   const [libraryPath, setLibraryPath] = React.useState('')
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState(null)
-  const [bgUrls, setBgUrls] = React.useState([])
   const [fixState, setFixState] = React.useState(null)
+  const [fixAllError, setFixAllError] = React.useState(null)
 
+  // Totals, top lists and the worst albums, summed up by the server
   const load = React.useCallback(() => {
     setLoading(true)
     setLoadError(null)
-    getJSON('/api/library/tracks')
+    getJSON('/api/library/stats')
       .then(data => {
-        if (!Array.isArray(data?.tracks)) throw new Error('Unexpected response from /api/library/tracks')
-        const t = data.tracks
-        setTracks(t)
+        if (typeof data?.tracks !== 'number') throw new Error('Unexpected response from /api/library/stats')
+        setStats(data.tracks > 0 ? data : null)
         setLibraryPath(data.libraryPath ?? '')
-
-        // Pick one track per album (FLAC/MP3 only) for background art
-        const seen = new Set()
-        const urls = []
-        for (const tr of t) {
-          if (tr.fmt !== 'FLAC' && tr.fmt !== 'MP3') continue
-          const key = `${tr.albumartist || tr.artist}__${tr.album}`
-          if (seen.has(key)) continue
-          seen.add(key)
-          urls.push(`/api/art?path=${encodeURIComponent(tr.path)}`)
-          if (urls.length >= 10) break
-        }
-        setBgUrls(urls)
       })
       .catch(e => setLoadError(errorMessage(e)))
       .finally(() => setLoading(false))
@@ -157,59 +138,20 @@ export default function DashboardView({ onAddMusic }) {
 
   React.useEffect(() => { load() }, [load])
 
-  const stats = React.useMemo(() => {
-    if (!tracks.length) return null
-    const artists = new Set(tracks.map(t => t.albumartist || t.artist).filter(Boolean))
-    const albums  = new Set(tracks.map(t => `${t.albumartist || t.artist}__${t.album}`).filter(k => k !== '__'))
-    const totalSecs  = tracks.reduce((a, t) => a + parseSecs(t.dur), 0)
-    const totalBytes = tracks.reduce((a, t) => a + (t.file_size || 0), 0)
+  // "Fix all" covers every album below 100%, not only the ten listed
+  const fixAll = () => {
+    setFixAllError(null)
+    getJSON('/api/library/albums/paths?unhealthy=1')
+      .then(({ paths }) => { if (paths.length) setFixState({ paths, scope: 'album', albumName: `${stats.unhealthyAlbumCount} albums` }) })
+      .catch(e => setFixAllError(errorMessage(e)))
+  }
 
-    // By format
-    const byFmt = {}
-    tracks.forEach(t => { byFmt[t.fmt] = (byFmt[t.fmt] || { count: 0, secs: 0, bytes: 0 }); byFmt[t.fmt].count++; byFmt[t.fmt].secs += parseSecs(t.dur); byFmt[t.fmt].bytes += (t.file_size || 0) })
-
-    // Top artists by runtime
-    const aMap = {}
-    tracks.forEach(t => {
-      const a = t.albumartist || t.artist; if (!a) return
-      aMap[a] = aMap[a] || { secs: 0, count: 0, path: t.path }
-      aMap[a].secs += parseSecs(t.dur); aMap[a].count++
-    })
-    const topArtists = Object.entries(aMap).sort((a, b) => b[1].secs - a[1].secs).slice(0, 10)
-
-    // Genres
-    const gMap = {}
-    tracks.forEach(t => { if (t.genre) gMap[t.genre] = (gMap[t.genre] || 0) + 1 })
-    const topGenres = Object.entries(gMap).sort((a, b) => b[1] - a[1]).slice(0, 5)
-    const otherGenreTracks = tracks.length - topGenres.reduce((a, [, n]) => a + n, 0)
-
-    // By decade
-    const dMap = {}
-    tracks.forEach(t => { const yr = parseInt(t.date); if (yr > 1900) { const d = Math.floor(yr / 10) * 10; dMap[d] = (dMap[d] || 0) + 1 } })
-
-    // Recently added albums (latest scanned_at per album)
-    const albumMap = {}
-    tracks.forEach(t => {
-      const key = `${t.albumartist || t.artist}__${t.album}`
-      // Use the earliest file birthtime in the album as "when it was added to the library"
-      const bt = t.file_birthtime || 0
-      if (!albumMap[key] || bt < albumMap[key]._birthtime) {
-        albumMap[key] = { ...t, _birthtime: bt }
-      }
-    })
-    const recentAlbums = Object.values(albumMap)
-      .sort((a, b) => (b._birthtime || 0) - (a._birthtime || 0))
-      .slice(0, 6)
-
-    // Every album below 100%; the panel lists the worst ten, "Fix all" covers all of them
-    const unhealthyAlbums = unhealthyAlbumsOf(tracks)
-
-    return { artists: artists.size, albums: albums.size, totalSecs, totalBytes, byFmt, topArtists, topGenres, otherGenreTracks, dMap, recentAlbums, unhealthyAlbums }
-  }, [tracks])
-
-  const maxArtistSecs = stats?.topArtists[0]?.[1].secs || 1
-  const maxDecadeCount = stats ? Math.max(...Object.values(stats.dMap)) : 1
-  const fmtKeys = stats ? Object.keys(stats.byFmt).sort((a, b) => (stats.byFmt[b]?.count || 0) - (stats.byFmt[a]?.count || 0)) : []
+  const bgUrls = stats?.artPaths.map(path => `/api/art?path=${encodeURIComponent(path)}`) ?? []
+  const maxArtistSecs = stats?.topArtists[0]?.secs || 1
+  const maxDecadeCount = stats ? Math.max(...stats.decades.map(d => d.count)) : 1
+  const byFmt = Object.fromEntries((stats?.formats ?? []).map(f => [f.fmt, f]))
+  const fmtKeys = (stats?.formats ?? []).map(f => f.fmt)
+  const otherGenreTracks = stats ? stats.tracks - stats.topGenres.reduce((a, g) => a + g.count, 0) : 0
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: 'var(--bg-0)' }}>
@@ -255,7 +197,7 @@ export default function DashboardView({ onAddMusic }) {
                   {divider}
                   <StatBlock label="Albums" value={stats.albums} accent="var(--ink)" compact={isMobile} />
                   {divider}
-                  <StatBlock label="Tracks" value={tracks.length} accent="var(--ink)" compact={isMobile} />
+                  <StatBlock label="Tracks" value={stats.tracks} accent="var(--ink)" compact={isMobile} />
                   {divider}
                   <StatBlock label="Total Runtime" value={fmtDur(stats.totalSecs)} accent="var(--yellow)" compact={isMobile} />
                   {stats.totalBytes > 0 && <>
@@ -281,8 +223,8 @@ export default function DashboardView({ onAddMusic }) {
               <div className="panel">
                 <div className="panel-hd"><span className="title">Top Artists by Runtime</span></div>
                 <div style={{ padding: '8px 0' }}>
-                  {stats.topArtists.map(([name, a], i) => (
-                    <div key={name} style={{
+                  {stats.topArtists.map((a, i) => (
+                    <div key={a.name} style={{
                       display: 'flex', alignItems: 'center', gap: 12,
                       padding: '7px 14px',
                       borderBottom: i < stats.topArtists.length - 1 ? '1px solid var(--line-soft)' : 'none',
@@ -290,9 +232,9 @@ export default function DashboardView({ onAddMusic }) {
                       <span style={{ fontFamily: 'var(--f-mono)', fontSize: 11, color: 'var(--ink-4)', width: 20, textAlign: 'right' }}>
                         {String(i + 1).padStart(2, '0')}
                       </span>
-                      <ArtImg path={a.path} album={name} size={36} />
+                      <ArtImg path={a.path} album={a.name} size={36} />
                       <span style={{ flex: 1, fontSize: 12, fontWeight: 600, color: 'var(--ink)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {name}
+                        {a.name}
                       </span>
                       {!isMobile && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 180px' }}>
@@ -333,9 +275,9 @@ export default function DashboardView({ onAddMusic }) {
                       <div style={{ display: 'flex', height: 12, borderRadius: 0, overflow: 'hidden', border: '1px solid var(--line)' }}>
                         {fmtKeys.map(fmt => (
                           <div key={fmt} style={{
-                            flex: stats.byFmt[fmt]?.count,
+                            flex: byFmt[fmt]?.count,
                             background: FMT_COLOR[fmt] || 'var(--ink-4)',
-                          }} title={`${fmt}: ${stats.byFmt[fmt]?.count}`} />
+                          }} title={`${fmt}: ${byFmt[fmt]?.count}`} />
                         ))}
                       </div>
                     )}
@@ -351,7 +293,7 @@ export default function DashboardView({ onAddMusic }) {
                     {/* Table */}
                     <div style={{ borderTop: '1px solid var(--line-soft)', paddingTop: 8 }}>
                       {fmtKeys.map(fmt => {
-                        const f = stats.byFmt[fmt]
+                        const f = byFmt[fmt]
                         return (
                           <div key={fmt} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', borderBottom: '1px solid var(--line-soft)' }}>
                             <span style={{ width: 8, height: 8, background: FMT_COLOR[fmt] || 'var(--ink-4)', flexShrink: 0 }} />
@@ -373,27 +315,27 @@ export default function DashboardView({ onAddMusic }) {
                     {!isMobile && (
                       <PieChart
                         slices={[
-                          ...stats.topGenres.map(([, n], i) => ({ value: n, color: GENRE_COLORS[i] })),
-                          ...(stats.otherGenreTracks > 0 ? [{ value: stats.otherGenreTracks, color: 'var(--bg-3)' }] : []),
+                          ...stats.topGenres.map(({ count }, i) => ({ value: count, color: GENRE_COLORS[i] })),
+                          ...(otherGenreTracks > 0 ? [{ value: otherGenreTracks, color: 'var(--bg-3)' }] : []),
                         ]}
                       />
                     )}
                     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 5 }}>
-                      {stats.topGenres.map(([name, count], i) => (
+                      {stats.topGenres.map(({ genre: name, count }, i) => (
                         <div key={name} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <span style={{ width: 8, height: 8, background: GENRE_COLORS[i], flexShrink: 0 }} />
                           <span style={{ fontSize: 11, color: 'var(--ink-2)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
                           <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: 'var(--ink-4)', textAlign: 'right' }}>
-                            {count} · {Math.round(count / tracks.length * 100)}%
+                            {count} · {Math.round(count / stats.tracks * 100)}%
                           </span>
                         </div>
                       ))}
-                      {stats.otherGenreTracks > 0 && (
+                      {otherGenreTracks > 0 && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <span style={{ width: 8, height: 8, background: 'var(--bg-3)', flexShrink: 0 }} />
                           <span style={{ fontSize: 11, color: 'var(--ink-4)', flex: 1 }}>Other</span>
                           <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: 'var(--ink-4)' }}>
-                            {stats.otherGenreTracks} · {Math.round(stats.otherGenreTracks / tracks.length * 100)}%
+                            {otherGenreTracks} · {Math.round(otherGenreTracks / stats.tracks * 100)}%
                           </span>
                         </div>
                       )}
@@ -447,7 +389,7 @@ export default function DashboardView({ onAddMusic }) {
                 </div>
                 <div style={{ padding: '16px 14px' }}>
                   <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, height: 80 }}>
-                    {Object.entries(stats.dMap).sort((a, b) => a[0] - b[0]).map(([decade, count]) => (
+                    {stats.decades.map(({ decade, count }) => (
                       <div key={decade} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, height: '100%', justifyContent: 'flex-end' }}>
                         <span style={{ fontFamily: 'var(--f-mono)', fontSize: 9, color: 'var(--ink-4)' }}>{count}</span>
                         <div style={{
@@ -468,33 +410,27 @@ export default function DashboardView({ onAddMusic }) {
                 <div className="panel-hd">
                   <span className="title">Library Health</span>
                   <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: stats.unhealthyAlbums.length > 0 ? 'var(--yellow)' : 'var(--green)' }}>
-                      {stats.unhealthyAlbums.length > 0 ? `${stats.unhealthyAlbums.length} album${stats.unhealthyAlbums.length !== 1 ? 's' : ''} need attention` : 'All good'}
+                    <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: stats.unhealthyAlbumCount > 0 ? 'var(--yellow)' : 'var(--green)' }}>
+                      {stats.unhealthyAlbumCount > 0 ? `${stats.unhealthyAlbumCount} album${stats.unhealthyAlbumCount !== 1 ? 's' : ''} need attention` : 'All good'}
                     </span>
-                    {stats.unhealthyAlbums.length > 0 && (
+                    {fixAllError && <span role="alert" style={{ fontSize: 10, color: 'var(--pink)' }}>{fixAllError}</span>}
+                    {stats.unhealthyAlbumCount > 0 && (
                       <button
                         className="btn primary sm"
-                        onClick={() => {
-                          const keys = new Set(stats.unhealthyAlbums.map(a => `${a.albumartist}\u0000${a.album}`))
-                          const paths = tracks
-                            .filter(t => keys.has(`${t.albumartist || t.artist}\u0000${t.album}`))
-                            .map(t => t.path).filter(Boolean)
-                          if (paths.length) setFixState({ paths, scope: 'album', albumName: `${keys.size} albums` })
-                        }}
+                        onClick={fixAll}
                       >Fix all</button>
                     )}
                   </span>
                 </div>
-                {stats.unhealthyAlbums.length === 0 ? (
+                {stats.unhealthyAlbumCount === 0 ? (
                   <div style={{ padding: '20px 14px', fontSize: 12, color: 'var(--ink-3)', fontFamily: 'var(--f-mono)' }}>
                     ✓ All albums at 100% health
                   </div>
                 ) : (
                   <div>
-                    {stats.unhealthyAlbums.slice(0, 10).map((a, i) => {
+                    {stats.unhealthyAlbums.map((a, i) => {
                       const color = a.avgHealth >= 90 ? 'var(--green)' : a.avgHealth >= 60 ? 'var(--yellow)' : 'var(--pink)'
-                      const albumTracks = tracks.filter(t => (t.albumartist || t.artist) === a.albumartist && t.album === a.album)
-                      const albumPaths = albumTracks.map(t => t.path).filter(Boolean)
+                      const albumPaths = a.paths
                       return (
                         <div
                           key={i}
@@ -502,7 +438,7 @@ export default function DashboardView({ onAddMusic }) {
                           style={{
                             display: 'flex', alignItems: 'center', gap: 10,
                             padding: '8px 14px',
-                            borderBottom: i < Math.min(stats.unhealthyAlbums.length, 10) - 1 ? '1px solid var(--line-soft)' : 'none',
+                            borderBottom: i < stats.unhealthyAlbums.length - 1 ? '1px solid var(--line-soft)' : 'none',
                             cursor: 'pointer',
                           }}
                         >
@@ -545,7 +481,7 @@ export default function DashboardView({ onAddMusic }) {
       </div>
 
       <StatusBar
-        left={stats ? `${stats.artists} artists · ${stats.albums} albums · ${tracks.length} tracks · ${fmtDur(stats.totalSecs)}` : loadError ? 'Library failed to load' : 'No library'}
+        left={stats ? `${stats.artists} artists · ${stats.albums} albums · ${stats.tracks} tracks · ${fmtDur(stats.totalSecs)}` : loadError ? 'Library failed to load' : 'No library'}
         right={libraryPath || ''}
       />
 

@@ -202,13 +202,10 @@ const LibraryTree = ({ onAddMusic }) => {
   const refetchUnhealthy = async () => {
     setBatchError(null)
     try {
-      const [albumResponse, trackResponse] = await Promise.all([fetch('/api/library/albums?unhealthy=1'), fetch('/api/library/tracks')])
-      if (!albumResponse.ok || !trackResponse.ok) throw new Error('Unable to load unhealthy albums')
-      const albums = (await albumResponse.json()).albums ?? []
-      const tracks = (await trackResponse.json()).tracks ?? []
-      const keys = new Set(albums.map(a => `${a.albumartist || ''}\u0000${a.album || ''}`))
-      const paths = tracks.filter(t => keys.has(`${t.albumartist || t.artist || 'Unknown Artist'}\u0000${t.album || 'Unknown Album'}`)).map(t => t.path).filter(Boolean)
-      if (paths.length) setBatchPaths([...new Set(paths)])
+      const response = await fetch('/api/library/albums/paths?unhealthy=1')
+      if (!response.ok) throw new Error('Unable to load unhealthy albums')
+      const paths = (await response.json()).paths ?? []
+      if (paths.length) setBatchPaths(paths)
       else setBatchError('No unhealthy albums found.')
     } catch (e) { setBatchError(e.message) }
   }

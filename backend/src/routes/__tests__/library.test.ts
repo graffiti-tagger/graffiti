@@ -5,7 +5,7 @@ import { access, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { libraryRoutes } from '../library.js'
 import { readConfig, writeConfig } from '../../config.js'
-import { getDb, getTrackByPath } from '../../db.js'
+import { getDb, getTrackByPath, upsertTrack } from '../../db.js'
 import { driverFor } from '../../drivers/index.js'
 import { setupEnv, routeApp, flacFile, canTagFlac, badRequest } from './routeHelpers.js'
 
@@ -40,6 +40,60 @@ test('scan indexes the library; tracks, tree and albums read the index', async t
   assert.equal(albums.total, albums.albums.length)
 })
 
+// Indexed tracks with no files behind them: these routes only read the index
+function indexTracks() {
+  const db = getDb()
+  db.prepare('DELETE FROM tracks').run()
+  const track = (path: string, albumartist: string, album: string, health: number, tags: Record<string, string> = {}) => upsertTrack(db, {
+    path, format: 'flac', file_size: 1000, file_mtime: 1, file_birthtime: 1, title: null, artist: null,
+    albumartist, album, tracknumber: path.slice(-6, -5), discnumber: null, date: '1999', genre: 'Jazz',
+    duration: '3:00', tags_json: JSON.stringify(tags), health_score: health, has_cover_art: 1,
+  })
+  track('/m/B/X/2.flac', 'B', 'X', 100, { musicbrainz_releaseid: 'rx' })
+  track('/m/B/X/1.flac', 'B', 'X', 50)
+  track('/m/A/Y/1.flac', 'A', 'Y', 100)
+  track('/m/C/Z/1.flac', 'C', 'Z', 70)
+}
+
+test('stats sums up the library for the Dashboard', async () => {
+  indexTracks()
+  const app = await routeApp(libraryRoutes)
+  const res = await app.inject({ url: '/api/library/stats' })
+  assert.equal(res.statusCode, 200)
+  const stats = res.json()
+  assert.equal(stats.libraryPath, env.library)
+  assert.equal(stats.tracks, 4)
+  assert.equal(stats.albums, 3)
+  assert.equal(stats.totalSecs, 720)
+  assert.deepEqual(stats.formats, [{ fmt: 'FLAC', count: 4, secs: 720, bytes: 4000 }])
+  assert.equal(stats.unhealthyAlbumCount, 2)
+  assert.deepEqual(stats.unhealthyAlbums[0], { albumartist: 'C', album: 'Z', path: '/m/C/Z/1.flac', avgHealth: 70, paths: ['/m/C/Z/1.flac'] })
+  assert.deepEqual(stats.unhealthyAlbums[1].paths, ['/m/B/X/1.flac', '/m/B/X/2.flac'])
+})
+
+test('unhealthy albums come with their tracks when asked', async () => {
+  indexTracks()
+  const app = await routeApp(libraryRoutes)
+  const plain = (await app.inject({ url: '/api/library/albums?unhealthy=1' })).json()
+  assert.equal(plain.albums[0].paths, undefined)
+  const { albums, total } = (await app.inject({ url: '/api/library/albums?unhealthy=1&paths=1' })).json()
+  assert.equal(total, 2)
+  assert.deepEqual(albums.map((a: { album: string; paths: string[] }) => [a.album, a.paths]), [
+    ['X', ['/m/B/X/1.flac', '/m/B/X/2.flac']],
+    ['Z', ['/m/C/Z/1.flac']],
+  ])
+  const flat = (await app.inject({ url: '/api/library/albums/paths?unhealthy=1' })).json()
+  assert.deepEqual(flat, { paths: ['/m/B/X/1.flac', '/m/B/X/2.flac', '/m/C/Z/1.flac'] })
+})
+
+test('track-albums gives the album and release of each path', async () => {
+  indexTracks()
+  const app = await routeApp(libraryRoutes)
+  const res = await app.inject(post('/api/library/track-albums', { paths: ['/m/B/X/2.flac', '/m/gone.flac'] }))
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(res.json(), { tracks: [{ path: '/m/B/X/2.flac', albumartist: 'B', artist: '', album: 'X', musicbrainz_releaseid: 'rx' }] })
+})
+
 test('library queries refuse invalid input', async () => {
   const app = await routeApp(libraryRoutes)
   assert.match(badRequest(await app.inject({ url: '/api/library/tracks?limit=ten' })), /limit must match pattern/)
@@ -47,6 +101,10 @@ test('library queries refuse invalid input', async () => {
   assert.match(badRequest(await app.inject({ url: '/api/library/tracks?sortDir=up' })), /sortDir/)
   assert.match(badRequest(await app.inject({ url: '/api/library/albums' })), /unhealthy/)
   assert.match(badRequest(await app.inject({ url: '/api/library/albums?unhealthy=0' })), /unhealthy must be equal to constant/)
+  assert.match(badRequest(await app.inject({ url: '/api/library/albums?unhealthy=1&paths=yes' })), /paths must be equal to constant/)
+  assert.match(badRequest(await app.inject({ url: '/api/library/albums/paths' })), /unhealthy/)
+  assert.match(badRequest(await app.inject(post('/api/library/track-albums', {}))), /paths/)
+  assert.match(badRequest(await app.inject(post('/api/library/track-albums', { paths: [] }))), /paths must NOT have fewer than 1 items/)
 })
 
 test('rebuild runs as a job; its status shows the result', async () => {
