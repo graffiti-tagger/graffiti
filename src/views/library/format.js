@@ -46,3 +46,15 @@ export function changeSummary(keys, labelOf) {
   const list = rest > 0 ? `${names.join(', ')} and ${rest} more` : names.join(', ')
   return `${keys.length} unsaved change${keys.length === 1 ? '' : 's'} · ${list}`
 }
+
+/**
+ * The album page's health line from /api/library/health-issues: one issue by
+ * name ("Genre missing", "Album gain differs within album"), several counted
+ * with each listed in the title. `nameOf` names a tag or art key.
+ */
+export function albumIssueText(issues, nameOf) {
+  if (issues === null || issues === undefined) return { text: 'Album has issues', title: undefined }
+  if (issues.length === 0) return { text: 'Below full health', title: undefined }
+  const each = issues.map(i => i.kind === 'missing_tag' || i.kind === 'missing_art' ? `${nameOf(i.key)} missing` : i.label ?? i.key)
+  return issues.length === 1 ? { text: each[0], title: undefined } : { text: plural(issues.length, 'issue'), title: each.join('; ') }
+}

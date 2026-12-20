@@ -320,7 +320,7 @@ const LibraryTree = ({ onAddMusic }) => {
             <span className="name" style={{ fontWeight: 600 }}>{r.album}</span>
             <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>{[r.year, plural(r.trackCount, 'track')].filter(Boolean).join(' · ')}</span>
           </span>
-          {r.unhealthy && <span className="lib-dot" title="Missing mandatory tags" role="img" aria-label="Missing mandatory tags" />}
+          {r.unhealthy && <span className="lib-dot" title="Album has issues" role="img" aria-label="Album has issues" />}
           <span className="chev"><ChevronIcon open={false} size={18} /></span>
         </div>
       )
@@ -328,7 +328,7 @@ const LibraryTree = ({ onAddMusic }) => {
         <div {...common} className="lib-row" style={{ paddingLeft: 30, fontWeight: 600 }}>
           {chevron}
           <span className="name">{r.album}</span>
-          {r.unhealthy && <span className="lib-dot" title="Missing mandatory tags" role="img" aria-label="Missing mandatory tags" />}
+          {r.unhealthy && <span className="lib-dot" title="Album has issues" role="img" aria-label="Album has issues" />}
           {r.year && <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>{r.year}</span>}
         </div>
       )

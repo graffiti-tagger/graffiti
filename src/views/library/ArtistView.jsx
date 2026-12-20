@@ -87,7 +87,7 @@ export default function ArtistView({ artist, artistNode, albums, albumsError, on
                 <AlbumArt artPath={al.artPath} name={al.name} size={isMobile ? 140 : 170} />
                 <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 14, minWidth: 0 }}>
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{al.name}</span>
-                  {al.unhealthy && <span className="lib-dot" title="Missing mandatory tags" />}
+                  {al.unhealthy && <span className="lib-dot" title="Album has issues" role="img" aria-label="Album has issues" />}
                 </span>
                 <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>{[al.year, plural(al.trackCount, 'track')].filter(Boolean).join(' · ')}</span>
               </button>

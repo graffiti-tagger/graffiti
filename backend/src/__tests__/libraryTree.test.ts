@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { makeTestDb } from './helpers.js'
 import { upsertTrack } from '../db.js'
 import { libraryArtists, artistAlbums, albumTracks, artistPaths, searchTree } from '../libraryTree.js'
+import { healthPolicy } from '../pipeline/health.js'
 
 type Track = Parameters<typeof upsertTrack>[1]
 
@@ -72,6 +73,23 @@ describe('libraryTree — albums of an artist', () => {
     assert.equal(albums[0].health, null)
     assert.equal(albums[0].unhealthy, false)
     assert.equal(albums[0].artPath, null)
+  })
+
+  test('an album has issues when an album check fails, as on Health', () => {
+    const gain = (g: string) => JSON.stringify({ replaygain_album_gain: g })
+    track({ path: '/g/1', album: 'Gain', tags_json: gain('-7.5 dB') })
+    track({ path: '/g/2', album: 'Gain', tags_json: gain('-6 dB') })
+    track({ path: '/s/1', album: 'Same', tags_json: gain('-7.5 dB') })
+    track({ path: '/s/2', album: 'Same', tags_json: gain('-7.50 dB') })
+    const flags = (policy?: ReturnType<typeof healthPolicy>) =>
+      Object.fromEntries(artistAlbums(db, 'Artist', policy)!.map(a => [a.name, a.unhealthy]))
+    assert.deepEqual(flags(), { Gain: true, Same: false })
+    assert.equal(libraryArtists(db).artists[0].unhealthyAlbums, 1)
+    assert.equal(searchTree(db, 'gain')!.artists[0].albums[0].unhealthy, true)
+    // The check can be turned off
+    const off = healthPolicy({ healthChecks: { album: { album_gain_differs: { enabled: false } } } })
+    assert.deepEqual(flags(off), { Gain: false, Same: false })
+    assert.equal(libraryArtists(db, off).artists[0].unhealthyAlbums, 0)
   })
 
   test('an album shared by split artists is listed under each', () => {

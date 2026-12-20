@@ -7,7 +7,7 @@ import { toast } from '../../components/Toast.jsx'
 import { isMultiDisc, trackLabel } from '../../components/libraryTracks.js'
 import { ALBUM_TAG_KEYS, albumTagValues, albumMoreKeys, planAlbumEdit, planWrites, lacksReplayGain } from './albumTags.js'
 import { changedKeys } from './trackFields.js'
-import { albumFormats, plural, relativePath, totalDuration } from './format.js'
+import { albumFormats, albumIssueText, plural, relativePath, totalDuration } from './format.js'
 import { writeTags } from './libraryApi.js'
 import TagField, { AddTag, tagLabel } from './TagField.jsx'
 import AlbumArt from './AlbumArt.jsx'
@@ -48,7 +48,7 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
   const paths = React.useMemo(() => (tracks ?? []).map(t => t.path), [tracks])
   const unhealthy = albumNode?.unhealthy || (tracks ?? []).some(t => t.health != null && t.health < 100)
 
-  // Which mandatory tags some track lacks (the album's health link)
+  // What the album's issues are (the health link), as on the Health page
   React.useEffect(() => {
     setIssues(null)
     if (!unhealthy || paths.length === 0) return
@@ -131,15 +131,17 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
     { label: 'Delete album…', danger: true, disabled: !loaded, onSelect: () => setDialog('delete') },
   ]
 
+  // Album gain that differs is fixed by scanning ReplayGain again; the rest by the fix dialog
+  const gainOnly = issues?.length > 0 && issues.every(i => i.kind === 'album_gain_differs')
+  const issueText = albumIssueText(issues, issueName)
   const healthLink = unhealthy && loaded && (
-    <button type="button" className="lib-health" onClick={() => setDialog('fix')}
-      title={issues?.length ? `Missing on some tracks: ${issues.map(i => issueName(i.key)).join(', ')}` : undefined}
+    <button type="button" className="lib-health" disabled={gainOnly && rgRunning}
+      onClick={() => gainOnly ? replayGain('all') : setDialog('fix')}
+      title={issueText.title}
       style={isMobile ? { margin: '0 16px 16px', minHeight: 44, fontSize: 14, display: 'flex' } : undefined}>
       <span className="lib-dot" />
-      <span style={{ flex: isMobile ? 1 : undefined }}>
-        {issues === null ? 'Mandatory tags missing' : issues.length ? `${plural(issues.length, 'mandatory tag')} missing` : 'Below full health'}
-      </span>
-      <span className="go">Fix</span>
+      <span style={{ flex: isMobile ? 1 : undefined }}>{issueText.text}</span>
+      <span className="go">{gainOnly ? (rgRunning ? 'ReplayGain running…' : 'Run ReplayGain') : 'Fix'}</span>
     </button>
   )
 

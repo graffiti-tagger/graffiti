@@ -1,6 +1,6 @@
-import { test } from 'node:test'
+import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { totalDuration, relativePath, albumFormats, plural, tagText, changeSummary } from './format.js'
+import { totalDuration, relativePath, albumFormats, plural, tagText, changeSummary, albumIssueText } from './format.js'
 
 test('totalDuration adds up m:ss and h:mm:ss lengths', () => {
   assert.equal(totalDuration([{ dur: '3:41' }, { dur: '4:05' }, { dur: '3:28' }]), '11:14')
@@ -46,4 +46,31 @@ test('changeSummary names the changed tags', () => {
   assert.equal(changeSummary(['genre'], label), '1 unsaved change · Genre')
   assert.equal(changeSummary(['genre', 'date'], label), '2 unsaved changes · Genre, Date')
   assert.equal(changeSummary(['a', 'b', 'c', 'd'], label), '4 unsaved changes · a, b, c and 1 more')
+})
+
+describe('albumIssueText', () => {
+  const name = key => ({ genre: 'Genre', cover_art: 'Cover art' })[key] ?? key
+  const gain = { key: 'album_gain_differs', kind: 'album_gain_differs', label: 'Album gain differs within album', count: 2 }
+  const genre = { key: 'genre', kind: 'missing_tag', count: 1 }
+  const art = { key: 'cover_art', kind: 'missing_art', label: 'Front cover', count: 3 }
+
+  test('before the issues load', () => {
+    assert.deepEqual(albumIssueText(null, name), { text: 'Album has issues', title: undefined })
+  })
+  test('no listed issue', () => {
+    assert.deepEqual(albumIssueText([], name), { text: 'Below full health', title: undefined })
+  })
+  test('one missing tag or art', () => {
+    assert.equal(albumIssueText([genre], name).text, 'Genre missing')
+    assert.equal(albumIssueText([art], name).text, 'Cover art missing')
+  })
+  test('an album check reads as its label', () => {
+    assert.equal(albumIssueText([gain], name).text, 'Album gain differs within album')
+  })
+  test('several issues are counted and listed in the title', () => {
+    assert.deepEqual(albumIssueText([art, gain, genre], name), {
+      text: '3 issues',
+      title: 'Cover art missing; Album gain differs within album; Genre missing',
+    })
+  })
 })

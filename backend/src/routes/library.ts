@@ -166,12 +166,12 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   }))
 
   // The Library page's tree, a level at a time (see libraryTree.ts)
-  app.get('/api/library/tree', async () => libraryArtists(deps.db()))
+  app.get('/api/library/tree', async () => libraryArtists(deps.db(), healthPolicy(await deps.config())))
 
   app.get<{ Querystring: { artist: string } }>('/api/library/tree/albums', {
     schema: { querystring: object({ artist: treeName }, ['artist']) },
   }, async (req, reply) => {
-    const albums = artistAlbums(deps.db(), req.query.artist)
+    const albums = artistAlbums(deps.db(), req.query.artist, healthPolicy(await deps.config()))
     if (!albums) { reply.code(404); return { error: 'No such artist' } }
     return { artist: req.query.artist, albums }
   })
@@ -191,7 +191,7 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
 
   app.get<{ Querystring: { q: string } }>('/api/library/tree/search', {
     schema: { querystring: object({ q: { type: 'string', maxLength: 1000 } }, ['q']) },
-  }, async req => searchTree(deps.db(), req.query.q) ?? { artists: [], openArtists: [], openAlbums: [], matches: 0, capped: false })
+  }, async req => searchTree(deps.db(), req.query.q, undefined, healthPolicy(await deps.config())) ?? { artists: [], openArtists: [], openAlbums: [], matches: 0, capped: false })
 
   // What the Dashboard shows, summed up in SQL
   app.get('/api/library/stats', async () => {

@@ -8,7 +8,7 @@
 import type Database from 'better-sqlite3'
 import { foldText, type TrackRow } from './db.js'
 import { toLogicalTags } from './tagKeys.js'
-import { ALBUM_BELOW_FULL_HEALTH_SQL } from './pipeline/health.js'
+import { albumHasIssuesSql, healthPolicy, type HealthPolicy } from './pipeline/health.js'
 
 export const SEARCH_LIMIT = 200
 
@@ -16,7 +16,7 @@ export interface ArtistNode {
   artist: string
   albumCount: number
   trackCount: number
-  /** Albums below full health (some mandatory tag or cover art missing). */
+  /** Albums with issues (see AlbumNode.unhealthy). */
   unhealthyAlbums: number
 }
 
@@ -28,7 +28,10 @@ export interface AlbumNode {
   trackCount: number
   /** Average health of the scored tracks, rounded down; null when none is scored. */
   health: number | null
-  /** Some track is below full health (see ALBUM_BELOW_FULL_HEALTH_SQL). */
+  /**
+   * The album has issues, as on the Health page: a track below 100, or an
+   * album check that fails (such as album gain differing between tracks).
+   */
   unhealthy: boolean
   /** A FLAC or MP3 track to read the album's cover art from. */
   artPath: string | null
@@ -66,6 +69,9 @@ export interface SearchResult {
 const WHO_SQL = "COALESCE(NULLIF(albumartist, ''), NULLIF(artist, ''), 'Unknown Artist')"
 const ALBUM_SQL = "COALESCE(NULLIF(album, ''), 'Unknown Album')"
 
+// Health policy when none is given: the default checks
+const DEFAULT_POLICY = healthPolicy({})
+
 export function splitArtists(who: string): string[] {
   const parts = who.split(/;(?! )/).map(s => s.trim()).filter(Boolean)
   return parts.length > 0 ? parts : ['Unknown Artist']
@@ -89,7 +95,7 @@ interface AlbumGroup {
 }
 
 // One row per album artist (before splitting) and album
-function albumGroups(db: Database.Database, where = '', params: unknown[] = []): AlbumGroup[] {
+function albumGroups(db: Database.Database, policy: HealthPolicy, where = '', params: unknown[] = []): AlbumGroup[] {
   return db.prepare(`
     SELECT ${WHO_SQL} AS who, ${ALBUM_SQL} AS album,
       MIN(NULLIF(substr(date, 1, 4), '')) AS year,
@@ -97,7 +103,7 @@ function albumGroups(db: Database.Database, where = '', params: unknown[] = []):
       COUNT(*) AS n,
       COUNT(health_score) AS scored,
       COALESCE(SUM(health_score), 0) AS healthSum,
-      COALESCE(${ALBUM_BELOW_FULL_HEALTH_SQL}, 0) AS unhealthy,
+      COALESCE(${albumHasIssuesSql(policy, "NULLIF(album, '')")}, 0) AS unhealthy,
       MIN(CASE WHEN lower(format) IN ('flac', 'mp3') THEN path END) AS artPath
     FROM tracks ${where}
     GROUP BY who, album
@@ -151,8 +157,8 @@ function artistNode(artist: string, albums: Map<string, AlbumGroup>): ArtistNode
 }
 
 /** Every artist with its counts, A-Z, and the library's album and track totals. */
-export function libraryArtists(db: Database.Database): { artists: ArtistNode[]; albums: number; tracks: number } {
-  const groups = albumGroups(db)
+export function libraryArtists(db: Database.Database, policy = DEFAULT_POLICY): { artists: ArtistNode[]; albums: number; tracks: number } {
+  const groups = albumGroups(db, policy)
   const artists = [...albumsByArtist(groups)]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([artist, albums]) => artistNode(artist, albums))
@@ -163,8 +169,8 @@ export function libraryArtists(db: Database.Database): { artists: ArtistNode[]; 
 const ARTIST_WHERE = `WHERE instr(${WHO_SQL}, ?) > 0`
 
 /** An artist's albums, by year; null when there is no such artist. */
-export function artistAlbums(db: Database.Database, artist: string): AlbumNode[] | null {
-  const albums = albumsByArtist(albumGroups(db, ARTIST_WHERE, [artist])).get(artist)
+export function artistAlbums(db: Database.Database, artist: string, policy = DEFAULT_POLICY): AlbumNode[] | null {
+  const albums = albumsByArtist(albumGroups(db, policy, ARTIST_WHERE, [artist])).get(artist)
   return albums ? [...albums.values()].map(albumNode).sort(byYear) : null
 }
 
@@ -195,7 +201,7 @@ export function albumTracks(db: Database.Database, artist: string, album: string
 
 /** Every file of an artist, album by album (by year), each by disc and track. */
 export function artistPaths(db: Database.Database, artist: string): string[] {
-  const albums = artistAlbums(db, artist) ?? []
+  const albums = artistAlbums(db, artist, DEFAULT_POLICY) ?? []
   return albums.flatMap(al => albumTracks(db, artist, al.name)?.map(t => t.path) ?? [])
 }
 
@@ -206,10 +212,10 @@ export function artistPaths(db: Database.Database, artist: string): string[] {
  * album, with both open. At most `limit` matches are shown; `matches` counts
  * them all. Null for a blank query.
  */
-export function searchTree(db: Database.Database, query: string, limit = SEARCH_LIMIT): SearchResult | null {
+export function searchTree(db: Database.Database, query: string, limit = SEARCH_LIMIT, policy = DEFAULT_POLICY): SearchResult | null {
   const q = foldText(query).trim()
   if (!q) return null
-  const byArtist = albumsByArtist(albumGroups(db))
+  const byArtist = albumsByArtist(albumGroups(db, policy))
   // Title matches; grid_fold holds a title's folded text where it isn't lower()
   const titleRows = db.prepare(`
     SELECT *, ${WHO_SQL} AS who_, ${ALBUM_SQL} AS album_ FROM tracks
