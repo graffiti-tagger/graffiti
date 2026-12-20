@@ -1,9 +1,10 @@
-// Where each tag is stored in MP3 (ID3v2) and M4A (MP4 atoms) files. The
-// mapping follows MusicBrainz Picard (picard/formats/id3.py and mp4.py), which
-// the main players and taggers also follow.
+// Where each tag is stored in MP3 (ID3v2), M4A (MP4 atoms) and FLAC/OGG
+// (Vorbis comments) files. The mapping follows MusicBrainz Picard
+// (picard/formats/id3.py, mp4.py and vorbis.py), which the main players and
+// taggers also follow.
 // Only these places are read and written. Tags stored elsewhere under the same
-// name (TXXX:LYRICS, ----:com.apple.iTunes:LYRICS, as older Graffiti versions
-// wrote them) are not read, and are left in the file.
+// name (TXXX:LYRICS, ----:com.apple.iTunes:LYRICS, MUSICBRAINZ_RECORDINGID, as
+// older Graffiti versions wrote them) are not read, and are left in the file.
 import { createRequire } from 'module'
 
 // --- ID3 ---
@@ -128,6 +129,26 @@ const MP4: Record<string, Mp4Spec> = {
   acoustid_fingerprint: { kind: 'freeform', name: 'Acoustid Fingerprint' },
 }
 
+// --- Vorbis comments ---
+
+// Picard writes most tags under their internal name in upper case; these are
+// the exceptions. Names after the first are other names Picard's tag mapping
+// lists for the same tag: they are read when the first is missing, and
+// removed when the tag is written, so the file keeps one value.
+const VORBIS_EXCEPTIONS: Record<string, string[]> = {
+  tracktotal: ['TRACKTOTAL', 'TOTALTRACKS'],
+  disctotal:  ['DISCTOTAL', 'TOTALDISCS'],
+  remixedby:  ['REMIXER'],
+  musicbrainz_recordingid:    ['MUSICBRAINZ_TRACKID'],
+  musicbrainz_releaseid:      ['MUSICBRAINZ_ALBUMID'],
+  // Not a Picard tag; ENCODER is what encoders (ffmpeg, oggenc) write
+  encoder:    ['ENCODER'],
+}
+
+const VORBIS: Record<string, string[]> = Object.fromEntries(
+  Object.keys(ID3).map(key => [key, VORBIS_EXCEPTIONS[key] ?? [key.toUpperCase()]])
+)
+
 // Other names for the keys above: Graffiti's logical keys (tagKeys.ts) and
 // Picard's names. Writes under these names go to the same place.
 const ALIASES: Record<string, string> = {
@@ -153,6 +174,9 @@ export const canonicalKey = (key: string): string => {
 
 export const id3Spec = (key: string): Id3Spec | undefined => ID3[canonicalKey(key)]
 export const mp4Spec = (key: string): Mp4Spec | undefined => MP4[canonicalKey(key)]
+/** Vorbis comment names of a key, written name first; undefined for custom tags. */
+export const vorbisNames = (key: string): string[] | undefined => VORBIS[canonicalKey(key)]
+export const vorbisEntries = Object.entries(VORBIS)
 export const id3Entries = Object.entries(ID3)
 export const mp4Entries = Object.entries(MP4)
 
@@ -162,6 +186,19 @@ export const mp4Entries = Object.entries(MP4)
  */
 export const isKnownKey = (name: string, format: 'id3' | 'mp4'): boolean =>
   (format === 'id3' ? id3Spec(name) : mp4Spec(name)) !== undefined
+
+/**
+ * Vorbis comment names that older Graffiti versions read or wrote for a key
+ * but Picard doesn't use (MUSICBRAINZ_RECORDINGID, REMIXEDBY, INITIALKEY...):
+ * the key itself and its aliases, minus Picard's names.
+ */
+export function oldVorbisNames(key: string): string[] {
+  const canonical = canonicalKey(key)
+  const picard = VORBIS[canonical]
+  if (!picard) return []
+  const candidates = [canonical, ...Object.keys(ALIASES).filter(a => ALIASES[a] === canonical)]
+  return candidates.map(c => c.toUpperCase()).filter(c => !picard.includes(c))
+}
 
 // --- node-id3 frames ---
 

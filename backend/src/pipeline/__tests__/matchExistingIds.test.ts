@@ -35,12 +35,16 @@ const recording: MBRecording = {
 }
 
 describe('fileIdentifiers', () => {
-  test('reads the IDs under every alias tagKeys.ts knows', () => {
+  test('reads the IDs under the driver keys and Picard\'s names', () => {
     const ids = fileIdentifiers({
-      MUSICBRAINZ_RECORDINGID: 'rec-a', musicbrainz_albumid: 'us',
-      musicbrainz_releasetrackid: 't-us', musicbrainz_albumreleasegroupid: 'white', title: 'x',
+      musicbrainz_recordingid: 'rec-a', musicbrainz_albumid: 'us',
+      musicbrainz_releasetrackid: 't-us', musicbrainz_releasegroupid: 'white', title: 'x',
     })
     assert.deepEqual(ids, { recordingIds: ['rec-a'], releaseIds: ['us'], releaseTrackIds: ['t-us'], releaseGroupIds: ['white'] })
+  })
+
+  test('MUSICBRAINZ_ALBUMRELEASEGROUPID is not a name for the release group ID', () => {
+    assert.deepEqual(fileIdentifiers({ musicbrainz_albumreleasegroupid: 'white' }).releaseGroupIds, [])
   })
 
   test('Picard\'s MUSICBRAINZ_TRACKID is the recording ID, not the release track ID', () => {
