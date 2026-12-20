@@ -25,6 +25,18 @@ describe('db — runtime tag schema & vocabularies', () => {
     assert.equal(second.vocabularies.id3_genre.length, first.vocabularies.id3_genre.length)
   })
 
+  test('the old musicbrainz_trackid definition (release track ID) becomes musicbrainz_releasetrackid', () => {
+    const fresh = makeTestDb()
+    fresh.prepare(
+      "INSERT INTO tag_definitions (key, label, group_key, sort_order, placeholder, multi_json, standard_json, native_json, notes) VALUES ('musicbrainz_trackid', 'MB Track ID', 'musicbrainz', 50, NULL, '{}', '{}', '{}', NULL)"
+    ).run()
+    seedTagSchema(fresh)
+    const keys = getTagSchema(fresh).tags.map(t => t.key)
+    assert.ok(keys.includes('musicbrainz_releasetrackid'))
+    assert.ok(!keys.includes('musicbrainz_trackid'))
+    assert.equal(getTagSchema(fresh).tags.find(t => t.key === 'musicbrainz_releasetrackid')?.label, 'MB Release Track ID')
+  })
+
   test('returns read-only tag keys including encoder and acoustid_fingerprint', () => {
     const ro = getReadOnlyTagKeys(db)
     assert.ok(ro.has('encoder'))

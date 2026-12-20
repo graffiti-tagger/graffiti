@@ -9,7 +9,7 @@ export function computeHealth(
   hasCoverArt: boolean | null,
   tagSettings: Record<string, 'mandatory' | 'optional' | 'ignored'>
 ): number {
-  // Policies use logical keys (rg_track_gain, musicbrainz_trackid, key...);
+  // Policies use logical keys (rg_track_gain, musicbrainz_releasetrackid, key...);
   // tags_json holds the names in the file (replaygain_track_gain, REMIXER...).
   const tags = toLogicalTags(JSON.parse(tagsJson || '{}'))
 

@@ -47,7 +47,7 @@ describe('a confident match fills gaps and never overwrites curated tags', () =>
   test('identifier tags the file already has are kept, including under another name', () => {
     const existing = {
       musicbrainz_recordingid: 'mine-rec', acoustid_id: 'mine-aid', musicbrainz_albumid: 'mine-rel',
-      musicbrainz_trackid: 'mine-rt',
+      musicbrainz_releasetrackid: 'mine-rt',
     }
     const writes = confidentMatchTags(existing, match, rel, 'aid')
     for (const key of ['musicbrainz_recordingid', 'acoustid_id', 'musicbrainz_releaseid', 'musicbrainz_albumid',
@@ -56,6 +56,16 @@ describe('a confident match fills gaps and never overwrites curated tags', () =>
     }
     // Identifiers the file lacks are still filled
     assert.equal(writes.musicbrainz_releasegroupid, 'rg')
+  })
+})
+
+describe('Picard\'s MUSICBRAINZ_TRACKID', () => {
+  test('counts as the recording ID, not the release track ID', () => {
+    const writes = confidentMatchTags({ musicbrainz_trackid: 'mine-rec' }, match, rel, 'aid')
+    assert.ok(!('musicbrainz_recordingid' in writes), 'no second recording ID')
+    assert.equal(writes.musicbrainz_releasetrackid, 'rt')
+    assert.deepEqual(identifierConflicts({ musicbrainz_trackid: 'mine-rec' }, match, rel, 'aid'),
+      [{ key: 'musicbrainz_recordingid', file: 'mine-rec', match: 'rec' }])
   })
 })
 

@@ -100,7 +100,7 @@ const DEFAULTS: Config = {
     musicbrainz_releaseid:    'optional',
     musicbrainz_artistid:     'optional',
     musicbrainz_releasegroupid: 'optional',
-    musicbrainz_trackid:      'optional',
+    musicbrainz_releasetrackid: 'optional',
     acoustid_id:     'optional',
     acoustid_fingerprint: 'ignored',
     encoder:         'optional',
@@ -113,7 +113,8 @@ function configPath(): string {
   return path.join(dir, 'config.json')
 }
 
-// Tag policy keys renamed from mb_* to musicbrainz_*. Saved configs may still
+// Tag policy keys renamed from mb_* to musicbrainz_*, and musicbrainz_trackid
+// to musicbrainz_releasetrackid. Saved configs may still
 // hold the old keys, and the shallow merge below would otherwise leave the new
 // keys without a policy.
 const LEGACY_TAG_SETTING_KEYS: Record<string, string> = {
@@ -121,7 +122,10 @@ const LEGACY_TAG_SETTING_KEYS: Record<string, string> = {
   mb_releaseid:      'musicbrainz_releaseid',
   mb_artistid:       'musicbrainz_artistid',
   mb_releasegroupid: 'musicbrainz_releasegroupid',
-  mb_trackid:        'musicbrainz_trackid',
+  mb_trackid:        'musicbrainz_releasetrackid',
+  // musicbrainz_trackid was the release track ID's policy; in Picard's naming
+  // that name is the recording ID
+  musicbrainz_trackid: 'musicbrainz_releasetrackid',
 }
 
 // The default before %disc% existed: tracks from different discs of a release

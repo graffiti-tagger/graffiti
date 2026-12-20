@@ -5,12 +5,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac } from './helpers.js'
 import { CliTagDriver } from '../drivers/CliTagDriver.js'
-import { toFileKeys, toLogicalTags } from '../tagKeys.js'
+import { logicalTagKey, toFileKeys, toLogicalTags } from '../tagKeys.js'
 
 test('an edit goes to the name the file already uses for that tag', () => {
   const inFile = { initialkey: 'Am', title: 'Song' }
   assert.deepEqual(toFileKeys({ key: 'Bm', title: 'New' }, inFile), { initialkey: 'Bm', title: 'New' })
   assert.deepEqual(toFileKeys({ key: 'Bm' }, { title: 'Song' }), { key: 'Bm' }, 'no other name in the file: logical key')
+})
+
+test('MusicBrainz ID names follow Picard: MUSICBRAINZ_TRACKID is the recording ID', () => {
+  assert.equal(logicalTagKey('MUSICBRAINZ_TRACKID'), 'musicbrainz_recordingid')
+  assert.equal(logicalTagKey('musicbrainz_recordingid'), 'musicbrainz_recordingid')
+  assert.equal(logicalTagKey('MUSICBRAINZ_RELEASETRACKID'), 'musicbrainz_releasetrackid')
+  assert.equal(logicalTagKey('musicbrainz_albumid'), 'musicbrainz_releaseid')
+  // The album artist's ID is not the track artist's
+  assert.equal(logicalTagKey('musicbrainz_albumartistid'), 'musicbrainz_albumartistid')
+  assert.equal(toLogicalTags({ MUSICBRAINZ_TRACKID: 'rec' }).musicbrainz_recordingid, 'rec')
 })
 
 test('the editor sees a value stored under another name', () => {

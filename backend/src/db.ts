@@ -491,7 +491,7 @@ const DEFAULT_TAG_DEFS: Omit<TagDefinitionRecord, 'sortOrder'>[] = [
   { key: 'musicbrainz_releaseid', label: 'MB Release ID', group: 'musicbrainz', placeholder: null },
   { key: 'musicbrainz_artistid', label: 'MB Artist ID', group: 'musicbrainz', placeholder: null },
   { key: 'musicbrainz_releasegroupid', label: 'MB Release Group ID', group: 'musicbrainz', placeholder: null },
-  { key: 'musicbrainz_trackid', label: 'MB Track ID', group: 'musicbrainz', placeholder: null, notes: 'The release-specific track ID, distinct from the recording ID.' },
+  { key: 'musicbrainz_releasetrackid', label: 'MB Release Track ID', group: 'musicbrainz', placeholder: null, notes: 'The release-specific track ID, distinct from the recording ID. Picard writes the recording ID as MUSICBRAINZ_TRACKID.' },
   { key: 'acoustid_id', label: 'AcoustID', group: 'acoustid', placeholder: null },
   { key: 'acoustid_fingerprint', label: 'AcoustID Fingerprint', group: 'acoustid', placeholder: null, readOnly: true, notes: 'Computed by fpcalc; very long string. Usually not displayed directly.' },
   { key: 'encoder', label: 'Encoder', group: 'technical', placeholder: null, readOnly: true },
@@ -527,6 +527,12 @@ const DEFAULT_ID3_GENRES = [
 ]
 
 export function seedTagSchema(db: Database.Database): void {
+  // The release track ID was defined as musicbrainz_trackid, which is
+  // Picard's name for the recording ID
+  db.prepare(
+    "UPDATE OR IGNORE tag_definitions SET key = 'musicbrainz_releasetrackid', label = CASE WHEN label = 'MB Track ID' THEN 'MB Release Track ID' ELSE label END WHERE key = 'musicbrainz_trackid'"
+  ).run()
+  db.prepare("DELETE FROM tag_definitions WHERE key = 'musicbrainz_trackid'").run()
   const insertGroup = db.prepare(
     'INSERT OR IGNORE INTO tag_groups (key, label, sort_order) VALUES (?, ?, ?)'
   )

@@ -318,14 +318,13 @@ describe('processFiles — confident match keeps identifiers the file already ha
 
   // A different recording or release ID sends the file to review instead (see
   // "the file's own MusicBrainz IDs steer the match" below).
-  test('a file with its own MusicBrainz track and AcoustID ids keeps them, and the disagreement is reported', async () => {
+  test('a file with its own MusicBrainz release track and AcoustID ids keeps them, and the disagreement is reported', async () => {
     if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
     const { f, events, written } = await processWithTags('mine.flac', [
-      'ALBUM=Revolver', 'MUSICBRAINZ_TRACKID=my-rt', 'ACOUSTID_ID=my-aid',
+      'ALBUM=Revolver', 'MUSICBRAINZ_RELEASETRACKID=my-rt', 'ACOUSTID_ID=my-aid',
     ])
-    assert.equal(written.musicbrainz_trackid, 'my-rt')
+    assert.equal(written.musicbrainz_releasetrackid, 'my-rt')
     assert.equal(written.acoustid_id, 'my-aid')
-    assert.equal(written.musicbrainz_releasetrackid, undefined, 'no second release track id tag')
     // Identifiers the file lacked are still filled
     assert.equal(written.musicbrainz_recordingid, 'match-rec')
     assert.equal(written.musicbrainz_releaseid, 'match-rel')
@@ -459,5 +458,25 @@ describe('processFiles — the file\'s own MusicBrainz IDs steer the match', () 
     const { events, final } = await processWithTags('otherrec.flac', ['ALBUM=The Beatles', 'MUSICBRAINZ_RECORDINGID=rec-unknown'])
     assert.equal(final?.phase, 'needs-review', JSON.stringify(events))
     assert.deepEqual(final?.result?.idMismatch?.map(m => m.key), ['musicbrainz_recordingid'])
+  })
+
+  test('a recording ID under Picard\'s MUSICBRAINZ_TRACKID steers the match and is not written twice', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
+    const { events, written, final } = await processWithTags('picard.flac', [
+      'ALBUM=The White Album', 'MUSICBRAINZ_TRACKID=rec-mine', 'MUSICBRAINZ_ALBUMID=rel-mine',
+    ])
+    assert.equal(final?.phase, 'done', JSON.stringify(events))
+    assert.equal(final?.result?.bestMatch?.id, 'rec-mine')
+    assert.equal(written.musicbrainz_trackid, 'rec-mine')
+    assert.equal(written.musicbrainz_recordingid, undefined, 'no second recording ID tag')
+    assert.equal(written.musicbrainz_releasetrackid, 'rt-mine')
+  })
+
+  test('a different recording ID under Picard\'s MUSICBRAINZ_TRACKID goes to review', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
+    const { events, written, final } = await processWithTags('picard-other.flac', ['ALBUM=The Beatles', 'MUSICBRAINZ_TRACKID=rec-unknown'])
+    assert.equal(final?.phase, 'needs-review', JSON.stringify(events))
+    assert.deepEqual(final?.result?.idMismatch?.map(m => m.key), ['musicbrainz_recordingid'])
+    assert.equal(written.title, undefined, 'nothing is written before review')
   })
 })

@@ -6,7 +6,8 @@ import { computeHealth } from '../health.js'
 const fileTags = JSON.stringify({
   replaygain_track_gain: '-7.1 dB',     // policy key rg_track_gain
   replaygain_album_peak: '0.98',        // policy key rg_album_peak
-  musicbrainz_releasetrackid: 'rt',     // written by this app; policy key musicbrainz_trackid
+  musicbrainz_releasetrackid: 'rt',     // policy key musicbrainz_releasetrackid
+  MUSICBRAINZ_TRACKID: 'rec',           // Picard: the recording ID; policy key musicbrainz_recordingid
   musicbrainz_albumid: 'rel',           // Picard; policy key musicbrainz_releaseid
   initialkey: 'Am',                     // policy key key
   REMIXER: 'Someone',                   // Picard, upper case; policy key remixedby
@@ -14,7 +15,7 @@ const fileTags = JSON.stringify({
 })
 
 test('mandatory tags count as present under the names files actually use', () => {
-  for (const key of ['rg_track_gain', 'rg_album_peak', 'musicbrainz_trackid', 'musicbrainz_releaseid', 'key', 'remixedby', 'encoder']) {
+  for (const key of ['rg_track_gain', 'rg_album_peak', 'musicbrainz_releasetrackid', 'musicbrainz_recordingid', 'musicbrainz_releaseid', 'key', 'remixedby', 'encoder']) {
     assert.equal(computeHealth(fileTags, true, { [key]: 'mandatory' }), 100, `${key} is in the file`)
   }
 })
