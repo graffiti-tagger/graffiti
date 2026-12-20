@@ -20,6 +20,11 @@ async function nameAlbum(request, artist, name) {
   return tracks
 }
 
+// Other specs expect the generated names
+test.afterEach(async ({ request }) => {
+  for (const n of [1, 2, 3]) await nameAlbum(request, `Band ${n}`, `Album ${n}`)
+})
+
 test('renaming an album in the album editor lands on the new name', async ({ page, request }, info) => {
   const name = `Album 2 (${info.project.name})`
   await nameAlbum(request, 'Band 2', 'Album 2')
