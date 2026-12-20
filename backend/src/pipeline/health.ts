@@ -181,11 +181,11 @@ export interface HealthIssue {
 export interface TrackHealth {
   /** 0-100: the share of this track's checks that pass, rounded. 100 when nothing is checked. */
   score: number
-  /** The checks run on this track: mandatory tags and art in tagSettings order, then integrity checks. */
+  /** The scored checks run on this track: mandatory tags and art in tagSettings order, then integrity checks (info checks are not scored). */
   mandatory: string[]
-  /** The checks this track fails, in the same order. */
+  /** The scored checks this track fails, in the same order. */
   missing: string[]
-  /** The failing checks with their kind. */
+  /** The failing checks with their kind, info hits included. */
   issues: HealthIssue[]
 }
 
@@ -237,11 +237,14 @@ export function trackHealth(fileTags: Record<string, unknown>, facts: boolean | 
   for (const check of HEALTH_INTEGRITY_CHECKS) {
     const settings = policy.checks.integrity[check.id]
     if (!settings?.enabled || !check.applies(withTags)) continue
-    mandatory.push(check.id)
+    // Info checks are shown but not scored: many good files fail them (such as
+    // a FLAC MD5 left unset by the encoder), so they must not flag the album
+    const scored = check.severity !== 'info'
+    if (scored) mandatory.push(check.id)
     const detail = check.test(withTags, settings)
     if (detail) issues.push({ kind: check.id, key: check.id, detail, severity: check.severity })
   }
-  const missing = issues.map(i => i.key)
+  const missing = issues.filter(i => i.severity !== 'info').map(i => i.key)
   return { score: healthScore(mandatory.length, missing.length), mandatory, missing, issues }
 }
 

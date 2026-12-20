@@ -333,9 +333,9 @@ describe('scan stores what health needs', () => {
 
     await scanLibrary(dir, driver)
     const row = (p: string) => getDb().prepare('SELECT picture_types, duration, has_cover_art, album_gain, health_score FROM tracks WHERE path = ?').get(p) as Record<string, unknown>
-    // A back cover only: some art, but no front cover. 1 of 9 checks fails
-    // (7 tags and art, track length, FLAC MD5 set)
-    assert.deepEqual(row(flac), { picture_types: '[4]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 89 })
+    // A back cover only: some art, but no front cover. 1 of 8 checks fails
+    // (7 tags and art, track length; FLAC MD5 set is info, so not scored)
+    assert.deepEqual(row(flac), { picture_types: '[4]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 88 })
     assert.deepEqual(row(mp3), { picture_types: '[3]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 100 })
     const summary = getHealthSummary(getDb(), healthPolicy({ tagSettings: { cover_art: 'mandatory' } }))
     assert.deepEqual(summary, { tracks: 2, checked: 2, passing: 1, passingPercent: 50, albums: 1, albumsWithIssues: 1 })
@@ -365,6 +365,15 @@ describe('scan runs the structure checks', () => {
     saveProbeResult(getDb(), good, 'decode', { size: row.file_size, mtime: row.file_mtime, at: 1, error: 'boom' }, policy)
     await rebuildLibrary(dir, driver)
     assert.deepEqual(issues(good), ['decode'])
+    // The stored score (which the health summary, Library dots and the Grid's
+    // "Fails a health check" preset read) skips info hits but counts warnings
+    const score = (p: string) => {
+      const r = getDb().prepare('SELECT file_size, file_mtime FROM tracks WHERE path = ?').get(p) as { file_size: number; file_mtime: number }
+      saveProbeResult(getDb(), p, 'decode', { size: r.file_size, mtime: r.file_mtime, at: 1 }, policy)
+      return (getDb().prepare('SELECT health_score FROM tracks WHERE path = ?').get(p) as { health_score: number }).health_score
+    }
+    assert.equal(score(nomd5), 100)
+    assert.ok(score(flip) < 100)
     // Turned off, nothing is read (config.json in a folder of this test's own)
     const configDir = process.env.GT_CONFIG_DIR
     process.env.GT_CONFIG_DIR = await mkdtemp(join(tmpdir(), 'gt-scanner-config-'))

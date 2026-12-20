@@ -28,8 +28,11 @@ const AlbumArt = ({ path, size }) => {
   return <img src={`/api/art?path=${encodeURIComponent(path)}`} alt="" onError={() => setFailed(true)} style={{ ...box, objectFit: 'cover' }} />
 }
 
+// Info hits are shown but not scored: muted, so they don't read as failures
+const issueColor = issue => issue.severity === 'info' ? 'var(--ink-3)' : 'var(--yellow)'
+
 const IssueChip = ({ issue }) => (
-  <span style={{ display: 'inline-flex', gap: 5, padding: '1px 8px', border: '1px solid var(--yellow)', color: 'var(--yellow)', fontSize: 12, whiteSpace: 'nowrap' }}>
+  <span style={{ display: 'inline-flex', gap: 5, padding: '1px 8px', border: `1px solid ${issueColor(issue)}`, color: issueColor(issue), fontSize: 12, whiteSpace: 'nowrap' }}>
     {label(issue)} <span className="mono" style={{ fontSize: 11 }}>{issue.missing}/{issue.total}</span>
   </span>
 )
@@ -187,8 +190,8 @@ function AlbumDetail({ album, issues, isMobile, covered, onClose, onFix, onRefet
               <ul style={{ listStyle: 'none', margin: 0, padding: 0, border: '1.5px solid var(--line)' }}>
                 {issues.map(i => (
                   <li key={i.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', fontSize: 13 }}>
-                    <span style={{ fontWeight: 600 }}>{label(i)}</span>
-                    <span style={{ color: 'var(--yellow)' }}>{i.missing} of {i.total} track{i.total !== 1 ? 's' : ''}</span>
+                    <span style={{ fontWeight: 600 }}>{label(i)}{i.severity === 'info' && <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}> · info, not scored</span>}</span>
+                    <span style={{ color: issueColor(i) }}>{i.missing} of {i.total} track{i.total !== 1 ? 's' : ''}</span>
                   </li>
                 ))}
               </ul>

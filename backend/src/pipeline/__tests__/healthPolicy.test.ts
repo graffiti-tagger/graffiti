@@ -153,3 +153,22 @@ test('integrity checks are one list: each says its probe, severity and cost; int
   assert.equal(probeWanted('decode', { integrity: { decode: { enabled: false } } }), true, 'the other decode checks still want it')
   assert.equal(probeWanted('acoustid', {}), false)
 })
+
+test('info hits are shown but not scored: the score stays 100 and the album has no issues; warnings still count', () => {
+  const structure = (s: Record<string, unknown>) => JSON.stringify({ structure: { size: 10, mtime: 5, at: 1, ...s } })
+  const row = (integrity: string) => ({
+    tags_json: JSON.stringify(full), has_cover_art: 1, picture_types: '[3]', duration: '3:00', albumartist: 'A', album: 'Al',
+    integrity_json: integrity, file_size: 10, file_mtime: 5,
+  })
+  const unset = storedTrackHealth(row(structure({ flacMd5: 'unset' })), policy())
+  assert.equal(unset.score, 100)
+  assert.deepEqual(unset.missing, [])
+  assert.deepEqual(unset.issues, [{ kind: 'flac_md5', key: 'flac_md5', detail: 'No MD5 of the audio in the file', severity: 'info' }])
+  assert.ok(!unset.mandatory.includes('flac_md5'))
+  // Shown in the breakdown, as on Health and the album detail
+  assert.deepEqual(healthIssues([row(structure({ flacMd5: 'unset' }))], policy()).issues, [{ key: 'flac_md5', kind: 'flac_md5', missing: 1, total: 1 }])
+  // A warning still lowers the score
+  const crc = storedTrackHealth(row(structure({ mp3: { status: 'mismatch', encoder: 'LAME', detail: 'CRC differs' } })), policy())
+  assert.deepEqual(crc.missing, ['mp3_crc'])
+  assert.ok(crc.score < 100)
+})

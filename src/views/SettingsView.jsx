@@ -809,11 +809,12 @@ const SettingsView = ({ onAddMusic }) => {
                   <div style={{ fontSize: 12, color: "var(--ink-3)", margin: "0 0 8px" }}>
                     Integrity checks look at the audio and structure of each file. Each says what it costs. Fast ones run during scans;
                     slow and network ones run on new inbox files or only when you start them on Health, never on the library on their own.
+                    Errors and warnings lower the health score; info checks are shown on Health but not scored.
                   </div>
                   {healthDefs.integrity.map(check => (
                     <SettingRow key={check.id} label={check.label} hint={<>
                       {check.description}
-                      <span style={{ display: "block", marginTop: 6 }}><CostBadge cost={check.cost} /></span>
+                      <span style={{ display: "block", marginTop: 6 }}><CostBadge cost={check.cost} />{check.severity === 'info' && <span style={{ marginLeft: 8 }}>Info: shown, not scored</span>}</span>
                     </>}>
                       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                         <Toggle on={checkSettings(config.healthChecks, 'integrity', check).enabled} onChange={on => setHealthCheck('integrity', check.id, { enabled: on })} />
