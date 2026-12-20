@@ -852,7 +852,7 @@ export function trackToApiRow(row: TrackRow): Record<string, unknown> {
 
 /**
  * Lower case with accents removed, as Library search compares text
- * (normalizeSearch in src/views/librarySearch.js).
+ * (searchTree in libraryTree.ts).
  */
 export function foldText(text: string): string {
   return text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
