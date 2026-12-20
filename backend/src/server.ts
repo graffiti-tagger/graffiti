@@ -1284,12 +1284,17 @@ async function start() {
     const config = await readConfig()
     const readError = refuseOnConfigReadError(config, 'Organize')
     if (readError) { reply.code(500); return { error: readError } }
-    const results = await organizeLibrary(moves, config)
+    const { results, folders } = await organizeLibrary(moves, config)
     for (const r of results) {
       if (r.error) log.error('organize', `Not renamed: ${r.error}`, { path: r.path, details: { destination: moves.find(m => m.path === r.path)?.destination } })
       else log.info('organize', 'Renamed', { path: r.destination ?? r.path, details: { from: r.path } })
     }
-    return { results }
+    for (const f of folders) {
+      if (f.moved.length) log.info('organize', `Moved ${f.moved.length} other files with the album`, { path: f.destination, details: { from: f.folder, files: f.moved } })
+      if (f.left.length) log.warn('organize', `Left ${f.left.length} other files in the old folder`, { path: f.folder, details: { files: f.left } })
+      if (f.removed) log.info('organize', 'Removed the emptied folder', { path: f.folder })
+    }
+    return { results, folders }
   })
 
   // Compare the database snapshot with the tags on disk; repair is explicit.

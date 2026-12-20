@@ -6,15 +6,11 @@ Known issues and gaps, roughly in order of impact. Each entry says where the pro
 
 ### No authentication
 
-The HTTP API has no login. Endpoints accept arbitrary paths, so batch processing, promote and other file operations act on any file the container can see. The README warns about this; for now, only expose the port on a trusted network. Adding authentication, and restricting file operations to the configured library and inbox folders, would close this.
+The HTTP API has no login: anyone who can reach the port can use it. The README warns about this; for now, only expose the port on a trusted network.
 
 ### Library paging loads the whole library
 
 `GET /api/library/tracks` in `backend/src/server.ts` loads every track into memory and filters, sorts and pages in JavaScript (`backend/src/trackQuery.ts`) on every request. Fine for small libraries, slow for large ones. Filtering and sorting should move into SQL. `countTracks` and `getTracksPage` in `backend/src/db.ts` are a starting point.
-
-### Folder browser uses the startup config
-
-`GET /api/fs/ls` in `backend/src/server.ts` falls back to the library path read when the server started, so after changing the library path in Settings it opens the old folder until a restart. It should read the current config like the other handlers.
 
 ### Manual refetch takes the first search result
 
@@ -28,17 +24,9 @@ Picard writes MusicBrainz IDs to MP3 `TXXX` frames and M4A freeform atoms named 
 
 Refetch and batch jobs treat a folder as an album. An inbox with many albums' files in one folder is grouped by folder plus album tags for refetch, but ReplayGain album gain (`backend/src/replaygain.ts`) uses the whole folder, so it computes one album gain across several albums.
 
-### Organize leaves empty folders and sidecar files behind
-
-`organizeLibrary` in `backend/src/pipeline/organizeLibrary.ts` moves audio files but leaves `cover.jpg`, `.cue`, `.log` and other sidecar files, and the emptied folders, at the old location.
-
 ### Refetch reports success when every file failed
 
 `refetchAlbums` emits `status: 'ok'` for the resolve step and a `done` event per album even when no file could be written; the UI shows the album as done. A run where every write failed should be reported as an error.
-
-### Dropping privileges loses supplementary groups
-
-`backend/src/privileges.ts` calls `process.setgroups([gid])`, which drops supplementary groups. A library readable only through a secondary group (common on NAS setups) becomes unreadable after startup. It should use `initgroups` for the target user.
 
 ### Jobs can't be cancelled
 
@@ -47,10 +35,6 @@ Batch jobs, ReplayGain batches, refetch and fix runs have no cancel endpoint or 
 ### M4A files with only a track total
 
 The M4A writer in `backend/src/drivers/CliTagDriver.ts` writes `--tracknum` from `tracknumber` and `tracktotal` together. Writing only `tracktotal` (no track number) is dropped.
-
-### FLAC picture descriptions are lost when art is replaced
-
-Replacing embedded art in a FLAC file (`setFlacPicture` in `backend/src/art.ts`) re-imports the pictures it keeps without their descriptions.
 
 ## Gaps
 

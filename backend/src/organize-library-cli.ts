@@ -1,3 +1,4 @@
+import path from 'path'
 import Database from 'better-sqlite3'
 import { readConfig } from './config.js'
 import { dbPath } from './db.js'
@@ -32,6 +33,7 @@ async function main(): Promise<void> {
     let unchanged = 0
     let changed = 0
     let failed = 0
+    const byFolder = new Map<string, Array<{ path: string; destination: string }>>()
     while (lastId < maxId) {
       const rows = page.all(lastId, maxId) as Array<{ id: number; path: string; tags_json: string }>
       if (!rows.length) break
@@ -54,17 +56,32 @@ async function main(): Promise<void> {
           console.log(`WOULD MOVE ${JSON.stringify(review.path)} -> ${JSON.stringify(destination)}`)
           continue
         }
-        const result = (await organizeLibrary([{ path: review.path, destination }], config, db))[0]
+        const folder = path.dirname(review.path)
+        if (!byFolder.has(folder)) byFolder.set(folder, [])
+        byFolder.get(folder)!.push({ path: review.path, destination })
+      }
+    }
+    // One call per source folder, so its other files (cover art, .cue...) can
+    // follow when all of its audio goes to the same new folder
+    for (const moves of byFolder.values()) {
+      const { results, folders } = await organizeLibrary(moves, config, db)
+      for (const move of moves) {
+        const result = results.find(r => r.path === move.path)
         if (result?.error) {
           failed++
-          console.error(`ERROR ${JSON.stringify(review.path)}: ${result.error}`)
+          console.error(`ERROR ${JSON.stringify(move.path)}: ${result.error}`)
         } else if (result?.destination) {
           changed++
-          console.log(`MOVED ${JSON.stringify(review.path)} -> ${JSON.stringify(result.destination)}`)
+          console.log(`MOVED ${JSON.stringify(move.path)} -> ${JSON.stringify(result.destination)}`)
         } else {
           failed++
-          console.error(`ERROR ${JSON.stringify(review.path)}: track changed during processing`)
+          console.error(`ERROR ${JSON.stringify(move.path)}: track changed during processing`)
         }
+      }
+      for (const f of folders) {
+        for (const name of f.moved) console.log(`MOVED ${JSON.stringify(path.join(f.folder, name))} -> ${JSON.stringify(path.join(f.destination!, name))}`)
+        for (const { name, reason } of f.left) console.log(`LEFT ${JSON.stringify(path.join(f.folder, name))}: ${reason}`)
+        if (f.removed) console.log(`REMOVED EMPTY FOLDER ${JSON.stringify(f.folder)}`)
       }
     }
     console.log(`Scanned: ${scanned}; unchanged: ${unchanged}; ${dryRun ? 'proposed' : 'moved'}: ${changed}; errors: ${failed}`)
