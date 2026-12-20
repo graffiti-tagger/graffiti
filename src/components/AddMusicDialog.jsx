@@ -105,7 +105,11 @@ const UrlAdder = ({ onJobUpdate, onJobAdd }) => {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: trimmed }),
       })
-      if (!res.ok || !res.body) { onJobUpdate(jobId, { phase: 'error', error: `HTTP ${res.status}` }); return }
+      if (!res.ok || !res.body) {
+        const message = await res.json().then(j => j.error).catch(() => null)
+        onJobUpdate(jobId, { phase: 'error', error: message || `HTTP ${res.status}` })
+        return
+      }
       for await (const event of readSSEStream(res)) {
         if (event.phase === 'downloading') onJobUpdate(jobId, { phase: 'downloading', downloaded: event.downloaded, total: event.total })
         else if (event.phase === 'extracting') onJobUpdate(jobId, { phase: 'extracting', extractFile: event.file, extractN: event.n, extractOf: event.of })
