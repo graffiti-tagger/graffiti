@@ -31,16 +31,18 @@ export const SprayCan = ({ size = 22 }) => (
   </svg>
 )
 
-// Albums with issues, on the Health nav item
-const Badge = ({ count }) => count ? (
-  <>
-    <span aria-hidden="true" style={{
-      minWidth: 18, padding: '0 5px', marginLeft: 7, background: 'var(--yellow)', color: 'oklch(0.15 0 0)',
-      fontSize: 11, fontWeight: 700, lineHeight: '18px', textAlign: 'center', display: 'inline-block',
-    }}>{count}</span>
-    <span className="sr-only">, {count} album{count !== 1 ? 's' : ''} with issues</span>
-  </>
-) : null
+// Albums with issues, on the Health nav item: a yellow dot like the Settings
+// marker. The count is in its label for screen readers and on hover.
+const Badge = ({ count }) => {
+  if (!count) return null
+  const label = `${count} album${count !== 1 ? 's' : ''} with issues`
+  return (
+    <span role="img" aria-label={label} title={label} style={{
+      display: 'inline-block', width: 7, height: 7, borderRadius: '50%', marginLeft: 6, verticalAlign: 'middle',
+      background: 'var(--yellow)',
+    }} />
+  )
+}
 
 // Line icons for the phone tab bar
 const TAB_ICONS = {
@@ -68,8 +70,7 @@ export const BottomTabBar = ({ active }) => {
           color: it.active ? 'var(--green)' : 'var(--ink-3)', fontSize: 11, fontWeight: 600, textDecoration: 'none',
         }}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">{TAB_ICONS[it.id]}</svg>
-          <span>{it.label}<Marker tone={it.marker} /></span>
-          {it.badge && <span style={{ position: 'absolute', top: 5, left: '50%', transform: 'translateX(2px)' }}><Badge count={it.badge} /></span>}
+          <span>{it.label}<Badge count={it.badge} /><Marker tone={it.marker} /></span>
         </Link>
       ))}
     </nav>
