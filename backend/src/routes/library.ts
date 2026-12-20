@@ -10,6 +10,7 @@ import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
 import { healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, storedTrackHealth } from '../pipeline/health.js'
 import { fixGroups, issueActions, issueFix, issueHint } from '../pipeline/healthFixes.js'
+import { duplicateDetails, resolveDuplicates, ResolveRefused } from '../pipeline/resolveDuplicates.js'
 import { fileIdentifiers } from '../pipeline/process.js'
 import { latestJob, startJob } from '../jobs.js'
 import { refreshFolderCovers } from '../scanner.js'
@@ -370,6 +371,50 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
       hasReleaseId,
       tracks,
     }
+  })
+
+  // The duplicates fix: the copies of each duplicated track in the albums of
+  // these tracks, side by side (format, audio, size, integrity, the tags that
+  // differ, art), and the holding folder copies are moved to
+  app.post<{ Body: { paths: string[] } }>('/api/library/duplicates', {
+    schema: { body: object({ paths: pathList }, ['paths']) },
+  }, async req => {
+    const config = await deps.config()
+    const sets = await duplicateDetails(deps.db(), req.body.paths, config, healthPolicy(config))
+    return { sets, holdingFolder: config.duplicatesFolder }
+  })
+
+  // Removes the copies the user did not keep, after the user confirmed the
+  // list: moved to the holding folder (or deleted). Each set must keep a copy.
+  app.post<{ Body: { keep: string[]; remove: string[]; action: 'move' | 'delete'; confirmed: true } }>('/api/library/duplicates/resolve', {
+    schema: {
+      body: object({
+        keep: pathList,
+        remove: pathList,
+        action: { type: 'string', enum: ['move', 'delete'] },
+        confirmed: { type: 'boolean', const: true },
+      }, ['keep', 'remove', 'action', 'confirmed']),
+    },
+  }, async (req, reply) => {
+    const { keep, remove, action } = req.body
+    await deps.guardPaths([...keep, ...remove])
+    const config = await deps.config()
+    const readError = refuseOnConfigReadError(config, 'Removing duplicates')
+    if (readError) { reply.code(500); return { error: readError } }
+    let result
+    try {
+      result = await resolveDuplicates(deps.db(), config, { keep, remove, action })
+    } catch (err) {
+      if (!(err instanceof ResolveRefused)) throw err
+      reply.code(400); return { error: err.message }
+    }
+    for (const m of result.moved) deps.log.info('library', 'Moved a duplicate to the holding folder', { path: m.to, details: { from: m.path } })
+    if (result.deleted.length) deps.log.info('library', `Deleted ${result.deleted.length} duplicate(s)`, { details: { files: result.deleted } })
+    for (const e of result.errors) deps.log.error('library', `Duplicate not removed: ${e.error}`, { path: e.path })
+    if (result.errors.length && !result.moved.length && !result.deleted.length) {
+      reply.code(500); return { error: result.errors[0].error, ...result }
+    }
+    return result
   })
 
   // Only files inside the library are deleted; deleteLibraryFiles refuses the rest

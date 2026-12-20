@@ -31,6 +31,7 @@ const ROUTES: Array<[string, string]> = [
   ['GET', '/api/library/tree'], ['GET', '/api/library/tree/albums'], ['GET', '/api/library/tree/tracks'],
   ['GET', '/api/library/tree/paths'], ['GET', '/api/library/tree/search'], ['GET', '/api/library/albums'], ['GET', '/api/library/path-review'], ['POST', '/api/library/path-review'],
   ['POST', '/api/library/audit-tags'], ['POST', '/api/library/recompute-health'], ['POST', '/api/library/health-issues'], ['POST', '/api/library/delete'],
+  ['POST', '/api/library/duplicates'], ['POST', '/api/library/duplicates/resolve'],
 ]
 
 test('every route is registered', async () => {

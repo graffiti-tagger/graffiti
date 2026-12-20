@@ -20,6 +20,7 @@ import { canonicalKey, otherName } from './drivers/standardTags.js'
 import type { TagMap } from './drivers/ITagDriver.js'
 import { albumGainOf, healthPolicy, storedTrackHealth, type HealthPolicy, type HealthRow } from './pipeline/health.js'
 import { listFileTags, TagSchemaError, upsertTagDefinition } from './db.js'
+import { duplicateKeys } from './pipeline/duplicates.js'
 
 export interface MappingRow extends FormatKey {
   mergedFrom: string | null
@@ -139,13 +140,13 @@ interface Rekeyed {
   moves: Array<{ from: string; to: string; value: TagMap[string] }>
   tagsJson: string
   /** The row's other health facts. */
-  row: HealthRow
+  row: HealthRow & { title?: string | null; tracknumber?: string | null; discnumber?: string | null }
 }
 
 function rekeyLibrary(db: Database.Database, from: KeyTables, to: KeyTables, formats: KeyFormat[]): Rekeyed[] {
   if (formats.length === 0) return []
   const fileFormats = ['flac', 'ogg', 'mp3', 'm4a'].filter(f => formats.includes(keyFormatOf(f)!))
-  const rows = db.prepare('SELECT path, format, tags_json, has_cover_art, picture_types, has_folder_cover, duration, integrity_json, file_size, file_mtime FROM tracks WHERE format IN (SELECT value FROM json_each(?))')
+  const rows = db.prepare('SELECT path, format, title, tracknumber, discnumber, tags_json, has_cover_art, picture_types, has_folder_cover, duration, integrity_json, file_size, file_mtime FROM tracks WHERE format IN (SELECT value FROM json_each(?))')
     .all(JSON.stringify(fileFormats)) as Array<HealthRow & { path: string; format: string; tags_json: string }>
   const out: Rekeyed[] = []
   for (const row of rows) {
@@ -247,11 +248,12 @@ export function applyMappingChange(db: Database.Database, change: MappingChange,
     const insert = db.prepare('INSERT INTO tag_format_keys (tag_key, format, name, merged_from) VALUES (?, ?, ?, ?)')
     for (const r of next) insert.run(r.key, r.format, r.name, r.mergedFrom)
     const formats = [...new Set(changedFormats(rows, next).map(f => f.format))]
-    const update = db.prepare('UPDATE tracks SET tags_json = ?, health_score = ?, album_gain = ? WHERE path = ?')
+    const update = db.prepare('UPDATE tracks SET tags_json = ?, health_score = ?, album_gain = ?, dup_number_key = ?, dup_audio_key = ? WHERE path = ?')
     const policy = opts.policy ?? healthPolicy({})
     for (const c of rekeyLibrary(db, before, after, formats)) {
       const health = storedTrackHealth({ ...c.row, tags_json: c.tagsJson }, policy).score
-      update.run(c.tagsJson, health, albumGainOf(JSON.parse(c.tagsJson)), c.path)
+      const dup = duplicateKeys({ ...c.row, path: c.path, tags_json: c.tagsJson })
+      update.run(c.tagsJson, health, albumGainOf(JSON.parse(c.tagsJson)), dup.dup_number_key, dup.dup_audio_key, c.path)
       // A value now under a key of its own (name:mytag) gets a definition, as a scan gives it
       listFileTags(db, c.tagsJson)
       tracks++

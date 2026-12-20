@@ -7,6 +7,7 @@ import { libraryDestination } from './promote.js'
 import { moveFile, MoveRollbackError, MOVE_WORK_MARK } from '../fileMove.js'
 import { currentSignal, uncancellable } from '../cancel.js'
 import { isSupportedAudio, isUnsupportedAudio } from '../audioFormats.js'
+import { duplicateNameKey } from './duplicates.js'
 
 export interface PathReview {
   path: string
@@ -67,7 +68,7 @@ export function reviewLibraryPaths(config: Config): PathReview[] {
   })
 }
 
-async function ensureSafeDirectory(root: string, dir: string): Promise<void> {
+export async function ensureSafeDirectory(root: string, dir: string): Promise<void> {
   let current = root
   for (const part of path.relative(root, dir).split(path.sep).filter(Boolean)) {
     current = path.join(current, part)
@@ -115,7 +116,7 @@ export async function organizeLibrary(
         const { sourceNotRemoved } = await moveFile(file, destination, {
           // The database follows the file before the source goes; if it can't, the move is undone
           beforeRemovingSource: () => db.transaction(() => {
-            const updated = db.prepare('UPDATE tracks SET path = ? WHERE path = ?').run(destination, file)
+            const updated = db.prepare('UPDATE tracks SET path = ?, dup_name_key = ? WHERE path = ?').run(destination, duplicateNameKey(destination), file)
             if (updated.changes !== 1) throw new Error('Track changed during move')
             moveTrackSideRows(db, file, destination)
           })(),

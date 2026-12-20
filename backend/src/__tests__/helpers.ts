@@ -137,7 +137,10 @@ const SCHEMA_SQL = `
     grid_text        TEXT,
     grid_fold        TEXT,
     integrity_json   TEXT,
-    first_seen       INTEGER
+    first_seen       INTEGER,
+    dup_number_key   TEXT,
+    dup_name_key     TEXT,
+    dup_audio_key    TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_tracks_albumartist ON tracks (albumartist COLLATE NOCASE);
   CREATE INDEX IF NOT EXISTS idx_tracks_album       ON tracks (album COLLATE NOCASE);

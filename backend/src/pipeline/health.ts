@@ -1,5 +1,6 @@
 import { toLogicalTags } from '../tagKeys.js'
-import { HEALTH_INTEGRITY_CHECKS, INTEGRITY_CHECKS, currentProbes, type Probes, type Severity } from './integrityChecks.js'
+import { HEALTH_INTEGRITY_CHECKS, INTEGRITY_CHECKS, currentProbes, type CheckCost, type Probes, type Severity } from './integrityChecks.js'
+import { DUPLICATE_TRACKS, duplicateSets, duplicatesSql, type DuplicateKeys } from './duplicates.js'
 
 export { durationSeconds, TRACK_LENGTH } from './integrityChecks.js'
 
@@ -91,12 +92,28 @@ export interface TrackFacts {
   tags?: Record<string, unknown>
 }
 export const ALBUM_GAIN_DIFFERS = 'album_gain_differs'
+export { DUPLICATE_TRACKS }
 
-export const ALBUM_CHECKS: CheckDefinition[] = [
+export interface AlbumCheckDefinition extends CheckDefinition {
+  cost: CheckCost
+}
+
+export const ALBUM_CHECKS: AlbumCheckDefinition[] = [
   {
     id: ALBUM_GAIN_DIFFERS,
     label: 'Album gain differs within album',
     description: 'Flags albums whose tracks have different ReplayGain album gain values, or where some tracks have one and others do not.',
+    cost: { tier: 'fast', text: 'Fast: from the tags already read.' },
+    defaults: { enabled: true },
+    params: [],
+  },
+  {
+    id: DUPLICATE_TRACKS,
+    label: 'Duplicate tracks',
+    description: 'Flags albums with more than one copy of a track: the same disc and track number and title, '
+      + 'a file name with a copy suffix such as " (1)" or " - Copy" next to the original, '
+      + 'or the same audio fingerprint where the files already hold one. You pick the copy to keep; nothing is removed on its own.',
+    cost: { tier: 'fast', text: 'Fast: from the tags and file names already read. No fingerprints are computed for it.' },
     defaults: { enabled: true },
     params: [],
   },
@@ -169,8 +186,8 @@ const albumCheckOn = (policy: HealthPolicy, id: string): boolean => policy.check
 
 // --- Track health ------------------------------------------------------------
 
-/** missing_tag, missing_art, album_gain_differs, or the id of an integrity check. */
-export type IssueKind = 'missing_tag' | 'missing_art' | 'album_gain_differs' | (string & {})
+/** missing_tag, missing_art, an album check's id, or the id of an integrity check. */
+export type IssueKind = 'missing_tag' | 'missing_art' | 'album_gain_differs' | 'duplicate_tracks' | (string & {})
 
 export interface HealthIssue {
   kind: IssueKind
@@ -180,6 +197,8 @@ export interface HealthIssue {
   detail?: string
   /** Integrity checks: how to read it. */
   severity?: Severity
+  /** Album checks: the tracks it concerns, when not the whole album (duplicates: the copies). */
+  tracks?: number
 }
 
 export interface TrackHealth {
@@ -337,7 +356,10 @@ export const ALBUM_TITLE_SQL = `COALESCE(album, 'Unknown Album')`
  * Album checks need the album tag on every track: loose tracks listed under
  * "Unknown Album" are not one album.
  */
-export function albumIssues(tracks: Array<{ album?: string | null; album_gain?: string | null }>, policy: HealthPolicy | TagSettings): HealthIssue[] {
+export function albumIssues(
+  tracks: Array<{ album?: string | null; album_gain?: string | null; path?: string } & Partial<DuplicateKeys>>,
+  policy: HealthPolicy | TagSettings,
+): HealthIssue[] {
   const p = asPolicy(policy)
   const issues: HealthIssue[] = []
   if (tracks.length === 0 || tracks.some(t => !t.album)) return issues
@@ -346,7 +368,23 @@ export function albumIssues(tracks: Array<{ album?: string | null; album_gain?: 
     const values = new Set(gains.filter(g => g !== null))
     if (values.size > 1 || (values.size === 1 && gains.includes(null))) issues.push({ kind: 'album_gain_differs', key: ALBUM_GAIN_DIFFERS })
   }
+  if (albumCheckOn(p, DUPLICATE_TRACKS) && tracks.every(t => t.path !== undefined)) {
+    const sets = duplicateSets(tracks as Array<{ path: string } & Partial<DuplicateKeys>>)
+    const copies = sets.reduce((n, s) => n + s.paths.length, 0)
+    if (sets.length) issues.push({ kind: DUPLICATE_TRACKS, key: DUPLICATE_TRACKS, tracks: copies, detail: `${copies} tracks in ${sets.length} set${sets.length !== 1 ? 's' : ''} of copies` })
+  }
   return issues
+}
+
+/** For SQL over tracks grouped into albums: the SQL of each enabled album check, true when it fails. */
+export function albumCheckSql(policy: HealthPolicy, album = 'album', gain = 'album_gain'): Array<{ id: string; sql: string }> {
+  const checks: Array<{ id: string; sql: string }> = []
+  const whole = (sql: string) => `(COUNT(${album}) = COUNT(*) AND ${sql})`
+  if (albumCheckOn(policy, ALBUM_GAIN_DIFFERS)) {
+    checks.push({ id: ALBUM_GAIN_DIFFERS, sql: whole(`(COUNT(${gain}) > 0 AND (COUNT(DISTINCT ${gain}) > 1 OR COUNT(${gain}) < COUNT(*)))`) })
+  }
+  if (albumCheckOn(policy, DUPLICATE_TRACKS)) checks.push({ id: DUPLICATE_TRACKS, sql: whole(duplicatesSql()) })
+  return checks
 }
 
 /**
@@ -355,12 +393,8 @@ export function albumIssues(tracks: Array<{ album?: string | null; album_gain?: 
  * album gain (albumGainOf).
  */
 export function albumCheckFailsSql(policy: HealthPolicy, album = 'album', gain = 'album_gain'): string {
-  const parts: string[] = []
-  if (albumCheckOn(policy, ALBUM_GAIN_DIFFERS)) {
-    parts.push(`(COUNT(${gain}) > 0 AND (COUNT(DISTINCT ${gain}) > 1 OR COUNT(${gain}) < COUNT(*)))`)
-  }
-  if (parts.length === 0) return '0'
-  return `(COUNT(${album}) = COUNT(*) AND (${parts.join(' OR ')}))`
+  const parts = albumCheckSql(policy, album, gain).map(c => c.sql)
+  return parts.length === 0 ? '0' : `(${parts.join(' OR ')})`
 }
 
 /**
@@ -392,7 +426,7 @@ export interface HealthIssues {
 
 /** How many of these tracks fail each check, album checks included. */
 export function healthIssues(
-  tracks: Array<HealthRow & { albumartist?: string | null; artist?: string | null; album?: string | null; album_gain?: string | null }>,
+  tracks: Array<HealthRow & { path?: string; title?: string | null; tracknumber?: string | null; discnumber?: string | null; albumartist?: string | null; artist?: string | null; album?: string | null; album_gain?: string | null } & Partial<DuplicateKeys>>,
   policyOrTags: HealthPolicy | TagSettings,
 ): HealthIssues {
   const policy = asPolicy(policyOrTags)
@@ -414,8 +448,8 @@ export function healthIssues(
   for (const t of tracks) albums.set(albumIdentity(t), [...(albums.get(albumIdentity(t)) ?? []), t])
   for (const albumTracks of albums.values()) {
     if (albumTracks.every(t => t.album) && Object.values(policy.checks.album).some(c => c.enabled)) checked = true
-    const withGain = albumTracks.map(t => ({ album: t.album, album_gain: t.album_gain !== undefined ? t.album_gain : albumGainOf(JSON.parse(t.tags_json || '{}')) }))
-    for (const issue of albumIssues(withGain, policy)) add(issue, albumTracks.length)
+    const withGain = albumTracks.map(t => ({ ...t, album_gain: t.album_gain !== undefined ? t.album_gain : albumGainOf(JSON.parse(t.tags_json || '{}')) }))
+    for (const issue of albumIssues(withGain, policy)) add(issue, issue.tracks ?? albumTracks.length)
   }
   if (!checked) return { issues: [], total: 0 }
   const issues = [...counts.values()].filter(c => c.missing > 0).sort((a, b) => b.missing - a.missing)
@@ -448,6 +482,6 @@ export function healthCheckDefinitions() {
   return {
     art: ART_TYPES.map(({ key, label, pictureTypes, defaultPolicy }) => ({ key, label, pictureTypes, defaultPolicy })),
     integrity: INTEGRITY_CHECKS.map(c => ({ ...strip(c), stage: c.stage, probe: c.probe ?? null, severity: c.severity, cost: c.cost })),
-    album: ALBUM_CHECKS.map(strip),
+    album: ALBUM_CHECKS.map(c => ({ ...strip(c), cost: c.cost })),
   }
 }

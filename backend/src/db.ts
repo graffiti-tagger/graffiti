@@ -5,7 +5,8 @@ import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from
 import { formatKeysOf, getMappingRows, keyTablesFromRows, mergedInto } from './tagMappings.js'
 import { ensureEventTable } from './eventLog.js'
 import { withProbe, type ProbeId, type ProbeRecord } from './pipeline/integrityChecks.js'
-import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumCheckFailsSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthPolicy, type IssueKind } from './pipeline/health.js'
+import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumCheckFailsSql, albumCheckSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthPolicy, type IssueKind } from './pipeline/health.js'
+import { DUPLICATE_TRACKS, duplicateKeys, duplicateSets } from './pipeline/duplicates.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -121,6 +122,13 @@ function migrate(db: Database.Database): void {
   // When Graffiti first saw the track; never changed by writes or rescans
   try { db.exec(`ALTER TABLE tracks ADD COLUMN first_seen INTEGER`) } catch { /* already exists */ }
   fillFirstSeen(db)
+  // Keys of the duplicate tracks check (pipeline/duplicates.ts)
+  try {
+    db.exec(`ALTER TABLE tracks ADD COLUMN dup_number_key TEXT`)
+    db.exec(`ALTER TABLE tracks ADD COLUMN dup_name_key TEXT`)
+    db.exec(`ALTER TABLE tracks ADD COLUMN dup_audio_key TEXT`)
+  } catch { /* already exist */ }
+  fillDuplicateKeys(db)
   fillGridColumns(db)
   rereadTagsOnce(db)
 }
@@ -179,23 +187,29 @@ export interface TrackRow {
   integrity_json?: string | null
   /** Unix seconds when Graffiti first saw the track. Set on insert (now when not given), then never changed. */
   first_seen?: number | null
+  /** Written by upsertTrack: the duplicate tracks check's keys (pipeline/duplicates.ts). */
+  dup_number_key?: string | null
+  dup_name_key?: string | null
+  dup_audio_key?: string | null
 }
 
 /** Writes a track's row. integrity_json left out (or null) keeps the stored probe results. */
 export function upsertTrack(
   db: Database.Database,
-  track: Omit<TrackRow, 'id' | 'scanned_at' | 'grid_text' | 'grid_fold' | 'album_gain'>
+  track: Omit<TrackRow, 'id' | 'scanned_at' | 'grid_text' | 'grid_fold' | 'album_gain' | 'dup_number_key' | 'dup_name_key' | 'dup_audio_key'>
 ): void {
   db.prepare(`
     INSERT INTO tracks
       (path, format, file_size, file_mtime, file_birthtime, title, artist, albumartist,
        album, tracknumber, discnumber, date, genre, duration, tags_json,
-       health_score, has_cover_art, picture_types, has_folder_cover, album_gain, grid_text, grid_fold, integrity_json, first_seen)
+       health_score, has_cover_art, picture_types, has_folder_cover, album_gain, grid_text, grid_fold, integrity_json, first_seen,
+       dup_number_key, dup_name_key, dup_audio_key)
     VALUES
       (@path, @format, @file_size, @file_mtime, @file_birthtime, @title, @artist, @albumartist,
        @album, @tracknumber, @discnumber, @date, @genre, @duration, @tags_json,
        @health_score, @has_cover_art, @picture_types, @has_folder_cover, @album_gain, @grid_text, @grid_fold, @integrity_json,
-       COALESCE(@first_seen, unixepoch()))
+       COALESCE(@first_seen, unixepoch()),
+       @dup_number_key, @dup_name_key, @dup_audio_key)
     ON CONFLICT(path) DO UPDATE SET
       format         = excluded.format,
       file_size      = excluded.file_size,
@@ -220,8 +234,11 @@ export function upsertTrack(
       grid_fold      = excluded.grid_fold,
       integrity_json = COALESCE(excluded.integrity_json, tracks.integrity_json),
       first_seen     = COALESCE(tracks.first_seen, excluded.first_seen),
+      dup_number_key = excluded.dup_number_key,
+      dup_name_key   = excluded.dup_name_key,
+      dup_audio_key  = excluded.dup_audio_key,
       scanned_at     = unixepoch()
-  `).run({ picture_types: null, has_folder_cover: null, integrity_json: null, first_seen: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track) })
+  `).run({ picture_types: null, has_folder_cover: null, integrity_json: null, first_seen: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track), ...duplicateKeys(track) })
   listFileTags(db, track.tags_json)
 }
 
@@ -387,7 +404,7 @@ export interface UnhealthyAlbum {
   n_tracks: number
   /** Tracks with any embedded picture. */
   tracks_with_art: number
-  /** Each check the album fails: tracks failing it (for album checks, all its tracks). Most first. */
+  /** Each check the album fails: tracks failing it (for album checks, all its tracks; for duplicates, the copies). Most first. */
   issues: Array<{ key: string; kind: IssueKind; label?: string; count: number }>
 }
 
@@ -784,7 +801,7 @@ function unhealthyAlbumsSql(policy: HealthPolicy): string {
       MIN(health_score) AS health_score,
       COUNT(*) AS n_tracks,
       SUM(CASE WHEN has_cover_art = 1 THEN 1 ELSE 0 END) AS tracks_with_art,
-      ${albumCheckFailsSql(policy)} AS album_check_fails
+      ${albumCheckSql(policy).map((c, i) => `${c.sql} AS album_check_${i}`).join(',\n      ') || '0 AS album_check_none'}
     FROM tracks
     GROUP BY ${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}
     HAVING ${albumHasIssuesSql(policy)}`
@@ -792,7 +809,8 @@ function unhealthyAlbumsSql(policy: HealthPolicy): string {
 
 /** Albums with issues, lowest health first, with a count per failing check. */
 export function getUnhealthyAlbums(db: Database.Database, policy: HealthPolicy): UnhealthyAlbum[] {
-  const albums = db.prepare(`${unhealthyAlbumsSql(policy)} ORDER BY health_score ASC`).all() as Array<Omit<UnhealthyAlbum, 'issues'> & { album_check_fails: number }>
+  const albumChecks = albumCheckSql(policy).map(c => c.id)
+  const albums = db.prepare(`${unhealthyAlbumsSql(policy)} ORDER BY health_score ASC`).all() as Array<Omit<UnhealthyAlbum, 'issues'> & Record<string, unknown>>
   const tracks = db.prepare(`
     SELECT t.*, ${ALBUM_ARTIST_SQL} AS group_artist, ${ALBUM_TITLE_SQL} AS group_album FROM tracks AS t
     WHERE (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(policy)}))
@@ -809,12 +827,22 @@ export function getUnhealthyAlbums(db: Database.Database, policy: HealthPolicy):
       album.set(issue.key, c)
     }
   }
-  return albums.map(({ album_check_fails, ...a }) => {
+  const tracksOf = new Map<string, Array<TrackRow & { group_artist: string; group_album: string }>>()
+  for (const t of tracks) {
+    const k = keyOf(t.group_artist, t.group_album)
+    tracksOf.set(k, [...(tracksOf.get(k) ?? []), t])
+  }
+  return albums.map(row => {
+    const a = Object.fromEntries(Object.entries(row).filter(([k]) => !k.startsWith('album_check_'))) as Omit<UnhealthyAlbum, 'issues'>
     const byCheck = counts.get(keyOf(a.albumartist, a.album)) ?? new Map()
-    if (album_check_fails) {
-      // The only album check so far; others will each need their own column
-      byCheck.set('album_gain_differs', { kind: 'album_gain_differs', count: a.n_tracks })
-    }
+    albumChecks.forEach((id, i) => {
+      if (!row[`album_check_${i}`]) return
+      // Duplicates count the copies; other album checks the whole album
+      const count = id === DUPLICATE_TRACKS
+        ? duplicateSets(tracksOf.get(keyOf(a.albumartist, a.album)) ?? []).reduce((n, s) => n + s.paths.length, 0)
+        : a.n_tracks
+      byCheck.set(id, { kind: id, count })
+    })
     const issues = [...byCheck].map(([key, c]) => ({ key, kind: c.kind, ...issueLabel({ kind: c.kind, key }), count: c.count })).sort((x, y) => y.count - x.count)
     return { ...a, issues }
   })
@@ -971,6 +999,14 @@ function fillFirstSeen(db: Database.Database): void {
       WHERE first_seen IS NULL;
       DROP TABLE temp.first_events;`)
   })()
+}
+
+/** Writes the duplicate keys for tracks indexed before they existed. */
+function fillDuplicateKeys(db: Database.Database): void {
+  const rows = db.prepare('SELECT id, path, title, tracknumber, discnumber, tags_json FROM tracks WHERE dup_name_key IS NULL').all() as TrackRow[]
+  if (rows.length === 0) return
+  const update = db.prepare('UPDATE tracks SET dup_number_key = @dup_number_key, dup_name_key = @dup_name_key, dup_audio_key = @dup_audio_key WHERE id = @id')
+  db.transaction(() => { for (const row of rows) update.run({ id: row.id, ...duplicateKeys(row) }) })()
 }
 
 /** Writes grid_text and grid_fold for tracks indexed before they existed. */
@@ -1260,7 +1296,7 @@ const STATS_TABLE = `
   CREATE TEMP TABLE library_stats (
     pos INTEGER PRIMARY KEY, path TEXT, fmt TEXT, who TEXT, album TEXT, secs INTEGER, bytes INTEGER,
     genre TEXT, date TEXT, first_seen INTEGER, health_score INTEGER,
-    album_tag TEXT, album_gain TEXT
+    album_tag TEXT, album_gain TEXT, dup_number_key TEXT, dup_name_key TEXT, dup_audio_key TEXT
   );
   INSERT INTO library_stats
   SELECT ROW_NUMBER() OVER (ORDER BY ${LIBRARY_ORDER}),
@@ -1275,7 +1311,7 @@ const STATS_TABLE = `
       ELSE CAST(duration AS INTEGER) * 60
     END,
     COALESCE(file_size, 0), COALESCE(genre, ''), COALESCE(date, ''),
-    first_seen, health_score, album, album_gain
+    first_seen, health_score, album, album_gain, dup_number_key, dup_name_key, dup_audio_key
   FROM tracks;
   CREATE INDEX temp.library_stats_album ON library_stats (who, album, pos);`
 

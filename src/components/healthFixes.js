@@ -24,6 +24,10 @@ export const FIX_INFO = {
     title: 'Type in',
     text: 'MusicBrainz does not reliably give these tags, so a lookup would not fill them. Type them in.',
   },
+  duplicates: {
+    title: 'Duplicates',
+    text: 'Compare the copies side by side and pick the one to keep. The others are moved to the holding folder, or deleted, only after you confirm the list.',
+  },
   file: {
     title: 'Files',
     text: 'No tag fixes these: they are about the audio files. Re-check after replacing a file, or to confirm a hit.',
@@ -41,6 +45,7 @@ export const ACTION_LABEL = {
   spectrogram: 'Show spectrogram',
   review_match: 'Review the match…',
   open_library: 'Open in Library',
+  review_duplicates: 'Compare copies…',
 }
 
 // Shown per file, not as a button of the group

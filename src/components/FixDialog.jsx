@@ -5,6 +5,7 @@ import TagName, { tagHintId } from './TagName.jsx'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import { toast } from './Toast.jsx'
 import ArtDialog from '../views/library/ArtDialog.jsx'
+import DuplicatesDialog from './DuplicatesDialog.jsx'
 import { artTargets } from '../views/library/coverArt.js'
 import { spectrogramUrl } from '../data/health.js'
 import { SEVERITY_WORD } from './integrityRuns.js'
@@ -120,7 +121,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
   const [data, setData] = React.useState(null) // null = loading
   const [loadError, setLoadError] = React.useState(null)
   const [view, setView] = React.useState('fixes') // 'fixes' | 'musicbrainz'
-  const [opened, setOpened] = React.useState(null) // 'art' | 'find_release' | 'review_match'
+  const [opened, setOpened] = React.useState(null) // 'art' | 'find_release' | 'review_match' | 'review_duplicates'
   const [busy, setBusy] = React.useState(null) // the fix running
   const [busyJob, setBusyJob] = React.useState(null) // its job, for progress
   const [done, setDone] = React.useState({}) // fix → what was done
@@ -276,6 +277,10 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
       {opened === 'art' && (
         <ArtDialog albumObj={{ name: albumName ?? '', tracks: paths.map(path => ({ path })) }} targets={artTargets(issues)}
           onChanged={refreshLibrary}
+          onClose={() => { setOpened(null); changed() }} />
+      )}
+      {opened === 'review_duplicates' && (
+        <DuplicatesDialog paths={albumPaths?.length ? albumPaths : paths} onChanged={refreshLibrary}
           onClose={() => { setOpened(null); changed() }} />
       )}
       {(opened === 'find_release' || opened === 'review_match') && (

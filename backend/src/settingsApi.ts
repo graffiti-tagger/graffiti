@@ -22,6 +22,19 @@ export function redactSettings(config: Config): RedactedConfig {
   return { ...config, musicbrainz: mb }
 }
 
+/**
+ * Why a duplicates folder can't be saved, or null. It is a path inside the
+ * library, whose first folder starts with a dot so scans skip it.
+ */
+export function duplicatesFolderProblem(value: unknown): string | null {
+  if (typeof value !== 'string' || value.trim() === '') return 'duplicatesFolder must be a folder name'
+  if (/[\0\r\n]/.test(value) || path.isAbsolute(value) || value.includes('\\')) return 'duplicatesFolder must be a path inside the library, like .graffiti-duplicates'
+  const parts = value.split('/').filter(Boolean)
+  if (parts.some(p => p === '.' || p === '..')) return 'duplicatesFolder must not contain . or .. folders'
+  if (!parts[0].startsWith('.')) return 'duplicatesFolder must start with a dot (like .graffiti-duplicates), so library scans skip it'
+  return null
+}
+
 const BARE_COMMAND = /^[A-Za-z0-9_][A-Za-z0-9._+-]*$/
 
 /** Why `bins` can't be saved, or null. Each value must be a bare command name or an absolute path. */
@@ -61,6 +74,11 @@ export function settingsFromUpdate(body: unknown, stored: Config): Config {
   }
   if (update.coverArtSize !== undefined && !['original', '1200', '500'].includes(update.coverArtSize)) {
     throw new SettingsError('coverArtSize must be original, 1200 or 500')
+  }
+
+  if (update.duplicatesFolder !== undefined) {
+    const problem = duplicatesFolderProblem(update.duplicatesFolder)
+    if (problem) throw new SettingsError(problem)
   }
 
   const checksProblem = healthChecksProblem(update.healthChecks)
