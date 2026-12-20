@@ -3,7 +3,7 @@
 import type { FastifyPluginAsync } from 'fastify'
 import path from 'path'
 import { configReadError, type Config } from '../config.js'
-import { getAllTracks, getLibraryTree, getUnhealthyAlbums, getTrackByPath, queryTracks, getLibraryStats, getUnhealthyAlbumTracks, getTrackAlbums, getHealthSummary } from '../db.js'
+import { getAllTracks, getLibraryTree, getUnhealthyAlbums, getTrackByPath, queryTracks, libraryValues, getLibraryStats, getUnhealthyAlbumTracks, getTrackAlbums, getHealthSummary, CONDITION_OPS, type TrackCondition } from '../db.js'
 import { deleteLibraryFiles } from '../libraryDelete.js'
 import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
@@ -30,7 +30,15 @@ const tracksQuery = object({
   filters: queryText,
   exact: queryText,
   empty: queryText,
+  where: queryText,
+  search: { type: 'string', maxLength: 1024 },
 })
+
+const valuesQuery = object({
+  key: { type: 'string', minLength: 1, maxLength: 256 },
+  q: { type: 'string', maxLength: 1024 },
+  limit: digits,
+}, ['key'])
 
 const movesBody = object({
   moves: {
@@ -49,6 +57,23 @@ function parseMap(raw?: string): Record<string, string> {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
     return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v ?? '')]))
   } catch { return {} }
+}
+
+/** The Grid's conditions (a JSON list) from a query string value, or an error message. */
+export function parseConditions(raw?: string): TrackCondition[] | string {
+  if (!raw) return []
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { parsed = null }
+  if (!Array.isArray(parsed)) return 'where must be a JSON list of conditions'
+  const out: TrackCondition[] = []
+  for (const c of parsed) {
+    if (!c || typeof c !== 'object') return 'where must be a JSON list of conditions'
+    const { key, op, value } = c as Record<string, unknown>
+    if (!CONDITION_OPS.includes(op as TrackCondition['op'])) return `unknown match "${String(op)}"`
+    if (op !== 'unhealthy' && (typeof key !== 'string' || key === '')) return `the "${String(op)}" match needs a tag`
+    out.push({ key: typeof key === 'string' ? key : '', op: op as TrackCondition['op'], value: value == null ? '' : String(value) })
+  }
+  return out
 }
 
 export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, deps) => {
@@ -108,8 +133,10 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   app.get<{ Querystring: {
     limit?: string; offset?: string
     sortKey?: string; sortDir?: 'asc' | 'desc'
-    filters?: string; exact?: string; empty?: string
-  } }>('/api/library/tracks', { schema: { querystring: tracksQuery } }, async req => {
+    filters?: string; exact?: string; empty?: string; where?: string; search?: string
+  } }>('/api/library/tracks', { schema: { querystring: tracksQuery } }, async (req, reply) => {
+    const conditions = parseConditions(req.query.where)
+    if (typeof conditions === 'string') { reply.code(400); return { error: conditions } }
     const config = await deps.config()
     // Pagination is opt-in: when `limit` is omitted, return all (filtered) tracks
     const limit = req.query.limit ? Math.min(Number(req.query.limit), 1000) : null
@@ -123,9 +150,16 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     const sortDir = req.query.sortDir ?? 'asc'
     // Filter/sort across the full library so totals and page counts match the
     // filtered result set rather than a single page.
-    const { rows, total } = queryTracks(deps.db(), { filters, exact, emptyOnly, sortKey, sortDir, limit, offset })
+    const { rows, total } = queryTracks(deps.db(), { conditions, search: req.query.search, filters, exact, emptyOnly, sortKey, sortDir, limit, offset })
     return { libraryPath: config.libraryPath, tracks: rows, total, limit, offset }
   })
+
+  // A tag's values in the library with their track counts (Grid filter panel and cell suggestions)
+  app.get<{ Querystring: { key: string; q?: string; limit?: string } }>('/api/library/values', {
+    schema: { querystring: valuesQuery },
+  }, async req => ({
+    values: libraryValues(deps.db(), { key: req.query.key, q: req.query.q, limit: req.query.limit ? Number(req.query.limit) : undefined }),
+  }))
 
   app.get('/api/library/tree', async () => getLibraryTree(deps.db()))
 
