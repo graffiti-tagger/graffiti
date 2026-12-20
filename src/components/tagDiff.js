@@ -26,6 +26,12 @@ function changes(file) {
     .map(([key, value]) => ({ key, current: text(file.current?.[key]), proposed: text(value) }))
 }
 
+/** The files with only these tags proposed (a lookup only to find the release ID). */
+export function limitToKeys(files, keys) {
+  const wanted = new Set(keys)
+  return files.map(f => ({ ...f, proposed: Object.fromEntries(Object.entries(f.proposed ?? {}).filter(([k]) => wanted.has(k))) }))
+}
+
 /**
  * Only the tags that change. A change that is the same for every file (same
  * old and new value) is listed once under `album`; the rest per file.

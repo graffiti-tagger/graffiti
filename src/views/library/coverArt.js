@@ -45,7 +45,7 @@ export function releaseIdsFrom(tagsList) {
  */
 export function archiveSections(candidates, ids) {
   if (!ids?.releaseId && !ids?.releaseGroupId) {
-    return [{ kind: 'no-ids', note: 'The tracks have no MusicBrainz release ID, so the Cover Art Archive can\'t be searched. Refetch the album from MusicBrainz first, or use an image you have.', images: [] }]
+    return [{ kind: 'no-ids', note: 'The tracks have no MusicBrainz release ID, so the Cover Art Archive can\'t be searched. Use an image you have, or find the release on MusicBrainz first (only its ID is needed).', images: [] }]
   }
   if (!candidates) return []
   const sections = []

@@ -422,33 +422,7 @@ export function healthIssues(
   return { issues, total: tracks.length }
 }
 
-/** A short hint on how to fix an issue. */
-export function issueHint(issue: { kind: IssueKind; key: string }): string {
-  switch (issue.kind) {
-    case 'missing_tag':
-      return issue.key.startsWith('rg_') ? 'Run ReplayGain (rsgain) on the album.' : 'Refetch from MusicBrainz or edit the tag.'
-    case 'missing_art':
-      return issue.key === COVER_ART ? 'Refetch to download the cover, or add an image.' : 'Add an image of this type to the file.'
-    case 'album_gain_differs':
-      return 'Run ReplayGain (rsgain) on the whole album.'
-    default:
-      return INTEGRITY_HINTS[issue.kind] ?? 'Check the file, then replace or re-rip it.'
-  }
-}
-
-const INTEGRITY_HINTS: Record<string, string> = {
-  track_length: 'The file may be damaged or cut short: check it, then replace or re-rip it.',
-  decode: 'The file is damaged: replace or re-rip it.',
-  length_mismatch: 'The file is probably cut short: replace or re-rip it.',
-  m4a_structure: 'The file is damaged or cut short: replace or re-rip it.',
-  mp3_crc: 'Listen to it. If it was not run through mp3gain or a similar tool, replace it.',
-  flac_md5: 'Re-encode with flac to add an MD5 (flac -f --keep-foreign-metadata), or re-rip.',
-  silent: 'Listen to it: a silent track may be intended (a hidden track), or a failed rip.',
-  fake_24bit: 'The file holds 16-bit audio: a 16-bit copy loses nothing.',
-  fake_lossless: 'Show its spectrogram. If the cutoff is there, look for a true lossless source.',
-  acoustid_recording: 'Check the recording ID: refetch the album, or fix the tag. If the tag is right, the audio may be another recording.',
-  musicbrainz_length: 'Check that the release matches. A much shorter file may be cut short.',
-}
+// How to fix each issue: healthFixes.ts
 
 /** { label } for art (with the picture type to embed) and checks (and severity for integrity checks); {} for tags, which the UI names (their names can be changed). */
 export function issueLabel(issue: { kind: IssueKind; key: string }): { label?: string; severity?: Severity; pictureType?: number } {

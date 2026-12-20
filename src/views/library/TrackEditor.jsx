@@ -20,7 +20,7 @@ const NUMBER_KEYS = new Set(['tracknumber', 'tracktotal', 'discnumber', 'disctot
  * One track's tags, read from the file. The useful tags first, the rest
  * under More tags; Save (in the bar at the bottom) writes the changed tags.
  */
-export default function TrackEditor({ artist, album, track, albumNode, trackIndex, trackCount, libraryPath, tagSettings, isMobile, onOpenAlbum, onSaved, onDeleted }) {
+export default function TrackEditor({ artist, album, track, albumPaths, albumNode, trackIndex, trackCount, libraryPath, tagSettings, isMobile, onOpenAlbum, onSaved, onDeleted }) {
   const [fileTags, setFileTags] = React.useState(null)
   const [loadError, setLoadError] = React.useState(null)
   const [revision, setRevision] = React.useState(0)
@@ -116,7 +116,7 @@ export default function TrackEditor({ artist, album, track, albumNode, trackInde
   const anyMoreChanged = more.some(k => changed.includes(k))
   const showMore = moreOpen || anyMoreChanged
   const menu = [
-    { label: 'Fix missing tags…', onSelect: () => setDialog('fix') },
+    { label: 'Fix issues…', onSelect: () => setDialog('fix') },
     { label: 'Re-read tags from the file', onSelect: () => setRevision(r => r + 1) },
   ]
   const dialogs = (
@@ -126,7 +126,9 @@ export default function TrackEditor({ artist, album, track, albumNode, trackInde
           onClose={() => setDialog(null)} onApplied={() => { setRevision(r => r + 1); onSaved?.({}) }} />
       )}
       {dialog === 'fix' && (
-        <FixDialog paths={[track.path]} scope="track" albumName={album} onClose={() => { setDialog(null); setRevision(r => r + 1); onSaved?.({}) }} />
+        <FixDialog paths={[track.path]} scope="track" albumName={album} artist={artist} albumPaths={albumPaths}
+          onEditTags={() => { setDialog(null); setRevision(r => r + 1) }}
+          onClose={() => { setDialog(null); setRevision(r => r + 1); onSaved?.({}) }} />
       )}
       {dialog === 'delete' && (
         <DeleteDialog sel={{ kind: 'track', artist, album, title: track.title }} paths={[track.path]}
@@ -177,7 +179,7 @@ export default function TrackEditor({ artist, album, track, albumNode, trackInde
             <button className="btn" style={{ flex: 1 }} onClick={() => setDialog('refetch')}>Refetch</button>
             <button className="btn danger" style={{ flex: 1 }} onClick={() => setDialog('delete')}>Delete…</button>
           </div>
-          <button className="btn ghost" onClick={() => setDialog('fix')}>Fix missing tags…</button>
+          <button className="btn ghost" onClick={() => setDialog('fix')}>Fix issues…</button>
         </div>
         {bar}
         {dialogs}

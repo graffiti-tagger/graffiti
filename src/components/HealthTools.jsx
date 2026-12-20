@@ -143,8 +143,10 @@ function RemoveIgnoredTagsTool({ ignoredCount }) {
   )
 }
 
-export default function HealthTools({ unhealthyPaths, albumsWithIssues, ignoredCount, onChanged }) {
-  const [refetchPaths, setRefetchPaths] = React.useState(null)
+// refetchPaths, refetchAlbums: the albums with an issue a MusicBrainz lookup
+// fills (healthFixes.ts); counting: their issues are still being loaded.
+export default function HealthTools({ refetchPaths, refetchAlbums, counting, ignoredCount, onChanged }) {
+  const [refetchOpen, setRefetchOpen] = React.useState(null)
   const [auditOpen, setAuditOpen] = React.useState(false)
   const [pathReviewOpen, setPathReviewOpen] = React.useState(false)
 
@@ -152,11 +154,14 @@ export default function HealthTools({ unhealthyPaths, albumsWithIssues, ignoredC
     <>
       <Tool
         title="Refetch unhealthy albums"
-        desc={albumsWithIssues
-          ? `Look up the ${albumsWithIssues} album${albumsWithIssues !== 1 ? 's' : ''} with issues on MusicBrainz. You see every change before it is written.`
-          : 'No albums with issues to look up.'}
+        desc={<>
+          {refetchAlbums
+            ? `Look up on MusicBrainz the ${refetchAlbums} album${refetchAlbums !== 1 ? 's' : ''} with tags it can fill (IDs, titles, dates, track numbers…). You see every change before it is written.`
+            : counting ? 'Counting the albums MusicBrainz can fix…' : 'No album has tags MusicBrainz can fill.'}
+          {' '}Albums whose only issues are art, ReplayGain, tags MusicBrainz doesn't give, or file checks are left out: their own fix is on each album.
+        </>}
       >
-        <button className="btn sm" disabled={!unhealthyPaths.length} onClick={() => setRefetchPaths(unhealthyPaths)}>Refetch…</button>
+        <button className="btn sm" disabled={counting || !refetchPaths.length} onClick={() => setRefetchOpen(refetchPaths)}>Refetch…</button>
       </Tool>
       <ReplayGainTool />
       <Tool title="Tag audit" desc="Compare the tags in your files with the library database, and repair files that differ.">
@@ -167,7 +172,7 @@ export default function HealthTools({ unhealthyPaths, albumsWithIssues, ignoredC
         <button className="btn sm" onClick={() => setPathReviewOpen(true)}>Review…</button>
       </Tool>
 
-      {refetchPaths && <BatchRefetchDialog paths={refetchPaths} onClose={() => setRefetchPaths(null)} onComplete={onChanged} />}
+      {refetchOpen && <BatchRefetchDialog paths={refetchOpen} onClose={() => setRefetchOpen(null)} onComplete={onChanged} />}
       {auditOpen && <TagAuditDialog onClose={() => setAuditOpen(false)} onComplete={onChanged} />}
       {pathReviewOpen && <PathReviewDialog onClose={() => setPathReviewOpen(false)} onComplete={onChanged} />}
     </>

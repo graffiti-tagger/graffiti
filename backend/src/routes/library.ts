@@ -8,7 +8,9 @@ import { deleteLibraryFiles } from '../libraryDelete.js'
 import { libraryArtists, artistAlbums, albumTracks, artistFiles, searchTree } from '../libraryTree.js'
 import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
-import { healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, issueHint, storedTrackHealth } from '../pipeline/health.js'
+import { healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, storedTrackHealth } from '../pipeline/health.js'
+import { fixGroups, issueActions, issueFix, issueHint } from '../pipeline/healthFixes.js'
+import { fileIdentifiers } from '../pipeline/process.js'
 import { latestJob, getJob } from '../jobs.js'
 import { refreshFolderCovers } from '../scanner.js'
 import type { startScan } from '../jobKinds.js'
@@ -309,7 +311,8 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
 
   // Health breakdown: for a set of paths, each failing check (missing tag,
   // missing art, integrity checks, album gain differs) with how many tracks
-  // fail it, a label and a fix hint; and each track's integrity hits. Read
+  // fail it, a label, its fix (healthFixes.ts) and a hint; the issues
+  // grouped by fix; and each track's integrity hits. Read
   // from the index only, so not confined to the library folder.
   app.post<{ Body: { paths: string[] } }>('/api/library/health-issues', {
     schema: { body: object({ paths: optionalPathList }, ['paths']) },
@@ -322,8 +325,19 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     // Integrity hits by track, with what is wrong: the file is the thing to fix
     const tracks = rows.flatMap(row => storedTrackHealth(row, policy).issues
       .filter(i => i.detail !== undefined)
-      .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), detail: i.detail })))
-    return { total, issues: issues.map(i => ({ ...i, ...issueLabel(i), hint: issueHint(i) })), tracks }
+      .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), detail: i.detail, actions: issueActions(i) })))
+    // The art step needs a release ID for the Cover Art Archive
+    const hasReleaseId = rows.some(row => {
+      const ids = fileIdentifiers(JSON.parse(row.tags_json || '{}'))
+      return ids.releaseIds.length > 0 || ids.releaseGroupIds.length > 0
+    })
+    return {
+      total,
+      issues: issues.map(i => ({ ...i, ...issueLabel(i), fix: issueFix(i), actions: issueActions(i), hint: issueHint(i) })),
+      fixes: fixGroups(issues, { hasReleaseId }),
+      hasReleaseId,
+      tracks,
+    }
   })
 
   // Only files inside the library are deleted; deleteLibraryFiles refuses the rest

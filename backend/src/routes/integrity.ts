@@ -2,13 +2,14 @@
 // check and how long it should take, starting one, and a file's spectrogram.
 // Cancelling and progress go through the job routes (routes/jobs.ts).
 import type { FastifyPluginAsync } from 'fastify'
-import { RUN_IDS, runPlan, startIntegrityRun, RunRefusedError, type RunId } from '../pipeline/integrityRuns.js'
+import { RUN_IDS, recheckTracks, runPlan, startIntegrityRun, RunRefusedError, type RunId } from '../pipeline/integrityRuns.js'
+import { INTEGRITY_CHECKS } from '../pipeline/integrityChecks.js'
 import { spectrogramPng } from '../pipeline/spectrum.js'
-import type { CoreDeps } from './types.js'
+import type { CoreDeps, TagIoDeps } from './types.js'
 import { conflictReply } from './sse.js'
-import { object, pathString } from './schemas.js'
+import { object, pathList, pathString } from './schemas.js'
 
-export interface IntegrityRouteDeps extends CoreDeps {
+export interface IntegrityRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFile'> {
   startIntegrityRun: typeof startIntegrityRun
   spectrogram: (filePath: string, ffmpegBin: string) => Promise<Buffer>
 }
@@ -36,6 +37,20 @@ export const integrityRoutes: FastifyPluginAsync<IntegrityRouteDeps> = async (ap
       if (err instanceof RunRefusedError) { reply.code(409); return { error: err.message } }
       return conflictReply(err, reply)
     }
+  })
+
+  // Runs checks again on some tracks (the Fix dialog's Re-check): the
+  // tracks that fail them, after the file was replaced or to confirm a hit
+  app.post<{ Body: { paths: string[]; checks: string[] } }>('/api/integrity/recheck', {
+    schema: {
+      body: object({
+        paths: pathList,
+        checks: { type: 'array', minItems: 1, maxItems: INTEGRITY_CHECKS.length, items: { type: 'string', enum: INTEGRITY_CHECKS.map(c => c.id) } },
+      }, ['paths', 'checks']),
+    },
+  }, async req => {
+    await deps.guardPaths(req.body.paths)
+    return recheckTracks(req.body.paths, req.body.checks, await deps.config(), deps.rescanFile)
   })
 
   // A spectrogram (PNG) of a library or inbox file, for fake lossless hits

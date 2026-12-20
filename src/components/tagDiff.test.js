@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { sameTagValue, buildTagDiff, rowId, initialOptOuts, toggleRows, writesFor, prefsFor, diffRowIds } from './tagDiff.js'
+import { sameTagValue, buildTagDiff, rowId, initialOptOuts, toggleRows, writesFor, prefsFor, diffRowIds, limitToKeys } from './tagDiff.js'
 
 const files = [
   {
@@ -90,4 +90,12 @@ test('choices are saved: unticked tags are kept next time, written ones are clea
   assert.deepEqual(prefsToSet, [{ path: '/m/01.flac', tagKey: 'title' }])
   assert.equal(prefsToClear.length, 6)
   assert.ok(prefsToClear.some(p => p.path === '/m/02.flac' && p.tagKey === 'album'))
+})
+
+test('limitToKeys: only these tags are proposed, so only they can be written', () => {
+  const files = [{ path: '/a', current: { album: 'x' }, proposed: { album: 'Y', musicbrainz_releaseid: 'r1', title: 'T' } }]
+  const diff = buildTagDiff(limitToKeys(files, ['musicbrainz_releaseid']))
+  assert.deepEqual(diff.tracks.flatMap(t => t.rows.map(r => r.key)), ['musicbrainz_releaseid'])
+  assert.equal(diff.count, 1)
+  assert.deepEqual(files[0].proposed.album, 'Y')
 })
