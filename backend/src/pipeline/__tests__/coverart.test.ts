@@ -1,40 +1,45 @@
-import { describe, test, expect, vi, afterEach } from 'vitest'
+import { describe, test, mock, afterEach } from 'node:test'
+import assert from 'node:assert/strict'
 import { fetchCoverArt } from '../coverart.js'
 
 const RID = '11111111-2222-3333-4444-555555555555'
 const GID = '66666666-7777-8888-9999-aaaaaaaaaaaa'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => mock.restoreAll())
 
 describe('fetchCoverArt', () => {
   test('returns release art', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(Buffer.from([1, 2, 3]), { headers: { 'content-type': 'image/png' } })))
+    mock.method(globalThis, 'fetch', async () => new Response(Buffer.from([1, 2, 3]), { headers: { 'content-type': 'image/png' } }))
     const r = await fetchCoverArt({ releaseId: RID })
-    expect(r?.mimeType).toBe('image/png')
-    expect(r?.source).toBe('release')
+    assert.equal(r?.mimeType, 'image/png')
+    assert.equal(r?.source, 'release')
   })
 
   test('falls back to release group on 404', async () => {
-    const f = vi.fn()
-      .mockResolvedValueOnce(new Response('', { status: 404 }))
-      .mockResolvedValueOnce(new Response(Buffer.from([1]), { headers: { 'content-type': 'image/jpeg' } }))
-    vi.stubGlobal('fetch', f)
+    const responses = [
+      new Response('', { status: 404 }),
+      new Response(Buffer.from([1]), { headers: { 'content-type': 'image/jpeg' } }),
+    ]
+    mock.method(globalThis, 'fetch', async () => responses.shift())
     const r = await fetchCoverArt({ releaseId: RID, releaseGroupId: GID })
-    expect(r?.source).toBe('release-group')
+    assert.equal(r?.source, 'release-group')
   })
 
   test('ignores invalid ids', async () => {
-    const f = vi.fn()
-    vi.stubGlobal('fetch', f)
-    expect(await fetchCoverArt({ releaseId: '../x' })).toBeNull()
-    expect(f).not.toHaveBeenCalled()
+    const f = mock.method(globalThis, 'fetch', async () => new Response(''))
+    assert.equal(await fetchCoverArt({ releaseId: '../x' }), null)
+    assert.equal(f.mock.callCount(), 0)
   })
 
-  test('gives up on a download that stalls', async () => {
+  test('gives up on a download that stalls', { timeout: 2000 }, async t => {
+    // The time limit (AbortSignal.timeout) doesn't keep the process alive,
+    // and nothing else would while the fake request waits.
+    const keepAlive = setInterval(() => {}, 1000)
+    t.after(() => clearInterval(keepAlive))
     // A request that never answers unless it is aborted
-    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
+    mock.method(globalThis, 'fetch', (_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
       init?.signal?.addEventListener('abort', () => reject(init.signal!.reason))
-    })))
-    await expect(fetchCoverArt({ releaseId: RID }, '-1200', 50)).rejects.toThrow()
-  }, 2000)
+    }))
+    await assert.rejects(fetchCoverArt({ releaseId: RID }, '-1200', 50))
+  })
 })

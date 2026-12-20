@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BINS, hasBin, makeSilentFlac, makeSilentMp3 } from './helpers.js'
+import { BINS, fpcalcProblem, hasBin, makeSilentFlac, makeSilentMp3 } from './helpers.js'
 import { generateFingerprint } from '../fingerprint.js'
 
 // fpcalc requires >7 seconds of audio to produce a non-empty fingerprint.
@@ -14,8 +14,9 @@ before(async () => { tmpDir = await mkdtemp(join(tmpdir(), 'gt-fp-test-')) })
 after(async () => { await rm(tmpDir, { recursive: true, force: true }) })
 
 describe('generateFingerprint', () => {
-  test('returns a fingerprint string and duration for a FLAC file', async () => {
-    if (!(await hasBin(BINS.fpcalc)) || !(await hasBin(BINS.ffmpeg))) return
+  test('returns a fingerprint string and duration for a FLAC file', async t => {
+    const problem = await fpcalcProblem()
+    if (problem) return t.skip(problem)
     const f = join(tmpDir, 'fp.flac')
     await makeSilentFlac(f, FPCALC_MIN_SECS)
     const result = await generateFingerprint(f, BINS.fpcalc)
@@ -25,8 +26,9 @@ describe('generateFingerprint', () => {
       `duration should be > 0, got: ${result.duration}`)
   })
 
-  test('returns a fingerprint for an MP3 file', async () => {
-    if (!(await hasBin(BINS.fpcalc)) || !(await hasBin(BINS.ffmpeg))) return
+  test('returns a fingerprint for an MP3 file', async t => {
+    const problem = await fpcalcProblem()
+    if (problem) return t.skip(problem)
     const f = join(tmpDir, 'fp.mp3')
     await makeSilentMp3(f, FPCALC_MIN_SECS)
     const result = await generateFingerprint(f, BINS.fpcalc)
@@ -34,8 +36,9 @@ describe('generateFingerprint', () => {
     assert.ok(result.duration > 0)
   })
 
-  test('two identical source files produce the same fingerprint', async () => {
-    if (!(await hasBin(BINS.fpcalc)) || !(await hasBin(BINS.ffmpeg))) return
+  test('two identical source files produce the same fingerprint', async t => {
+    const problem = await fpcalcProblem()
+    if (problem) return t.skip(problem)
     const f1 = join(tmpDir, 'same1.flac')
     const f2 = join(tmpDir, 'same2.flac')
     // Both are 440Hz sine, same duration → same audio content
@@ -46,15 +49,15 @@ describe('generateFingerprint', () => {
     assert.equal(r1.fingerprint, r2.fingerprint)
   })
 
-  test('throws when fpcalc binary does not exist', async () => {
-    if (!(await hasBin(BINS.ffmpeg))) return
+  test('throws when fpcalc binary does not exist', async t => {
+    if (!(await hasBin(BINS.ffmpeg))) return t.skip('ffmpeg not found')
     const f = join(tmpDir, 'err.flac')
     await makeSilentFlac(f, FPCALC_MIN_SECS)
     await assert.rejects(() => generateFingerprint(f, '/nonexistent/fpcalc'))
   })
 
-  test('throws when file does not exist', async () => {
-    if (!(await hasBin(BINS.fpcalc))) return
+  test('throws when file does not exist', async t => {
+    if (!(await hasBin(BINS.fpcalc))) return t.skip('fpcalc not found')
     await assert.rejects(() => generateFingerprint('/nonexistent/track.flac', BINS.fpcalc))
   })
 })

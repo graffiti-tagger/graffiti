@@ -7,6 +7,20 @@ import { newlySymlinked } from './inboxList.js'
 
 export const WATCH_INTERVAL_MS = 15_000
 
+/** A timer handle: Node's, or a test clock's. */
+export interface WatchTimer { unref?(): unknown }
+
+/** How the watcher schedules its polls. Tests pass a fake clock. */
+export interface WatchTimers {
+  setTimeout(fn: () => Promise<void>, ms: number): WatchTimer
+  clearTimeout(timer: WatchTimer | undefined): void
+}
+
+const realTimers: WatchTimers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: timer => clearTimeout(timer as ReturnType<typeof setTimeout> | undefined),
+}
+
 export function intervalMsFor(cfg: Pick<Config, 'watchIntervalSec'>): number {
   const sec = Number(cfg.watchIntervalSec)
   if (!Number.isFinite(sec) || sec <= 0) return WATCH_INTERVAL_MS
@@ -63,6 +77,7 @@ export function startInboxWatcher(
   onWatching: (watching: boolean, inboxPath: string) => void = () => {},
   /** Called once with audio files that are symlinks to outside the library and inbox; they are left alone. */
   onSymlinked: (paths: string[]) => void = () => {},
+  timers: WatchTimers = realTimers,
 ): () => void {
   const pending = new Map<string, string>() // path -> signature last seen
   const handled = new Set<string>()          // paths already handed over
@@ -71,7 +86,7 @@ export function startInboxWatcher(
   let watchingPath: string | null = null
 
   let stopped = false
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let timer: WatchTimer | undefined
 
   const tick = async () => {
     let delay = WATCH_INTERVAL_MS
@@ -121,16 +136,16 @@ export function startInboxWatcher(
       warn('inbox-watch: processing failed', (e as Error).message)
     } finally {
       if (!stopped) {
-        timer = setTimeout(tick, delay)
+        timer = timers.setTimeout(tick, delay)
         timer.unref?.()
       }
     }
   }
-  timer = setTimeout(tick, 0)
+  timer = timers.setTimeout(tick, 0)
   timer.unref?.()
   return () => {
     stopped = true
-    clearTimeout(timer)
+    timers.clearTimeout(timer)
     if (watchingPath) onWatching(false, watchingPath)
     watchingPath = null
   }
