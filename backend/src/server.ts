@@ -6,6 +6,8 @@ import { fileURLToPath } from 'url'
 import { readConfig } from './config.js'
 import { getVersion } from './version.js'
 import { initDrivers } from './drivers/index.js'
+import { getDb } from './db.js'
+import { applyStoredMappings } from './tagMappings.js'
 import { SUPPORTED_FORMATS_TEXT } from './audioFormats.js'
 import { startBatchJob, waitForBatchJob } from './batch.js'
 import { startInboxWatcher } from './watcher.js'
@@ -23,6 +25,8 @@ async function start() {
   const ownershipProblems = applyPuidPgid()
   const config = await readConfig()
   initDrivers(config.bins)
+  // The user's per-format tag names (Settings → Tags, "Same tag as…")
+  applyStoredMappings(getDb())
   setLogLevel(config.logLevel)
   log.info('system', `Graffiti ${getVersion()} started`, { details: {
     uid: process.getuid?.(), gid: process.getgid?.(), groups: process.getgroups?.(),

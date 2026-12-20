@@ -1,4 +1,5 @@
-import { canonicalKey, customName, id3Spec, mp4Spec, otherName, vorbisNames, type Id3Spec, type Mp4Spec } from './drivers/standardTags.js'
+import { canonicalKey, customName, otherName, type Id3Spec, type Mp4Spec } from './drivers/standardTags.js'
+import { BUILT_IN_KEY_TABLES, type KeyTables } from './drivers/keyTables.js'
 import { logicalTagKey } from './tagKeys.js'
 
 // The name a tag has inside each kind of file, for showing next to its
@@ -39,17 +40,19 @@ function mp4Name(spec: Mp4Spec): string {
 }
 
 /**
- * Where a tag is stored in FLAC/OGG, MP3 and M4A files. A custom tag is
- * stored under its own name in upper case, as a TXXX frame or a freeform atom.
+ * Where a tag is stored in FLAC/OGG, MP3 and M4A files, with these key
+ * tables (the built-in ones, or those with the user's per-format keys). A
+ * custom tag is stored under its own name in upper case, as a TXXX frame or
+ * a freeform atom.
  */
-export function tagStorage(key: string): TagStorage[] {
+export function tagStorage(key: string, tables: KeyTables = BUILT_IN_KEY_TABLES): TagStorage[] {
   const name = customName(key)
   // A "name:" key is the name the tag has in the file it was found in: a
   // Vorbis comment, a TXXX or other ID3 frame, or an M4A atom
   if (otherName(key) !== undefined) return [{ format: 'file', formats: 'In the file', name }]
-  const id3 = id3Spec(key)
-  const mp4 = mp4Spec(key)
-  const vorbis = vorbisNames(key)?.[0]
+  const id3 = tables.id3.spec(key)
+  const mp4 = tables.mp4.spec(key)
+  const vorbis = tables.vorbis.spec(key)?.[0]
   return [
     { format: 'vorbis', formats: FORMATS.vorbis, name: vorbis ?? name },
     { format: 'id3', formats: FORMATS.id3, name: id3 ? id3Name(id3) : `TXXX:${name}` },
@@ -62,11 +65,11 @@ export function tagStorage(key: string): TagStorage[] {
  * file as MUSICBRAINZ_RECORDINGID), the logical key of the standard field
  * that name stands for. Undefined for every other key.
  */
-export function alternateOf(key: string): string | undefined {
+export function alternateOf(key: string, tables: KeyTables = BUILT_IN_KEY_TABLES): string | undefined {
   const name = otherName(key)
   if (!name) return undefined
   const canonical = canonicalKey(name)
-  if (!id3Spec(canonical) && !mp4Spec(canonical) && !vorbisNames(canonical)) return undefined
+  if (!tables.id3.spec(canonical) && !tables.mp4.spec(canonical) && !tables.vorbis.spec(canonical)) return undefined
   return logicalTagKey(canonical)
 }
 

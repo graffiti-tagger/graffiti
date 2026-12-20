@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac, makeSilentM4a, makeSilentMp3, makeSilentOgg } from './helpers.js'
 import { BaseTagDriver, type FileInfo, type TagMap } from '../drivers/ITagDriver.js'
-import { initDrivers, TagDrivers } from '../drivers/index.js'
+import { BUILT_IN_KEY_TABLES, initDrivers, TagDrivers } from '../drivers/index.js'
+import { buildKeyTables } from '../drivers/keyTables.js'
 import { getDb } from '../db.js'
 import { queryEvents } from '../eventLog.js'
 import { removeTags, updateTags } from '../tagWriter.js'
@@ -174,6 +175,35 @@ test('writing back every tag a file has leaves it byte for byte the same, in eve
     await drivers.writeTags(file, { title: 'Song', artist: 'Artist', tracknumber: '3', tracktotal: '12', mycustom: 'x' })
     const bytes = await readFile(file)
     const result = await updateTags(file, await drivers.readTags(file), { source: 'tags', reason: 'Tags written' })
+    assert.deepEqual(result.changes, [], ext)
+    assert.deepEqual(await readFile(file), bytes, ext)
+  }
+})
+
+test('with per-format keys, writing back every tag a file has leaves it byte for byte the same', async t => {
+  if (!(await hasBin(BINS.ffmpeg))) return t.skip('ffmpeg required')
+  const bins = { metaflac: BINS.metaflac, vorbiscomment: BINS.vorbiscomment, AtomicParsley: BINS.AtomicParsley }
+  const keyTables = buildKeyTables(BUILT_IN_KEY_TABLES, [
+    { key: 'mytag', format: 'id3', name: 'TXXX:My Tag' },
+    { key: 'mytag', format: 'mp4', name: 'My Tag' },
+    { key: 'mood', format: 'vorbis', name: 'FEELING' },
+  ])
+  const plain = new TagDrivers(bins, { keyTables: BUILT_IN_KEY_TABLES })
+  const driver = new TagDrivers(bins, { keyTables })
+  const formats: Array<[string, (p: string) => Promise<void>, string]> = [
+    ['flac', makeSilentFlac, BINS.metaflac],
+    ['ogg', makeSilentOgg, BINS.vorbiscomment],
+    ['mp3', makeSilentMp3, BINS.ffmpeg],
+    ['m4a', makeSilentM4a, BINS.AtomicParsley],
+  ]
+  for (const [ext, make, bin] of formats) {
+    if (!(await hasBin(bin))) continue
+    const file = join(dir, `same-mapped.${ext}`)
+    await make(file)
+    // Values under the mapped names and under the names they had before
+    await plain.writeTags(file, { title: 'Song', mytag: 'a', 'my tag': 'b', mood: 'c', feeling: 'd' })
+    const bytes = await readFile(file)
+    const result = await updateTags(file, await driver.readTags(file), { source: 'tags', reason: 'Tags written', driver })
     assert.deepEqual(result.changes, [], ext)
     assert.deepEqual(await readFile(file), bytes, ext)
   }
