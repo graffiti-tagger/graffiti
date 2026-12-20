@@ -35,6 +35,7 @@ export default function App() {
     <>
       <ToastHost />
       {/* Keyed by path so each page gets its own boundary and a crash clears on navigation. */}
+      <main style={{ height: '100%' }}>
       <ErrorBoundary key={location.pathname}>
       <Routes>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
@@ -46,6 +47,7 @@ export default function App() {
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
       </ErrorBoundary>
+      </main>
       {addMusicOpen && <AddMusicDialog onClose={() => setAddMusicOpen(false)} />}
     </>
   )

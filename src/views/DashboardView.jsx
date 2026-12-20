@@ -1,10 +1,11 @@
 import React from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar } from '../components/shell.jsx'
 import FixDialog from '../components/FixDialog.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { unhealthyAlbums as unhealthyAlbumsOf } from './dashboardHealth.js'
 import { getJSON, errorMessage } from '../lib/api.js'
+import { pressable } from '../lib/a11y.js'
 
 function splitArtists(albumartist) {
   if (!albumartist) return [albumartist]
@@ -409,7 +410,7 @@ export default function DashboardView({ onAddMusic }) {
                 {stats.recentAlbums.map((t, i) => {
                   const year = t.date ? t.date.slice(0, 4) : null
                   return (
-                    <div key={i} style={{ flexShrink: 0, width: isMobile ? 110 : 140, cursor: 'pointer' }} onClick={() => navigate(`/tree?artist=${encodeURIComponent(splitArtists(t.albumartist || t.artist)[0])}&album=${encodeURIComponent(t.album)}`)}>
+                    <Link key={i} className="plain" style={{ display: 'block', flexShrink: 0, width: isMobile ? 110 : 140 }} to={`/tree?artist=${encodeURIComponent(splitArtists(t.albumartist || t.artist)[0])}&album=${encodeURIComponent(t.album)}`}>
                       <div style={{ position: 'relative' }}>
                         <ArtImg path={t.path} album={t.album} size={isMobile ? 110 : 140} style={{ border: '1.5px solid var(--line)' }} />
                       </div>
@@ -424,7 +425,7 @@ export default function DashboardView({ onAddMusic }) {
                           {year}{year ? ' · ' : ''}{fmtAge(t.file_birthtime || t.scanned_at)}
                         </div>
                       </div>
-                    </div>
+                    </Link>
                   )
                 })}
               </div>
@@ -491,7 +492,7 @@ export default function DashboardView({ onAddMusic }) {
                       return (
                         <div
                           key={i}
-                          onClick={() => albumPaths.length > 0 && setFixState({ paths: albumPaths, scope: 'album', albumName: a.album })}
+                          {...pressable(() => setFixState({ paths: albumPaths, scope: 'album', albumName: a.album }), { disabled: albumPaths.length === 0 })}
                           style={{
                             display: 'flex', alignItems: 'center', gap: 10,
                             padding: '8px 14px',

@@ -1,4 +1,5 @@
 import React from 'react'
+import { pressable } from '../lib/a11y.js'
 import { toast } from './Toast.jsx'
 import { fingerprintReleases, rankReleaseCandidates } from './releaseCandidates.js'
 import { promoteOutcome } from './promoteOutcome.js'
@@ -408,7 +409,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
           <span style={{ flex: 1 }} />
           <span style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 240 }}>{group.name}</span>
           <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>{group.paths.length} tracks</span>
-          <button className="btn ghost" onClick={onClose} style={{ padding: '3px 8px', fontSize: 11, flex: '0 0 auto' }}>✕</button>
+          <button className="btn ghost" aria-label="Close" onClick={onClose} style={{ padding: '3px 8px', fontSize: 11, flex: '0 0 auto' }}>✕</button>
         </div>
         <div style={{ overflow: 'auto', flex: 1 }}>
           <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--line-soft)' }}>
@@ -442,7 +443,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
                 const countryLabel = rel.country ? (COUNTRY_NAMES[rel.country] ?? rel.country) : null
                 const selected = rel.id === selectedId
                 return (
-                  <div key={rel.id} onClick={() => !tracklistLoading && pickRelease(rel)} style={{
+                  <div key={rel.id} {...pressable(() => pickRelease(rel), { disabled: tracklistLoading })} aria-pressed={selected} style={{
                     padding: '7px 10px', cursor: tracklistLoading ? 'wait' : 'pointer', fontSize: 12,
                     background: selected ? 'color-mix(in oklch, var(--cyan) 12%, transparent)' : 'var(--bg-2)',
                     border: `1.5px solid ${selected ? 'var(--cyan)' : 'var(--line)'}`,
