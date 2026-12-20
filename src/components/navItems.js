@@ -1,7 +1,7 @@
 // Main nav items. The event log lives under Settings: while it is open
 // ("events"), Settings stays highlighted. The marker for new warnings and
 // errors sits on Settings, and is hidden while the log itself is open.
-// Health carries a badge: the number of albums with issues.
+// Health carries a badge (shown as a yellow dot): the number of albums with issues.
 export function navItems(active, eventMarker, healthCount) {
   const settingsActive = active === 'settings' || active === 'events'
   return [
