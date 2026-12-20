@@ -2,7 +2,7 @@ import { test, describe, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { makeTestDb } from './helpers.js'
 import {
-  upsertTrack, getTrackByPath, getAllTracks, countTracks, getTracksPage,
+  upsertTrack, getTrackByPath, getAllTracks,
   removeOrphanedTracks, removeTracksByPaths,
   getTagPrefs, upsertTagPrefs, deleteTagPrefs,
   insertPendingSubmissions, getPendingSubmissions, hasPathInQueue,
@@ -124,49 +124,6 @@ describe('db — upsertTrack null fields', () => {
     const row = getTrackByPath(db, makeTrack().path)!
     assert.equal(row.title, null)
     assert.equal(row.artist, null)
-  })
-})
-
-describe('db — getTracksPage / countTracks', () => {
-  beforeEach(() => { db = makeTestDb() })
-
-  test('countTracks returns the number of tracks', () => {
-    assert.equal(countTracks(db), 0)
-    upsertTrack(db, makeTrack())
-    upsertTrack(db, makeTrack({ path: '/music/a/2.flac' }))
-    assert.equal(countTracks(db), 2)
-  })
-
-  test('getTracksPage returns a stable page ordered like getAllTracks', () => {
-    upsertTrack(db, makeTrack({ path: '/z', albumartist: 'Zebra', album: 'Z', tracknumber: '1' }))
-    upsertTrack(db, makeTrack({ path: '/a', albumartist: 'Apple', album: 'A', tracknumber: '2' }))
-    upsertTrack(db, makeTrack({ path: '/b', albumartist: 'Apple', album: 'A', tracknumber: '1' }))
-
-    const all = getAllTracks(db)
-    assert.equal(all.length, 3)
-    assert.equal(all[0].path, '/b')
-    assert.equal(all[1].path, '/a')
-    assert.equal(all[2].path, '/z')
-
-    const page = getTracksPage(db, 2, 0)
-    assert.equal(page.length, 2)
-    assert.equal(page[0].path, '/b')
-    assert.equal(page[1].path, '/a')
-
-    const next = getTracksPage(db, 2, 2)
-    assert.equal(next.length, 1)
-    assert.equal(next[0].path, '/z')
-  })
-
-  test('getTracksPage limit 0 returns empty', () => {
-    upsertTrack(db, makeTrack())
-    assert.deepEqual(getTracksPage(db, 0, 0), [])
-  })
-
-  test('getTracksPage clamps negative offset', () => {
-    upsertTrack(db, makeTrack())
-    const page = getTracksPage(db, 25, -5)
-    assert.equal(page.length, 1)
   })
 })
 

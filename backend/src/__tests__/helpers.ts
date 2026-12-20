@@ -99,7 +99,9 @@ const SCHEMA_SQL = `
     tags_json        TEXT NOT NULL DEFAULT '{}',
     scanned_at       INTEGER DEFAULT (unixepoch()),
     health_score     INTEGER,
-    has_cover_art    INTEGER
+    has_cover_art    INTEGER,
+    grid_text        TEXT,
+    grid_fold        TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_tracks_albumartist ON tracks (albumartist COLLATE NOCASE);
   CREATE INDEX IF NOT EXISTS idx_tracks_album       ON tracks (album COLLATE NOCASE);

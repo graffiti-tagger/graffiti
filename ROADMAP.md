@@ -8,10 +8,6 @@ Known issues and gaps, roughly in order of impact. Each entry says where the pro
 
 The HTTP API has no login: anyone who can reach the port can use it. The README warns about this; for now, only expose the port on a trusted network.
 
-### Library paging loads the whole library
-
-`GET /api/library/tracks` in `backend/src/routes/library.ts` loads every track into memory and filters, sorts and pages in JavaScript (`backend/src/trackQuery.ts`) on every request. Fine for small libraries, slow for large ones. Filtering and sorting should move into SQL. `countTracks` and `getTracksPage` in `backend/src/db.ts` are a starting point.
-
 ### A flat inbox is grouped by folder only
 
 Refetch and batch jobs treat a folder as an album. An inbox with many albums' files in one folder is grouped by folder plus album tags for refetch, but ReplayGain album gain (`backend/src/replaygain.ts`) uses the whole folder, so it computes one album gain across several albums.
