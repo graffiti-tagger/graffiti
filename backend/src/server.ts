@@ -433,9 +433,11 @@ async function start() {
 
   // --- Runtime tag schema management ---
 
-  app.put<{ Body: { key: string; label: string; group: string; sortOrder?: number; coreField?: boolean; gridDefault?: boolean; readOnly?: boolean; placeholder?: string | null; notes?: string } }>('/api/tags/schema/definitions', async (req, reply) => {
+  // label: the user's name for the tag; null or '' resets it to the default name
+  app.put<{ Body: { key: string; label?: string | null; group: string; sortOrder?: number; coreField?: boolean; gridDefault?: boolean; readOnly?: boolean; placeholder?: string | null; notes?: string } }>('/api/tags/schema/definitions', async (req, reply) => {
     const b = req.body
-    if (!b?.key || !b?.label || !b?.group) return reply.code(400).send({ error: 'key, label, group required' })
+    if (!b?.key || !b?.group) return reply.code(400).send({ error: 'key, group required' })
+    if (b.label !== undefined && b.label !== null && typeof b.label !== 'string') return reply.code(400).send({ error: 'label must be a string or null' })
     if (!getTagSchema(getDb()).groups.some(g => g.key === b.group)) return reply.code(400).send({ error: `unknown group "${b.group}"` })
     try {
       upsertTagDefinition(getDb(), { key: b.key, label: b.label, group: b.group, sortOrder: b.sortOrder, coreField: b.coreField, gridDefault: b.gridDefault, readOnly: b.readOnly, placeholder: b.placeholder, notes: b.notes })

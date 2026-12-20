@@ -2,7 +2,8 @@ import React from 'react'
 import { useLocation } from 'react-router-dom'
 import { TopNav, StatusBar, Pill } from '../components/shell.jsx'
 import { useTagSchemaVersion } from '../data/tags.js'
-import { gridColumns, defaultGridColumns } from './gridColumns.js'
+import { gridColumns, defaultGridColumns, columnPickerSections } from './gridColumns.js'
+import TagName, { tagHintId } from '../components/TagName.jsx'
 import { ID3_GENRES_SORTED, useId3GenresVersion } from '../data/id3genres.js'
 import { genreOptions } from '../components/genreOptions.js'
 import FixDialog from '../components/FixDialog.jsx'
@@ -213,6 +214,19 @@ const LibraryGrid = ({ onAddMusic }) => {
   // Filter out ignored tags — they can't be shown or chosen
   const availableColumns = allColumns.filter(c => (tagSettings[c.key] ?? 'optional') !== 'ignored')
   const cols = visible.map(k => availableColumns.find(c => c.key === k)).filter(Boolean)
+  const pickerSections = columnPickerSections(availableColumns)
+  const columnOption = c => (
+    <label key={c.key} style={{ display: "flex", gap: 8, padding: "3px 0", fontSize: 13, cursor: "pointer" }}>
+      <input
+        type="checkbox"
+        checked={visible.includes(c.key)}
+        onChange={() => setVisible(v => v.includes(c.key) ? v.filter(x => x !== c.key) : [...v, c.key])}
+        aria-describedby={c.group ? tagHintId('pick', c.key) : undefined}
+        style={{ accentColor: "var(--green)" }}
+      />
+      {c.group ? <span><TagName tagKey={c.key} label={c.label} hintId={tagHintId('pick', c.key)} focusable={false} /></span> : c.label}
+    </label>
+  )
 
   // Filtering and sorting are applied server-side; rows are the chunks loaded so far.
   const rows = tracks
@@ -392,17 +406,13 @@ const LibraryGrid = ({ onAddMusic }) => {
                 </div>
               </div>
               <div style={{ maxHeight: 280, overflow: "auto" }}>
-                {availableColumns.map(c => (
-                  <label key={c.key} style={{ display: "flex", gap: 8, padding: "3px 0", fontSize: 13, cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={visible.includes(c.key)}
-                      onChange={() => setVisible(v => v.includes(c.key) ? v.filter(x => x !== c.key) : [...v, c.key])}
-                      style={{ accentColor: "var(--green)" }}
-                    />
-                    {c.label}
-                  </label>
-                ))}
+                {pickerSections.lead.map(columnOption)}
+                {pickerSections.more.length > 0 && (
+                  <details open={pickerSections.more.some(c => visible.includes(c.key)) || undefined} style={{ marginTop: 6 }}>
+                    <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--ink-3)", padding: "3px 0" }}>More tags ({pickerSections.more.length})</summary>
+                    {pickerSections.more.map(columnOption)}
+                  </details>
+                )}
               </div>
             </div>
           )}
@@ -418,7 +428,8 @@ const LibraryGrid = ({ onAddMusic }) => {
             {cols.map(c => <col key={c.key} style={{ width: colWidths[c.key] ?? c.w }} />)}
           </colgroup>
           <thead>
-            <tr style={{ background: "var(--bg-1)", position: "sticky", top: 0, zIndex: 2 }}>
+            {/* Above the filter row, so a header's tag tooltip shows over it */}
+            <tr style={{ background: "var(--bg-1)", position: "sticky", top: 0, zIndex: 3 }}>
               <th style={{ width: CHECKBOX_COL_W, borderBottom: "1.5px solid var(--line)", textAlign: "center", padding: 0 }}>
                 <label className="cell-hit">
                 <input
@@ -443,8 +454,8 @@ const LibraryGrid = ({ onAddMusic }) => {
                   position: "relative",
                   overflow: "visible",
                 }}>
-                  <button type="button" className="text-btn" onClick={() => onHeaderClick(c.key)} style={{ fontWeight: 700, width: "100%", justifyContent: c.align === "right" ? "flex-end" : c.align === "center" ? "center" : "flex-start" }}>
-                    {c.label}
+                  <button type="button" className="text-btn" onClick={() => onHeaderClick(c.key)} aria-describedby={c.group ? tagHintId('col', c.key) : undefined} style={{ fontWeight: 700, width: "100%", justifyContent: c.align === "right" ? "flex-end" : c.align === "center" ? "center" : "flex-start" }}>
+                    {c.group ? <TagName tagKey={c.key} label={c.label} hintId={tagHintId('col', c.key)} focusable={false} /> : c.label}
                     {sortKey === c.key && <span aria-hidden="true" style={{ marginLeft: 6 }}>{sortDir === "asc" ? "▲" : "▼"}</span>}
                   </button>
                   {/* Resize handle — header only */}

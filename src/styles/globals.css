@@ -264,3 +264,21 @@ table th { padding: 3px 10px; font-size: 12px; }
   /* Prevent iOS Safari zoom on input focus */
   input, select, textarea { font-size: 16px !important; }
 }
+
+/* A tag name with where it is stored in each format (TagName.jsx). The
+   native title covers mouse hover; this shows the same text on focus, for
+   keyboard and touch. */
+.tag-name { position: relative; text-decoration: underline dotted var(--ink-4); text-underline-offset: 3px; cursor: help; }
+.tag-name:focus { outline: 1.5px solid var(--cyan); outline-offset: 1px; }
+.tag-name:focus::after,
+:focus-visible > .tag-name::after {
+  content: attr(data-hint);
+  position: absolute; left: 0; top: calc(100% + 4px); z-index: 30; pointer-events: none;
+  width: max-content; max-width: min(360px, 80vw);
+  padding: 6px 8px; white-space: pre-line; overflow-wrap: break-word; text-align: left;
+  font: 400 11px/1.4 var(--f-mono); letter-spacing: 0; text-transform: none; color: var(--ink);
+  background: var(--bg-2); border: 1.5px solid var(--green); box-shadow: 3px 3px 0 var(--pink);
+}
+
+/* Keep the disclosure triangle on a <summary> styled as a label */
+summary.label { display: list-item; }

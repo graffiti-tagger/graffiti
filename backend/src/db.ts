@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
 import { logicalTagKey } from './tagKeys.js'
 import { customName } from './drivers/standardTags.js'
+import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from './tagNames.js'
 import { ensureEventTable } from './eventLog.js'
 import fs from 'fs'
 import os from 'os'
@@ -480,6 +481,14 @@ export interface TagDefinitionRecord {
   readOnly?: boolean
   placeholder: string | null
   notes?: string
+  /** The name the tag has when the user hasn't renamed it. */
+  defaultLabel?: string
+  /** Where the tag is stored in each format (see tagNames.ts). */
+  storage?: TagStorage[]
+  /** For a MusicBrainz or AcoustID ID: what it holds, in MusicBrainz's terms. */
+  holds?: string
+  /** For a tag under another name: the standard field that name stands for. */
+  alternateOf?: string
 }
 
 export interface TagGroupRecord {
@@ -501,54 +510,106 @@ const DEFAULT_TAG_GROUPS: TagGroupRecord[] = [
   { key: 'other', label: 'Other', sortOrder: 9 },
 ]
 
-const DEFAULT_TAG_DEFS: Omit<TagDefinitionRecord, 'sortOrder'>[] = [
-  { key: 'title', label: 'Title', group: 'core', coreField: true, gridDefault: true, placeholder: '%title%' },
-  { key: 'artist', label: 'Artist', group: 'core', coreField: true, gridDefault: true, placeholder: '%artist%' },
-  { key: 'albumartist', label: 'Album Artist', group: 'core', coreField: true, gridDefault: true, placeholder: '%albumartist%', notes: 'Also written as ALBUM_ARTIST in some Vorbis tools.' },
-  { key: 'album', label: 'Album', group: 'core', coreField: true, gridDefault: true, placeholder: '%album%' },
-  { key: 'tracknumber', label: 'Track #', group: 'core', coreField: true, gridDefault: true, placeholder: '%tracknumber%', notes: "May be stored as 'n' or 'n/total'. In MP4, trkn is a binary atom holding both values." },
-  { key: 'tracktotal', label: 'Total Tracks', group: 'core', gridDefault: false, placeholder: '%totaltracks%', notes: "In ID3 and MP4 this shares the same frame/atom as tracknumber. In Vorbis, stored separately or as 'n/total' in TRACKNUMBER." },
-  { key: 'discnumber', label: 'Disc #', group: 'core', coreField: true, gridDefault: true, placeholder: '%discnumber%' },
-  { key: 'disctotal', label: 'Total Discs', group: 'core', gridDefault: false, placeholder: '%disctotal%', notes: 'Shares frame/atom with discnumber, same pattern as tracktotal.' },
-  { key: 'date', label: 'Date', group: 'core', coreField: true, gridDefault: true, placeholder: '%date%', notes: 'ID3v2.3 used TYER (year only) + TDAT; ID3v2.4 uses TDRC which supports full ISO 8601 dates. Vorbis DATE is the canonical field.' },
-  { key: 'genre', label: 'Genre', group: 'core', coreField: true, gridDefault: true, placeholder: '%genre%', notes: 'ID3 TCON also has a numeric genre-code system inherited from ID3v1. MP4 has both gnre (numeric) and ©gen (text); prefer ©gen.' },
-  { key: 'composer', label: 'Composer', group: 'people', placeholder: '%composer%' },
-  { key: 'performer', label: 'Performer', group: 'people', placeholder: '%performer%' },
-  { key: 'lyricist', label: 'Lyricist', group: 'people', placeholder: null },
-  { key: 'conductor', label: 'Conductor', group: 'people', placeholder: null },
-  { key: 'remixedby', label: 'Remixed By', group: 'people', placeholder: null },
-  { key: 'producer', label: 'Producer', group: 'people', placeholder: null },
-  { key: 'engineer', label: 'Engineer', group: 'people', placeholder: null },
-  { key: 'mixer', label: 'Mixer', group: 'people', placeholder: null },
-  { key: 'comment', label: 'Comment', group: 'content', placeholder: '%comment%' },
-  { key: 'lyrics', label: 'Lyrics', group: 'content', placeholder: null },
-  { key: 'grouping', label: 'Grouping', group: 'content', placeholder: null },
-  { key: 'bpm', label: 'BPM', group: 'content', placeholder: '%bpm%' },
-  { key: 'key', label: 'Initial Key', group: 'content', placeholder: '%key%', notes: 'Musical key, e.g. Am, C#m, or Camelot code 8A.' },
-  { key: 'mood', label: 'Mood', group: 'content', placeholder: '%mood%' },
-  { key: 'catalognumber', label: 'Catalog #', group: 'release', placeholder: '%catalognumber%' },
-  { key: 'barcode', label: 'Barcode', group: 'release', placeholder: '%barcode%' },
-  { key: 'label', label: 'Label', group: 'release', placeholder: '%label%' },
-  { key: 'media', label: 'Media', group: 'release', placeholder: '%media%' },
-  { key: 'releasecountry', label: 'Release Country', group: 'release', placeholder: null },
-  { key: 'releasestatus', label: 'Release Status', group: 'release', placeholder: null },
-  { key: 'releasetype', label: 'Release Type', group: 'release', placeholder: null },
-  { key: 'isrc', label: 'ISRC', group: 'release', placeholder: '%isrc%' },
-  { key: 'copyright', label: 'Copyright', group: 'release', placeholder: '%copyright%' },
-  { key: 'compilation', label: 'Compilation', group: 'release', placeholder: null, notes: 'Boolean 0/1. ID3 TCMP is an iTunes extension; some tools use TXXX:COMPILATION instead.' },
-  { key: 'rg_track_gain', label: 'RG Track Gain', group: 'replaygain', placeholder: null, notes: "Value in dB, e.g. '-7.23 dB'." },
-  { key: 'rg_track_peak', label: 'RG Track Peak', group: 'replaygain', placeholder: null },
-  { key: 'rg_album_gain', label: 'RG Album Gain', group: 'replaygain', placeholder: null },
-  { key: 'rg_album_peak', label: 'RG Album Peak', group: 'replaygain', placeholder: null },
-  { key: 'musicbrainz_recordingid', label: 'MB Recording ID', group: 'musicbrainz', placeholder: null },
-  { key: 'musicbrainz_releaseid', label: 'MB Release ID', group: 'musicbrainz', placeholder: null },
-  { key: 'musicbrainz_artistid', label: 'MB Artist ID', group: 'musicbrainz', placeholder: null },
-  { key: 'musicbrainz_releasegroupid', label: 'MB Release Group ID', group: 'musicbrainz', placeholder: null },
-  { key: 'musicbrainz_releasetrackid', label: 'MB Release Track ID', group: 'musicbrainz', placeholder: null, notes: 'The release-specific track ID, distinct from the recording ID. Picard writes the recording ID as MUSICBRAINZ_TRACKID.' },
-  { key: 'acoustid_id', label: 'AcoustID', group: 'acoustid', placeholder: null },
-  { key: 'acoustid_fingerprint', label: 'AcoustID Fingerprint', group: 'acoustid', placeholder: null, readOnly: true, notes: 'Computed by fpcalc; very long string. Usually not displayed directly.' },
-  { key: 'encoder', label: 'Encoder', group: 'technical', placeholder: null, readOnly: true },
+// Display names come from DEFAULT_LABELS (tagNames.ts), or the user.
+const DEFAULT_TAG_DEFS: Omit<TagDefinitionRecord, 'sortOrder' | 'label' | 'defaultLabel' | 'storage' | 'holds' | 'alternateOf'>[] = [
+  { key: 'title', group: 'core', coreField: true, gridDefault: true, placeholder: '%title%' },
+  { key: 'artist', group: 'core', coreField: true, gridDefault: true, placeholder: '%artist%' },
+  { key: 'albumartist', group: 'core', coreField: true, gridDefault: true, placeholder: '%albumartist%', notes: 'Also written as ALBUM_ARTIST in some Vorbis tools.' },
+  { key: 'album', group: 'core', coreField: true, gridDefault: true, placeholder: '%album%' },
+  { key: 'tracknumber', group: 'core', coreField: true, gridDefault: true, placeholder: '%tracknumber%', notes: "May be stored as 'n' or 'n/total'. In MP4, trkn is a binary atom holding both values." },
+  { key: 'tracktotal', group: 'core', gridDefault: false, placeholder: '%totaltracks%', notes: "In ID3 and MP4 this shares the same frame/atom as tracknumber. In Vorbis, stored separately or as 'n/total' in TRACKNUMBER." },
+  { key: 'discnumber', group: 'core', coreField: true, gridDefault: true, placeholder: '%discnumber%' },
+  { key: 'disctotal', group: 'core', gridDefault: false, placeholder: '%disctotal%', notes: 'Shares frame/atom with discnumber, same pattern as tracktotal.' },
+  { key: 'date', group: 'core', coreField: true, gridDefault: true, placeholder: '%date%', notes: 'ID3v2.3 used TYER (year only) + TDAT; ID3v2.4 uses TDRC which supports full ISO 8601 dates. Vorbis DATE is the canonical field.' },
+  { key: 'genre', group: 'core', coreField: true, gridDefault: true, placeholder: '%genre%', notes: 'ID3 TCON also has a numeric genre-code system inherited from ID3v1. MP4 has both gnre (numeric) and ©gen (text); prefer ©gen.' },
+  { key: 'composer', group: 'people', placeholder: '%composer%' },
+  { key: 'performer', group: 'people', placeholder: '%performer%' },
+  { key: 'lyricist', group: 'people', placeholder: null },
+  { key: 'conductor', group: 'people', placeholder: null },
+  { key: 'remixedby', group: 'people', placeholder: null },
+  { key: 'producer', group: 'people', placeholder: null },
+  { key: 'engineer', group: 'people', placeholder: null },
+  { key: 'mixer', group: 'people', placeholder: null },
+  { key: 'comment', group: 'content', placeholder: '%comment%' },
+  { key: 'lyrics', group: 'content', placeholder: null },
+  { key: 'grouping', group: 'content', placeholder: null },
+  { key: 'bpm', group: 'content', placeholder: '%bpm%' },
+  { key: 'key', group: 'content', placeholder: '%key%', notes: 'Musical key, e.g. Am, C#m, or Camelot code 8A.' },
+  { key: 'mood', group: 'content', placeholder: '%mood%' },
+  { key: 'catalognumber', group: 'release', placeholder: '%catalognumber%' },
+  { key: 'barcode', group: 'release', placeholder: '%barcode%' },
+  { key: 'label', group: 'release', placeholder: '%label%' },
+  { key: 'media', group: 'release', placeholder: '%media%' },
+  { key: 'releasecountry', group: 'release', placeholder: null },
+  { key: 'releasestatus', group: 'release', placeholder: null },
+  { key: 'releasetype', group: 'release', placeholder: null },
+  { key: 'isrc', group: 'release', placeholder: '%isrc%' },
+  { key: 'copyright', group: 'release', placeholder: '%copyright%' },
+  { key: 'originalalbum', group: 'release', placeholder: null },
+  { key: 'originalartist', group: 'release', placeholder: null },
+  { key: 'compilation', group: 'release', placeholder: null, notes: 'Boolean 0/1. ID3 TCMP is an iTunes extension; some tools use TXXX:COMPILATION instead.' },
+  { key: 'rg_track_gain', group: 'replaygain', placeholder: null, notes: "Value in dB, e.g. '-7.23 dB'." },
+  { key: 'rg_track_peak', group: 'replaygain', placeholder: null },
+  { key: 'rg_album_gain', group: 'replaygain', placeholder: null },
+  { key: 'rg_album_peak', group: 'replaygain', placeholder: null },
+  { key: 'musicbrainz_recordingid', group: 'musicbrainz', placeholder: null },
+  { key: 'musicbrainz_releaseid', group: 'musicbrainz', placeholder: null },
+  { key: 'musicbrainz_artistid', group: 'musicbrainz', placeholder: null },
+  { key: 'musicbrainz_albumartistid', group: 'musicbrainz', placeholder: null },
+  { key: 'musicbrainz_releasegroupid', group: 'musicbrainz', placeholder: null },
+  { key: 'musicbrainz_releasetrackid', group: 'musicbrainz', placeholder: null, notes: 'The release-specific track ID, distinct from the recording ID. Picard calls it the Track Id, and writes the recording ID as MUSICBRAINZ_TRACKID.' },
+  { key: 'acoustid_id', group: 'acoustid', placeholder: null },
+  { key: 'acoustid_fingerprint', group: 'acoustid', placeholder: null, readOnly: true, notes: 'Computed by fpcalc; very long string. Usually not displayed directly.' },
+  { key: 'encoder', group: 'technical', placeholder: null, readOnly: true },
 ]
+
+// Default labels of earlier versions. Before user labels were kept apart
+// from the default (user_label), a built-in tag with one of these, its
+// current default, or its key in upper case (listed in Other) had not been
+// renamed by the user.
+const PREVIOUS_DEFAULT_LABELS: Record<string, string> = {
+  tracknumber: 'Track #',
+  tracktotal: 'Total Tracks',
+  discnumber: 'Disc #',
+  disctotal: 'Total Discs',
+  remixedby: 'Remixed By',
+  key: 'Initial Key',
+  catalognumber: 'Catalog #',
+  rg_track_gain: 'RG Track Gain',
+  rg_track_peak: 'RG Track Peak',
+  rg_album_gain: 'RG Album Gain',
+  rg_album_peak: 'RG Album Peak',
+  musicbrainz_recordingid: 'MB Recording ID',
+  musicbrainz_releaseid: 'MB Release ID',
+  musicbrainz_artistid: 'MB Artist ID',
+  musicbrainz_releasegroupid: 'MB Release Group ID',
+  musicbrainz_releasetrackid: 'MB Release Track ID',
+  acoustid_id: 'AcoustID',
+}
+
+// Databases whose tag_definitions have the user_label column
+const userLabelsReady = new WeakSet<Database.Database>()
+
+/**
+ * Adds user_label, the name the user gave a tag (NULL: the default name,
+ * see defaultLabel). Labels saved before it are moved there when they are
+ * not a default name, so names the user chose survive the new defaults.
+ */
+function ensureUserLabels(db: Database.Database): void {
+  if (userLabelsReady.has(db)) return
+  const columns = db.prepare('PRAGMA table_info(tag_definitions)').all() as Array<{ name: string }>
+  if (!columns.some(c => c.name === 'user_label')) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE tag_definitions ADD COLUMN user_label TEXT')
+      const setUserLabel = db.prepare('UPDATE tag_definitions SET user_label = label WHERE key = ?')
+      for (const { key, label } of db.prepare('SELECT key, label FROM tag_definitions').all() as Array<{ key: string; label: string }>) {
+        const isDefault = label === defaultLabel(key) || label === PREVIOUS_DEFAULT_LABELS[key] || label === customName(key)
+        if (!isDefault) setUserLabel.run(key)
+      }
+    })()
+  }
+  userLabelsReady.add(db)
+}
 
 const DEFAULT_ID3_GENRES = [
   'Blues', 'Classic Rock', 'Country', 'Dance', 'Disco', 'Funk', 'Grunge',
@@ -592,13 +653,18 @@ export function seedTagSchema(db: Database.Database): void {
   for (const g of DEFAULT_TAG_GROUPS) {
     insertGroup.run(g.key, g.label, g.sortOrder)
   }
+  ensureUserLabels(db)
+  // A standard tag found in files before it had a built-in definition was
+  // listed in Other (see listFileTags)
+  const adoptFromOther = db.prepare("UPDATE tag_definitions SET group_key = ?, notes = ? WHERE key = ? AND group_key = 'other'")
+  for (const t of DEFAULT_TAG_DEFS) adoptFromOther.run(t.group, t.notes ?? null, t.key)
   const insertTag = db.prepare(
     "INSERT OR IGNORE INTO tag_definitions (key, label, group_key, sort_order, core_field, grid_default, read_only, placeholder, multi_json, standard_json, native_json, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', '{}', ?)"
   )
   DEFAULT_TAG_DEFS.forEach((t, idx) => {
     insertTag.run(
       t.key,
-      t.label,
+      defaultLabel(t.key),
       t.group,
       idx + 1,
       t.coreField ? 1 : 0,
@@ -630,11 +696,11 @@ export function getTagSchema(db: Database.Database): {
     .all() as TagGroupRecord[]
   const tagRows = db
     .prepare(
-      'SELECT key, label, group_key AS groupKey, sort_order AS sortOrder, core_field AS coreField, grid_default AS gridDefault, read_only AS readOnly, placeholder, notes FROM tag_definitions ORDER BY sort_order ASC, key ASC'
+      'SELECT key, user_label AS userLabel, group_key AS groupKey, sort_order AS sortOrder, core_field AS coreField, grid_default AS gridDefault, read_only AS readOnly, placeholder, notes FROM tag_definitions ORDER BY sort_order ASC, key ASC'
     )
     .all() as Array<{
     key: string
-    label: string
+    userLabel: string | null
     groupKey: string
     sortOrder: number
     coreField: number
@@ -648,7 +714,8 @@ export function getTagSchema(db: Database.Database): {
     .all() as Array<{ vocabKey: string; value: string }>
   const tags: TagDefinitionRecord[] = tagRows.map(r => ({
     key: r.key,
-    label: r.label,
+    label: r.userLabel ?? defaultLabel(r.key),
+    defaultLabel: defaultLabel(r.key),
     group: r.groupKey,
     sortOrder: r.sortOrder,
     ...(r.coreField ? { coreField: true } : {}),
@@ -656,6 +723,9 @@ export function getTagSchema(db: Database.Database): {
     ...(r.readOnly ? { readOnly: true } : {}),
     placeholder: r.placeholder,
     ...(r.notes ? { notes: r.notes } : {}),
+    storage: tagStorage(r.key),
+    ...(ID_HOLDS[r.key] ? { holds: ID_HOLDS[r.key] } : {}),
+    ...(alternateOf(r.key) ? { alternateOf: alternateOf(r.key) } : {}),
   }))
   const vocabularies: Record<string, string[]> = {}
   for (const v of vocabRows) {
@@ -666,7 +736,8 @@ export function getTagSchema(db: Database.Database): {
 
 export interface TagDefinitionInput {
   key: string
-  label: string
+  /** The user's name for the tag; null or '' for the default name; left out: unchanged. */
+  label?: string | null
   group: string
   sortOrder?: number
   coreField?: boolean
@@ -692,15 +763,21 @@ function nextTagSortOrder(db: Database.Database): number {
  * read-only tag stays read-only.
  */
 export function upsertTagDefinition(db: Database.Database, input: TagDefinitionInput): void {
-  if (!TAG_KEY_PATTERN.test(input.key)) {
-    throw new TagSchemaError('Tag key must start with a letter and use only a-z, 0-9 and _')
-  }
   seedTagSchema(db)
   const existing = getTagSchema(db).tags.find(t => t.key === input.key)
+  // A tag found in files keeps the name it has there ("name:tenc")
+  if (!existing && !TAG_KEY_PATTERN.test(input.key)) {
+    throw new TagSchemaError('Tag key must start with a letter and use only a-z, 0-9 and _')
+  }
   const builtIn = DEFAULT_TAG_DEFS.find(t => t.key === input.key)
+  const newLabel = input.label?.trim()
+  const userLabel = input.label === undefined
+    ? (existing && existing.label !== existing.defaultLabel ? existing.label : null)
+    : (newLabel && newLabel !== defaultLabel(input.key) ? newLabel : null)
   const tag = {
     key: input.key,
-    label: input.label,
+    label: defaultLabel(input.key),
+    userLabel,
     group: input.group,
     sortOrder: input.sortOrder ?? existing?.sortOrder,
     coreField: input.coreField ?? existing?.coreField ?? false,
@@ -710,15 +787,16 @@ export function upsertTagDefinition(db: Database.Database, input: TagDefinitionI
     notes: input.notes ?? existing?.notes,
   }
   db.prepare(
-    `INSERT INTO tag_definitions (key, label, group_key, sort_order, core_field, grid_default, read_only, placeholder, multi_json, standard_json, native_json, notes)
-     VALUES (@key, @label, @group, @sortOrder, @coreField, @gridDefault, @readOnly, @placeholder, '{}', '{}', '{}', @notes)
+    `INSERT INTO tag_definitions (key, label, user_label, group_key, sort_order, core_field, grid_default, read_only, placeholder, multi_json, standard_json, native_json, notes)
+     VALUES (@key, @label, @userLabel, @group, @sortOrder, @coreField, @gridDefault, @readOnly, @placeholder, '{}', '{}', '{}', @notes)
      ON CONFLICT(key) DO UPDATE SET
-       label = excluded.label, group_key = excluded.group_key, sort_order = excluded.sort_order,
+       label = excluded.label, user_label = excluded.user_label, group_key = excluded.group_key, sort_order = excluded.sort_order,
        core_field = excluded.core_field, grid_default = excluded.grid_default, read_only = excluded.read_only,
        placeholder = excluded.placeholder, notes = excluded.notes`
   ).run({
     key: tag.key,
     label: tag.label,
+    userLabel: tag.userLabel,
     group: tag.group,
     sortOrder: tag.sortOrder ?? nextTagSortOrder(db),
     coreField: tag.coreField ? 1 : 0,

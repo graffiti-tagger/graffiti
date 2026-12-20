@@ -47,7 +47,7 @@ export const TAGS = [
   },
   {
     key: "tracknumber",
-    label: "Track #",
+    label: "Track Number",
     group: "core",
     coreField: true,
     gridDefault: true,   // default col #4
@@ -56,7 +56,7 @@ export const TAGS = [
   },
   {
     key: "tracktotal",
-    label: "Total Tracks",
+    label: "Track Total",
     group: "core",
     gridDefault: false,
     placeholder: "%totaltracks%",
@@ -64,7 +64,7 @@ export const TAGS = [
   },
   {
     key: "discnumber",
-    label: "Disc #",
+    label: "Disc Number",
     group: "core",
     coreField: true,
     gridDefault: true,
@@ -72,7 +72,7 @@ export const TAGS = [
   },
   {
     key: "disctotal",
-    label: "Total Discs",
+    label: "Disc Total",
     group: "core",
     gridDefault: false,
     placeholder: "%disctotal%",
@@ -121,7 +121,7 @@ export const TAGS = [
   },
   {
     key: "remixedby",
-    label: "Remixed By",
+    label: "Remixer",
     group: "people",
     gridDefault: false,
     placeholder: "%remixedby%",
@@ -161,7 +161,7 @@ export const TAGS = [
   },
   {
     key: "key",
-    label: "Initial Key",
+    label: "Key",
     group: "content",
     gridDefault: false,
     placeholder: "%key%",
@@ -215,7 +215,7 @@ export const TAGS = [
   // ── ReplayGain ────────────────────────────────────────────
   {
     key: "rg_track_gain",
-    label: "RG Track Gain",
+    label: "ReplayGain Track Gain",
     group: "replaygain",
     gridDefault: false,
     placeholder: null,
@@ -223,21 +223,21 @@ export const TAGS = [
   },
   {
     key: "rg_track_peak",
-    label: "RG Track Peak",
+    label: "ReplayGain Track Peak",
     group: "replaygain",
     gridDefault: false,
     placeholder: null,
   },
   {
     key: "rg_album_gain",
-    label: "RG Album Gain",
+    label: "ReplayGain Album Gain",
     group: "replaygain",
     gridDefault: false,
     placeholder: null,
   },
   {
     key: "rg_album_peak",
-    label: "RG Album Peak",
+    label: "ReplayGain Album Peak",
     group: "replaygain",
     gridDefault: false,
     placeholder: null,
@@ -246,35 +246,35 @@ export const TAGS = [
   // ── MusicBrainz IDs ───────────────────────────────────────
   {
     key: "musicbrainz_recordingid",
-    label: "MB Recording ID",
+    label: "MusicBrainz Track ID",
     group: "musicbrainz",
     gridDefault: false,
     placeholder: null,
   },
   {
     key: "musicbrainz_releaseid",
-    label: "MB Release ID",
+    label: "MusicBrainz Album ID",
     group: "musicbrainz",
     gridDefault: false,
     placeholder: null,
   },
   {
     key: "musicbrainz_artistid",
-    label: "MB Artist ID",
+    label: "MusicBrainz Artist ID",
     group: "musicbrainz",
     gridDefault: false,
     placeholder: null,
   },
   {
     key: "musicbrainz_releasegroupid",
-    label: "MB Release Group ID",
+    label: "MusicBrainz Release Group ID",
     group: "musicbrainz",
     gridDefault: false,
     placeholder: null,
   },
   {
     key: "musicbrainz_releasetrackid",
-    label: "MB Release Track ID",
+    label: "MusicBrainz Release Track ID",
     group: "musicbrainz",
     gridDefault: false,
     placeholder: null,
@@ -284,7 +284,7 @@ export const TAGS = [
   // ── AcoustID ──────────────────────────────────────────────
   {
     key: "acoustid_id",
-    label: "AcoustID",
+    label: "AcoustID ID",
     group: "acoustid",
     gridDefault: false,
     placeholder: null,
