@@ -106,8 +106,8 @@ describe('db — getUnhealthyAlbums', () => {
 
   test('the checks follow the policy: genre mandatory, track length, album gain', () => {
     const tags = (n: number, gain?: string) => JSON.stringify({ title: 'T', artist: 'A', albumartist: 'A', album: 'Gain', tracknumber: String(n), date: '2020', ...(gain ? { replaygain_album_gain: gain } : {}) })
-    upsertTrack(db, makeTrack({ path: '/g/1.flac', albumartist: 'A', album: 'Gain', health_score: 100, has_cover_art: 1, picture_types: '[3]', duration: '3:00', tags_json: tags(1, '-7 dB') }))
-    upsertTrack(db, makeTrack({ path: '/g/2.flac', albumartist: 'A', album: 'Gain', health_score: 100, has_cover_art: 1, picture_types: '[3]', duration: '0:00', tags_json: tags(2, '-6 dB') }))
+    upsertTrack(db, makeTrack({ path: '/g/1.flac', tracknumber: '1', albumartist: 'A', album: 'Gain', health_score: 100, has_cover_art: 1, picture_types: '[3]', duration: '3:00', tags_json: tags(1, '-7 dB') }))
+    upsertTrack(db, makeTrack({ path: '/g/2.flac', tracknumber: '2', albumartist: 'A', album: 'Gain', health_score: 100, has_cover_art: 1, picture_types: '[3]', duration: '0:00', tags_json: tags(2, '-6 dB') }))
     const genre = healthPolicy({ tagSettings: { ...defaults, genre: 'mandatory' } })
     const [album] = getUnhealthyAlbums(db, genre)
     assert.deepEqual(album.issues.map(i => [i.key, i.count]), [['genre', 2], ['album_gain_differs', 2], ['track_length', 1]])

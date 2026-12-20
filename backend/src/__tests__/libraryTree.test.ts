@@ -78,9 +78,9 @@ describe('libraryTree — albums of an artist', () => {
   test('an album has issues when an album check fails, as on Health', () => {
     const gain = (g: string) => JSON.stringify({ replaygain_album_gain: g })
     track({ path: '/g/1', album: 'Gain', tags_json: gain('-7.5 dB') })
-    track({ path: '/g/2', album: 'Gain', tags_json: gain('-6 dB') })
+    track({ path: '/g/2', album: 'Gain', tracknumber: '2', tags_json: gain('-6 dB') })
     track({ path: '/s/1', album: 'Same', tags_json: gain('-7.5 dB') })
-    track({ path: '/s/2', album: 'Same', tags_json: gain('-7.50 dB') })
+    track({ path: '/s/2', album: 'Same', tracknumber: '2', tags_json: gain('-7.50 dB') })
     const flags = (policy?: ReturnType<typeof healthPolicy>) =>
       Object.fromEntries(artistAlbums(db, 'Artist', policy)!.map(a => [a.name, a.unhealthy]))
     assert.deepEqual(flags(), { Gain: true, Same: false })

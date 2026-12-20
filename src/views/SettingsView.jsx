@@ -889,9 +889,26 @@ const SettingsView = ({ onAddMusic }) => {
                     </SettingRow>
                   ))}
                   {healthDefs.album.map(check => (
-                    <SettingRow key={check.id} label={check.label} hint={check.description}>
-                      <Toggle on={checkSettings(config.healthChecks, 'album', check).enabled} onChange={on => setHealthCheck('album', check.id, { enabled: on })} />
-                    </SettingRow>
+                    <React.Fragment key={check.id}>
+                      <SettingRow label={check.label} hint={<>
+                        {check.description}
+                        {check.cost && <span style={{ display: "block", marginTop: 6 }}><CostBadge cost={check.cost} /></span>}
+                      </>}>
+                        <Toggle on={checkSettings(config.healthChecks, 'album', check).enabled} onChange={on => setHealthCheck('album', check.id, { enabled: on })} />
+                      </SettingRow>
+                      {check.id === 'duplicate_tracks' && (
+                        <SettingRow label="Duplicates holding folder" hint="Where the copies you don't keep are moved, inside the library; they keep their path under it. It starts with a dot so scans skip it. A name already taken there gets a number: nothing is replaced.">
+                          <input
+                            type="text"
+                            className="field"
+                            aria-label="Duplicates holding folder"
+                            style={{ width: 240 }}
+                            value={config.duplicatesFolder ?? ".graffiti-duplicates"}
+                            onChange={e => set("duplicatesFolder")(e.target.value)}
+                          />
+                        </SettingRow>
+                      )}
+                    </React.Fragment>
                   ))}
                 </div>
               )}

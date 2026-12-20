@@ -124,7 +124,7 @@ test('healthIssues lists each failing check with its kind, album checks counting
 test('health checks settings: defaults fill in, bad values are refused', () => {
   const defaults = normalizeHealthChecks(undefined)
   assert.deepEqual(defaults.integrity.track_length, { enabled: true, minDurationSeconds: 1 })
-  assert.deepEqual(defaults.album, { album_gain_differs: { enabled: true } })
+  assert.deepEqual(defaults.album, { album_gain_differs: { enabled: true }, duplicate_tracks: { enabled: true } })
   // Costly and network checks are off until turned on; the decode-based and scan checks are on
   assert.deepEqual(Object.entries(defaults.integrity).filter(([, s]) => !s.enabled).map(([id]) => id).sort(),
     ['acoustid_recording', 'fake_lossless', 'musicbrainz_length'])

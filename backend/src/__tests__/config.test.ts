@@ -152,7 +152,7 @@ describe('config — health checks', () => {
     let cfg = await readConfig()
     assert.deepEqual(cfg.healthChecks?.integrity.track_length, { enabled: true, minDurationSeconds: 1 })
     assert.deepEqual(cfg.healthChecks?.integrity.fake_lossless, { enabled: false, minDropDb: 25 })
-    assert.deepEqual(cfg.healthChecks?.album, { album_gain_differs: { enabled: true } })
+    assert.deepEqual(cfg.healthChecks?.album, { album_gain_differs: { enabled: true }, duplicate_tracks: { enabled: true } })
     // The saved tag policy is kept as it was: other art types are not added
     assert.deepEqual(cfg.tagSettings, { title: 'mandatory', cover_art: 'optional' })
     await writeFile(p, JSON.stringify({ healthChecks: { integrity: { track_length: { minDurationSeconds: 30 } } } }))

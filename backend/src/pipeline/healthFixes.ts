@@ -1,4 +1,4 @@
-import { COVER_ART, type IssueKind } from './health.js'
+import { COVER_ART, DUPLICATE_TRACKS, type IssueKind } from './health.js'
 
 // What fixes each health issue, defined once. Each issue kind gets the fix
 // that addresses it and nothing else:
@@ -12,11 +12,14 @@ import { COVER_ART, type IssueKind } from './health.js'
 // - manual: tags MusicBrainz does not reliably give: typed in.
 // - file: integrity hits. No tag fixes them: re-check the file, and per
 //   check its spectrogram or a review of the match.
+// - duplicates: copies of a track within an album. The copies side by side;
+//   the user picks the one to keep, and the others are moved to the holding
+//   folder (or deleted) once the user confirms the list. Never automatic.
 // The health-issues route sends each issue's fix, actions and hint, and the
 // groups, so the Health page, the album drawer, the Library album page and
 // the Fix dialog all act on this mapping.
 
-export type FixId = 'musicbrainz' | 'art' | 'replaygain' | 'manual' | 'file'
+export type FixId = 'musicbrainz' | 'art' | 'replaygain' | 'manual' | 'duplicates' | 'file'
 
 export type FixAction =
   | 'musicbrainz' // look the album up on MusicBrainz and pick the release
@@ -28,6 +31,7 @@ export type FixAction =
   | 'spectrogram' // show the file's spectrogram
   | 'review_match' // review the release match (release picker), by choice
   | 'open_library' // the album in the Library
+  | 'review_duplicates' // the copies side by side: pick which to keep
 
 /**
  * The tags a MusicBrainz release fills: what the release picker writes
@@ -54,6 +58,8 @@ export function issueFix(issue: { kind: IssueKind; key: string }): FixId {
       return 'art'
     case 'album_gain_differs':
       return 'replaygain'
+    case DUPLICATE_TRACKS:
+      return 'duplicates'
     default:
       return 'file'
   }
@@ -69,6 +75,7 @@ const FIX_ACTIONS: Record<Exclude<FixId, 'file'>, FixAction[]> = {
   art: ['art'],
   replaygain: ['replaygain'],
   manual: ['edit_tags'],
+  duplicates: ['review_duplicates'],
 }
 
 /** What can be done about an issue, the main action first. */
@@ -104,6 +111,8 @@ export function issueHint(issue: { kind: IssueKind; key: string }): string {
       return 'Look the album up on MusicBrainz, or edit the tag.'
     case 'manual':
       return 'MusicBrainz does not reliably give this tag: type it in.'
+    case 'duplicates':
+      return 'Compare the copies and pick the one to keep. The others go to the holding folder (or are deleted) only after you confirm.'
     default:
       return INTEGRITY_HINTS[issue.kind] ?? 'Check the file, then replace or re-rip it.'
   }
@@ -119,7 +128,7 @@ export interface FixGroup {
   note?: string
 }
 
-const ORDER: FixId[] = ['musicbrainz', 'art', 'replaygain', 'manual', 'file']
+const ORDER: FixId[] = ['duplicates', 'musicbrainz', 'art', 'replaygain', 'manual', 'file']
 
 export const NO_RELEASE_ID_NOTE = 'The tracks have no MusicBrainz release ID, so the Cover Art Archive can\'t be searched by it. '
   + 'Use another track\'s art, a folder image or a file; or find the release on MusicBrainz, only to get its ID.'

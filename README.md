@@ -24,7 +24,7 @@ The dashboard gives you library health at a glance — incomplete metadata, susp
 - **Acoustic fingerprinting** via Chromaprint/AcoustID — identifies tracks even without any existing tags
 - **MusicBrainz lookup** — suggests artist, album, release, and track metadata for you to accept or ignore
 - **Cover art detection and embedding**
-- **Duplicate detection** — flags tracks already in your library before tagging
+- **Duplicate detection** — flags tracks already in your library before tagging, and copies of a track within an album (same number and title, " (1)"-style file names, same stored fingerprint); you pick the copy to keep, the others go to a holding folder
 - **Per-track tag editing** — review and override any field before writing
 - **Tag policy configuration** — mark fields as mandatory, optional, or ignored to match your standards
 - **Library browser** — tree view (artist → album → track) and a Grid of every track for filtering and bulk tag edits

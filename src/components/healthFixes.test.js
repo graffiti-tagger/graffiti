@@ -117,8 +117,8 @@ test('musicBrainzCanFix: only issues a lookup fills', () => {
 })
 
 test('every fix and action the server can send has a title and a label', () => {
-  for (const fix of ['musicbrainz', 'art', 'replaygain', 'manual', 'file']) assert.ok(FIX_INFO[fix]?.title, fix)
-  for (const a of ['musicbrainz', 'art', 'find_release', 'replaygain', 'edit_tags', 'recheck', 'spectrogram', 'review_match', 'open_library']) {
+  for (const fix of ['musicbrainz', 'art', 'replaygain', 'manual', 'duplicates', 'file']) assert.ok(FIX_INFO[fix]?.title, fix)
+  for (const a of ['musicbrainz', 'art', 'find_release', 'replaygain', 'edit_tags', 'recheck', 'spectrogram', 'review_match', 'open_library', 'review_duplicates']) {
     assert.ok(ACTION_LABEL[a], a)
   }
 })

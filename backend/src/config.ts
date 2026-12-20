@@ -50,6 +50,11 @@ export interface Config {
   coverArtSize: 'original' | '1200' | '500'
   /** Lowest level stored in the event log: debug, info, warn or error. */
   logLevel: 'debug' | 'info' | 'warn' | 'error'
+  /**
+   * Where duplicate tracks are moved, relative to the library: a folder whose
+   * name starts with a dot, so scans skip it. Files keep their path under it.
+   */
+  duplicatesFolder: string
 }
 
 const DEFAULTS: Config = {
@@ -129,6 +134,7 @@ const DEFAULTS: Config = {
   saveArtToFolder: false,
   fetchArtOnAccept: true,
   coverArtSize: '1200',
+  duplicatesFolder: '.graffiti-duplicates',
 }
 
 function configPath(): string {
