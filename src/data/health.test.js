@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   healthPercent, fetchAlbumsWithIssues, fetchHealthSummary, fetchAlbumIssues, fetchTrackHits, spectrogramUrl,
   issueLabel, issueTotals, albumsWithIssue, mapLimit,
+  albumsWorstFirst, albumsByIssue, loadGroupBy, saveGroupBy, healthLinkState,
 } from './health.js'
 
 // A getJSON stand-in answering from a map of URL -> body
@@ -101,4 +102,52 @@ test('mapLimit runs at most n at once and keeps the order', async () => {
   })
   assert.deepEqual(out, [50, 10, 40, 20, 30])
   assert.equal(peak, 2)
+})
+
+const memory = (init = {}) => {
+  const data = { ...init }
+  return { getItem: k => (k in data ? data[k] : null), setItem: (k, v) => { data[k] = String(v) }, data }
+}
+
+test('group by album: worst health first, then most issues, else as listed', () => {
+  const albums = [
+    { key: 'a', score: 100 }, { key: 'b', score: 40 }, { key: 'c', score: 90 }, { key: 'd', score: 90 }, { key: 'e', score: null },
+  ]
+  const issues = new Map([
+    ['a', [{ key: 'album_gain_differs', missing: 2 }]],
+    ['c', [{ key: 'title', missing: 1 }]],
+    ['d', [{ key: 'title', missing: 1 }, { key: 'cover_art', missing: 3 }]],
+  ])
+  assert.deepEqual(albumsWorstFirst(albums, issues).map(a => a.key), ['b', 'd', 'c', 'a', 'e'])
+})
+
+test('group by issue type: one section per issue, an album in each section it belongs to', () => {
+  const albums = [{ key: 'x' }, { key: 'y' }, { key: 'z' }]
+  const issuesByAlbum = new Map([
+    ['x', [{ key: 'cover_art', label: 'Front cover', missing: 2 }, { key: 'album_gain_differs', label: 'Album gain differs', missing: 9 }]],
+    ['y', [{ key: 'album_gain_differs', label: 'Album gain differs', missing: 4 }]],
+    ['z', undefined],
+  ])
+  const sections = albumsByIssue(albums, issuesByAlbum, issueTotals(new Map([...issuesByAlbum].filter(([, v]) => v))))
+  assert.deepEqual(sections.map(s => [s.key, s.label, s.albums.map(a => a.key)]), [
+    ['album_gain_differs', 'Album gain differs', ['x', 'y']],
+    ['cover_art', 'Front cover', ['x']],
+  ])
+  // Picking an issue keeps its section only
+  assert.deepEqual(albumsByIssue(albums, issuesByAlbum, issueTotals(new Map([...issuesByAlbum].filter(([, v]) => v))), 'cover_art').map(s => s.key), ['cover_art'])
+})
+
+test('the group-by choice is remembered; album is the default', () => {
+  const storage = memory()
+  assert.equal(loadGroupBy(storage), 'album')
+  saveGroupBy(storage, 'type')
+  assert.equal(loadGroupBy(storage), 'type')
+  assert.equal(loadGroupBy(memory({ 'gt:health:groupBy': 'nonsense' })), 'album')
+})
+
+test('a link can pick an issue and the grouping', () => {
+  assert.deepEqual(healthLinkState('?issue=cover_art&group=type'), { issue: 'cover_art', group: 'type' })
+  assert.deepEqual(healthLinkState('?issue=title'), { issue: 'title', group: null })
+  assert.deepEqual(healthLinkState('?group=sideways'), { issue: null, group: null })
+  assert.deepEqual(healthLinkState(''), { issue: null, group: null })
 })

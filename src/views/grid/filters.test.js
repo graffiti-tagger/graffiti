@@ -58,6 +58,17 @@ test('?empty=a,b from another page becomes is-empty filters', () => {
   assert.equal(filtersFromSearch(''), null)
 })
 
+test('a link can ask for any filters with ?where= (the Dashboard\'s genre and decade links)', () => {
+  const where = JSON.stringify([{ key: 'genre', op: 'is', value: 'Punk' }, { key: 'date', op: 'startsWith', value: '199' }])
+  assert.deepEqual(filtersFromSearch(`?where=${encodeURIComponent(where)}`),
+    [{ key: 'genre', op: 'is', value: 'Punk' }, { key: 'date', op: 'startsWith', value: '199' }])
+  // Bad entries are dropped, as with remembered filters; ?empty= adds to them
+  assert.deepEqual(filtersFromSearch(`?where=${encodeURIComponent('[{"key":"genre","op":"regex","value":"x"},{"key":"album","op":"is","value":"X"}]')}&empty=genre`),
+    [{ key: 'album', op: 'is', value: 'X' }, { key: 'genre', op: 'empty' }])
+  assert.deepEqual(filtersFromSearch('?where=nope'), [])
+  assert.deepEqual(filtersFromSearch('?where=%7B%7D'), [])
+})
+
 test('the tracks request carries filters, search, sort and the page', () => {
   const p = tracksParams({ filters: [{ key: 'album', op: 'is', value: 'X' }], search: ' salt ', sortKey: 'title', sortDir: 'desc', limit: 200, offset: 400 })
   assert.equal(p.get('where'), JSON.stringify([{ key: 'album', op: 'is', value: 'X' }]))

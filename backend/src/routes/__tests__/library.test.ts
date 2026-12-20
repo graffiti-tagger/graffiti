@@ -303,6 +303,12 @@ test('health-summary and health-checks', async () => {
   const app = await routeApp(libraryRoutes)
   assert.deepEqual((await app.inject({ url: '/api/library/health-summary' })).json(),
     { tracks: 3, checked: 3, passing: 0, passingPercent: 0, albums: 1, albumsWithIssues: 1 })
+  // ?issues=1 adds the albums per issue (the Dashboard's health card)
+  const withIssues = (await app.inject({ url: '/api/library/health-summary?issues=1' })).json()
+  assert.equal(withIssues.albumsWithIssues, 1)
+  assert.deepEqual(withIssues.issues.map((i: { key: string; albums: number; tracks: number }) => [i.key, i.albums, i.tracks]),
+    [['album_gain_differs', 1, 3], ['title', 1, 1]])
+  assert.match(badRequest(await app.inject({ url: '/api/library/health-summary?issues=yes' })), /issues/)
   const issues = (await app.inject(post('/api/library/health-issues', { paths: ['/m/a.flac', '/m/b.flac', '/m/c.flac'] }))).json()
   assert.deepEqual(issues.issues.map((i: { kind: string; missing: number }) => [i.kind, i.missing]), [['album_gain_differs', 3], ['missing_tag', 1]])
   assert.equal(issues.issues[0].hint, 'Run ReplayGain (rsgain) on the whole album.')
