@@ -1,4 +1,5 @@
 import { TAGS, CORE_FIELD_TAGS } from '../data/tags.js'
+import { splitByUse } from '../data/tagHints.js'
 
 // Column widths for tags that need specific sizing in the grid
 const COL_WIDTHS = {
@@ -26,6 +27,7 @@ export function gridColumns() {
     ...TAGS.filter(t => !t.readOnly && t.key !== "acoustid_fingerprint" && t.key !== "lyrics").map(t => ({
       key: t.key,
       label: t.label,
+      group: t.group,
       w: COL_WIDTHS[t.key] ?? 120,
       align: COL_ALIGN_RIGHT.has(t.key) ? "right" : "left",
     })),
@@ -38,4 +40,13 @@ const CORE_ORDER = ["albumartist", "artist", "album", "tracknumber", "discnumber
 
 export function defaultGridColumns() {
   return [...CORE_ORDER.filter(k => CORE_FIELD_TAGS.some(t => t.key === k)), "health", "dur", "fmt"]
+}
+
+/**
+ * The column picker's two sections: useful tags (see tagHints.js) and the
+ * file columns first, every other tag (Other group last) under "More tags".
+ */
+export function columnPickerSections(columns) {
+  const { useful, more } = splitByUse(columns.filter(c => c.group))
+  return { lead: [...useful, ...columns.filter(c => !c.group)], more }
 }

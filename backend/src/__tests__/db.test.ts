@@ -543,14 +543,14 @@ describe('db — tags found in files are listed in the tag schema', () => {
     assert.equal(def('some custom tag')?.label, 'SOME CUSTOM TAG')
     assert.ok(getTagSchema(db).groups.some(g => g.key === 'other'))
     // Known keys keep their own definition
-    assert.equal(def('musicbrainz_recordingid')?.label, 'MB Recording ID')
+    assert.equal(def('musicbrainz_recordingid')?.label, 'MusicBrainz Track ID')
     assert.equal(def('replaygain_track_gain'), undefined, 'listed as rg_track_gain')
     assert.equal(def('title')?.group, 'core')
   })
 
   test('a definition the user changed or deleted is not overwritten by the next scan', () => {
     upsertTrack(db, makeTrack({ tags_json: JSON.stringify({ mytag: 'a' }) }))
-    db.prepare("UPDATE tag_definitions SET label = 'Mine', group_key = 'content' WHERE key = 'mytag'").run()
+    db.prepare("UPDATE tag_definitions SET user_label = 'Mine', group_key = 'content' WHERE key = 'mytag'").run()
     upsertTrack(db, makeTrack({ tags_json: JSON.stringify({ mytag: 'b' }) }))
     assert.equal(def('mytag')?.label, 'Mine')
 

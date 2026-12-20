@@ -1,13 +1,8 @@
 import React from 'react'
 import ProcessPanel from './ProcessPanel.jsx'
-import { TAG_BY_KEY } from '../data/tags.js'
+import TagName, { tagHintId } from './TagName.jsx'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import { toast } from './Toast.jsx'
-
-const TAG_LABEL = key => {
-  if (key === 'cover_art') return 'Cover Art'
-  return TAG_BY_KEY[key]?.label ?? key
-}
 
 // Apply tags to a library file via PUT /api/tags
 async function applyLibraryTags(filePath, tags) {
@@ -140,8 +135,8 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
                       return (
                         <div key={issue.key} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <span style={{ color, fontSize: 10, flexShrink: 0 }}>●</span>
-                          <span style={{ fontSize: 12, flex: 1, color: 'var(--ink-2)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {TAG_LABEL(issue.key)}
+                          <span style={{ fontSize: 12, flex: 1, color: 'var(--ink-2)', minWidth: 0, overflowWrap: 'anywhere' }}>
+                            {issue.key === 'cover_art' ? 'Cover Art' : <TagName tagKey={issue.key} hintId={tagHintId('issue', issue.key)} />}
                           </span>
                           <span style={{ fontSize: 10, fontFamily: 'var(--f-mono)', color: 'var(--ink-4)', flexShrink: 0 }}>
                             {issue.missing}{issue.total > 1 ? `/${issue.total}` : ''}

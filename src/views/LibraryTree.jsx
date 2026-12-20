@@ -3,6 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar } from '../components/shell.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { TAGS, TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
+import { splitByUse, isUsefulTag } from '../data/tagHints.js'
+import TagName, { tagHintId } from '../components/TagName.jsx'
 import { ID3_GENRES_SORTED, useId3GenresVersion } from '../data/id3genres.js'
 import { genreOptions } from '../components/genreOptions.js'
 import FixDialog from '../components/FixDialog.jsx'
@@ -568,6 +570,9 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
   const [libraryPath,    setLibraryPath]    = React.useState('')
   const [tagSettings,    setTagSettings]    = React.useState({})
   const [fixState,       setFixState]       = React.useState(null)
+  // The editor's "More tags" section: opened when a tag from it is added,
+  // so the new field is in view
+  const [moreOpen,       setMoreOpen]       = React.useState(false)
 
   React.useEffect(() => {
     fetch('/api/settings').then(r => r.json()).then(cfg => {
@@ -578,6 +583,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
 
   React.useEffect(() => {
     setArtOpen(false)
+    setMoreOpen(false)
     setMbState({ running: false, error: null })
     setMbLookupResults(null)
     setMbDiffData(null)
@@ -597,11 +603,11 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
     if (k && !baseKeys.includes(k) && !extraKeys.includes(k)) setExtraKeys(e => [...e, k])
     setCustomKey('')
   }
-  const pickableTags = TAGS.filter(t => !t.readOnly && !baseKeys.includes(t.key) && t.key !== 'acoustid_fingerprint' && t.key !== 'lyrics')
+  const pickableTags = splitByUse(TAGS.filter(t => !t.readOnly && !baseKeys.includes(t.key) && t.key !== 'acoustid_fingerprint' && t.key !== 'lyrics'))
 
   const fieldDefs = [...baseKeys, ...shownExtras]
     .filter(k => (tagSettings[k] ?? 'optional') !== 'ignored')
-    .map(k => ({ key: k, label: TAG_BY_KEY[k]?.label ?? k }))
+    .map(k => ({ key: k, label: TAG_BY_KEY[k]?.label ?? k, more: !baseKeys.includes(k) && !isUsefulTag(k) }))
 
   React.useEffect(() => {
     setVals({})
@@ -675,6 +681,44 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
       ? albumObj.tracks[0].fmt
       : null
   const isId3 = selFmt === 'MP3'
+
+  const moreFields = fieldDefs.filter(f => f.more)
+  const fieldOption = t => (
+    <label key={t.key} style={{ display: "flex", gap: 8, padding: "3px 0", fontSize: 13, cursor: "pointer" }}>
+      <input type="checkbox" checked={extraKeys.includes(t.key)} aria-describedby={tagHintId('field-pick', t.key)}
+        onChange={() => { if (!extraKeys.includes(t.key) && !isUsefulTag(t.key)) setMoreOpen(true); toggleExtra(t.key) }}
+        style={{ accentColor: "var(--green)" }} />
+      <span><TagName tagKey={t.key} hintId={tagHintId('field-pick', t.key)} fmt={selFmt} focusable={false} /></span>
+    </label>
+  )
+  const renderField = f => {
+    const isDirty = vals[f.key] !== origVals[f.key]
+    const hintId = TAG_BY_KEY[f.key] ? tagHintId('field', f.key) : undefined
+    const control = {
+      className: "field",
+      "aria-label": f.label,
+      "aria-describedby": hintId,
+      value: vals[f.key] ?? '',
+      onChange: e => setVals(v => ({ ...v, [f.key]: e.target.value })),
+      disabled: loading,
+      style: isDirty ? { borderColor: "var(--pink)", boxShadow: "inset 3px 0 0 var(--pink)" } : null,
+    }
+    return (
+      <div key={f.key}>
+        <div className="label" style={{ display: "flex", justifyContent: "space-between" }}>
+          <span><TagName tagKey={f.key} label={f.label} hintId={hintId} fmt={selFmt} /></span>
+          {isDirty && <span style={{ color: "var(--pink)", fontSize: 10 }}>● PENDING</span>}
+        </div>
+        {f.key === 'genre' && isId3
+          ? <select {...control}>
+              <option value="">—</option>
+              {genreOptions(vals[f.key], ID3_GENRES_SORTED).map(g => <option key={g} value={g}>{g}</option>)}
+            </select>
+          : <input {...control} />
+        }
+      </div>
+    )
+  }
 
   const affectedPaths = React.useMemo(() => {
     if (sel.kind === "track") return [findSelectedTrack(albumObj?.tracks, sel)?.path].filter(Boolean)
@@ -906,12 +950,13 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
               <div style={{ position: "absolute", top: "100%", right: 0, zIndex: 10, background: "var(--bg-2)", border: "1.5px solid var(--green)", boxShadow: "4px 4px 0 var(--pink)", padding: 12, width: 240, marginTop: 4 }}>
                 <div className="label" style={{ marginBottom: 8 }}>Additional fields</div>
                 <div style={{ maxHeight: 240, overflow: "auto" }}>
-                  {pickableTags.map(t => (
-                    <label key={t.key} style={{ display: "flex", gap: 8, padding: "3px 0", fontSize: 13, cursor: "pointer" }}>
-                      <input type="checkbox" checked={extraKeys.includes(t.key)} onChange={() => toggleExtra(t.key)} style={{ accentColor: "var(--green)" }} />
-                      {t.label}
-                    </label>
-                  ))}
+                  {pickableTags.useful.map(fieldOption)}
+                  {pickableTags.more.length > 0 && (
+                    <details open={pickableTags.more.some(t => extraKeys.includes(t.key)) || undefined} style={{ marginTop: 6 }}>
+                      <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--ink-3)", padding: "3px 0" }}>More tags ({pickableTags.more.length})</summary>
+                      {pickableTags.more.map(fieldOption)}
+                    </details>
+                  )}
                   {extraKeys.filter(k => !TAG_BY_KEY[k]).map(k => (
                     <label key={k} style={{ display: "flex", gap: 8, padding: "3px 0", fontSize: 13, cursor: "pointer" }}>
                       <input type="checkbox" checked onChange={() => toggleExtra(k)} style={{ accentColor: "var(--green)" }} />
@@ -931,39 +976,20 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, maxWidth: 720 }}>
-          {fieldDefs.map(f => {
-            const isDirty = vals[f.key] !== origVals[f.key]
-            return (
-              <div key={f.key}>
-                <div className="label" style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>{f.label}</span>
-                  {isDirty && <span style={{ color: "var(--pink)", fontSize: 10 }}>● PENDING</span>}
-                </div>
-                {f.key === 'genre' && isId3
-                  ? <select
-                      className="field"
-                      aria-label={f.label}
-                      value={vals[f.key] ?? ''}
-                      onChange={e => setVals(v => ({ ...v, [f.key]: e.target.value }))}
-                      disabled={loading}
-                      style={isDirty ? { borderColor: "var(--pink)", boxShadow: "inset 3px 0 0 var(--pink)" } : null}
-                    >
-                      <option value="">—</option>
-                      {genreOptions(vals[f.key], ID3_GENRES_SORTED).map(g => <option key={g} value={g}>{g}</option>)}
-                    </select>
-                  : <input
-                      className="field"
-                      aria-label={f.label}
-                      value={vals[f.key] ?? ''}
-                      onChange={e => setVals(v => ({ ...v, [f.key]: e.target.value }))}
-                      disabled={loading}
-                      style={isDirty ? { borderColor: "var(--pink)", boxShadow: "inset 3px 0 0 var(--pink)" } : null}
-                    />
-                }
-              </div>
-            )
-          })}
+          {fieldDefs.filter(f => !f.more).map(renderField)}
         </div>
+        {moreFields.length > 0 && (
+          <details
+            open={moreOpen || moreFields.some(f => vals[f.key] !== origVals[f.key])}
+            onToggle={e => setMoreOpen(e.currentTarget.open)}
+            style={{ marginTop: 18, maxWidth: 720 }}
+          >
+            <summary className="label" style={{ cursor: "pointer", marginBottom: 10 }}>More tags ({moreFields.length})</summary>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+              {moreFields.map(renderField)}
+            </div>
+          </details>
+        )}
 
         {sel.kind === "track" && (() => {
           const fullPath = findSelectedTrack(albumObj?.tracks, sel)?.path ?? ''

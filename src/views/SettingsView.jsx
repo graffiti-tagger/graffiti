@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar, Marker } from '../components/shell.jsx'
 import { FileBrowser } from '../components/FileBrowser.jsx'
 import { PATH_PLACEHOLDER_TAGS, TAG_GROUPS, TAGS_BY_GROUP, useTagSchemaVersion, refreshTagSchema } from '../data/tags.js'
+import TagName, { tagHintId } from '../components/TagName.jsx'
+import { isRenamed, renameRequest } from './tagLabels.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useEventMarker } from '../hooks/useEventMarker.js'
 import { previewPath } from './pathPreview.js'
@@ -144,6 +146,46 @@ const EXAMPLE_VALUES = {
   "%genre%": "Hardcore Punk", "%extension%": "flac",
 }
 
+// A tag's name in Settings → Tags, with Rename and, for a renamed tag, Reset
+const TagLabel = ({ tag }) => {
+  const [editing, setEditing] = React.useState(false)
+  const [value, setValue] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState(null)
+  const save = async label => {
+    setBusy(true); setError(null)
+    try {
+      const r = await fetch('/api/tags/schema/definitions', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(renameRequest(tag, label)),
+      })
+      if (!r.ok && r.status !== 204) throw new Error((await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}`)
+      await refreshTagSchema()
+      setEditing(false)
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  const linkStyle = { fontSize: 11, color: "var(--cyan)", marginLeft: 8 }
+  if (editing) return (
+    <form style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }} onSubmit={e => { e.preventDefault(); save(value) }}>
+      <input className="field" autoFocus aria-label={`Name for ${tag.key}`} value={value} placeholder={tag.defaultLabel}
+        onChange={e => setValue(e.target.value)} onKeyDown={e => e.key === 'Escape' && setEditing(false)}
+        style={{ width: 220, padding: "3px 6px", fontSize: 13 }} />
+      <button className="btn sm" type="submit" disabled={busy}>Save</button>
+      <button className="btn ghost sm" type="button" onClick={() => setEditing(false)}>Cancel</button>
+      {error && <span role="alert" style={{ fontSize: 11, color: "var(--pink)" }}>{error}</span>}
+    </form>
+  )
+  return (
+    <>
+      <span style={{ fontSize: 13, fontWeight: 600 }}><TagName tagKey={tag.key} hintId={tagHintId('policy', tag.key)} /></span>
+      <button type="button" className="text-btn" style={linkStyle} aria-label={`Rename ${tag.label}`} onClick={() => { setValue(tag.label); setEditing(true) }}>Rename</button>
+      {isRenamed(tag) && (
+        <button type="button" className="text-btn" style={linkStyle} disabled={busy} aria-label={`Reset ${tag.label} to ${tag.defaultLabel}`} title={`Back to ${tag.defaultLabel}`} onClick={() => save(null)}>Reset</button>
+      )}
+      {error && <span role="alert" style={{ fontSize: 11, color: "var(--pink)", marginLeft: 8 }}>{error}</span>}
+    </>
+  )
+}
+
 const TagManagerPanel = () => {
   const [open, setOpen] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
@@ -211,7 +253,7 @@ const TagManagerPanel = () => {
             {TAGS_BY_GROUP && Object.values(TAGS_BY_GROUP).flat().map(t => (
               <div key={t.key} style={{ display: "flex", alignItems: "center", gap: 8, padding: "3px 8px", borderBottom: "1px solid var(--line-soft)", fontSize: 12 }}>
                 <span style={{ fontFamily: "var(--f-mono)", color: "var(--ink-3)" }}>{t.key}</span>
-                <span style={{ flex: 1 }}>{t.label}</span>
+                <span style={{ flex: 1 }}><TagName tagKey={t.key} focusable={false} /></span>
                 {t.readOnly && <span style={{ fontSize: 10, color: "var(--ink-4)" }}>ro</span>}
                 <button className="btn ghost" aria-label={`Delete ${t.key}`} style={{ padding: "0 6px", fontSize: 10 }} disabled={busy} onClick={() => call('DELETE', '/api/tags/schema/definitions', { key: t.key })}>×</button>
               </div>
@@ -721,6 +763,35 @@ const SettingsView = ({ onAddMusic }) => {
                 const tags = TAGS_BY_GROUP[group.key] ?? []
                 if (tags.length === 0) return null
                 const hasShortcuts = ['replaygain', 'musicbrainz', 'acoustid'].includes(group.key)
+                const rows = tags.map(tag => (
+                  <div key={tag.key} style={{ display: "flex", alignItems: "center", gap: 12, padding: "7px 0", borderBottom: "1px solid var(--line-soft)" }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <TagLabel tag={tag} />
+                      <span style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--ink-4)", marginLeft: 8, overflowWrap: "anywhere" }}>{tag.key}</span>
+                      {tag.readOnly && (
+                        <span style={{ fontSize: 10, color: "var(--ink-4)", marginLeft: 8, border: "1px solid var(--line)", padding: "1px 5px" }}>read-only</span>
+                      )}
+                    </div>
+                    <TagModeToggle
+                      tagKey={tag.key}
+                      value={config.tagSettings?.[tag.key] ?? (tag.readOnly ? 'ignored' : 'optional')}
+                      onChange={v => setTagSetting(tag.key, v)}
+                      readOnly={tag.readOnly}
+                    />
+                  </div>
+                ))
+                // Tags found in files under names of their own: often many, so collapsed
+                if (group.key === 'other') {
+                  return (
+                    <details key={group.key} style={{ marginBottom: 24 }}>
+                      <summary style={{ cursor: "pointer", marginBottom: 6 }}>
+                        <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>{group.label.toUpperCase()}</span>
+                        <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>{tags.length} tag{tags.length !== 1 ? 's' : ''} found in files</span>
+                      </summary>
+                      {rows}
+                    </details>
+                  )
+                }
                 return (
                   <div key={group.key} style={{ marginBottom: 24 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
@@ -732,23 +803,7 @@ const SettingsView = ({ onAddMusic }) => {
                         </div>
                       )}
                     </div>
-                    {tags.map(tag => (
-                      <div key={tag.key} style={{ display: "flex", alignItems: "center", gap: 12, padding: "7px 0", borderBottom: "1px solid var(--line-soft)" }}>
-                        <div style={{ flex: 1 }}>
-                          <span style={{ fontSize: 13, fontWeight: 600 }}>{tag.label}</span>
-                          <span style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--ink-4)", marginLeft: 8 }}>{tag.key}</span>
-                          {tag.readOnly && (
-                            <span style={{ fontSize: 10, color: "var(--ink-4)", marginLeft: 8, border: "1px solid var(--line)", padding: "1px 5px" }}>read-only</span>
-                          )}
-                        </div>
-                        <TagModeToggle
-                          tagKey={tag.key}
-                          value={config.tagSettings?.[tag.key] ?? (tag.readOnly ? 'ignored' : 'optional')}
-                          onChange={v => setTagSetting(tag.key, v)}
-                          readOnly={tag.readOnly}
-                        />
-                      </div>
-                    ))}
+                    {rows}
                   </div>
                 )
               })}
