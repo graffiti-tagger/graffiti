@@ -41,11 +41,13 @@ Please stay reachable for questions on your PR. If a PR goes quiet, maintainers 
 Lint, type-check, tests and build must pass:
 
 ```bash
-npm ci && npm run lint && npm run build
+npm ci && npm run lint && npm test && npm run build
 cd backend && npm ci && npx tsc --noEmit && npm test
 ```
 
-Add tests for new behaviour.
+Add tests for new behaviour. Both the frontend and the backend use Node's built-in test runner (`node:test`). For mocks and fake timers use `mock` from `node:test`, or pass the dependency in (see the `timers` parameter of `startInboxWatcher`).
+
+Backend tests that need an external tool (`ffmpeg`, `metaflac`, `fpcalc`, `rsgain`, …) skip themselves when it isn't installed, so `npm test` always runs every test file. Fingerprint tests also skip, with the reason, when `fpcalc` is installed but fails on a plain FLAC file (Debian bookworm's `fpcalc` 1.5.1 does). CI installs the tools, so everything runs there.
 
 ## Credit lives in git history
 

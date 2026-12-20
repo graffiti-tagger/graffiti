@@ -1,7 +1,8 @@
 // Shared test helpers — imported by test files, not a test file itself.
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { access } from 'node:fs/promises'
+import { access, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { accessSync, constants } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -33,6 +34,35 @@ export const BINS = {
 
 export async function hasBin(p: string): Promise<boolean> {
   return access(p).then(() => true, () => false)
+}
+
+let fpcalcCheck: Promise<string | null> | undefined
+
+/**
+ * Why fingerprint tests can't run here, or null when fpcalc works. fpcalc is
+ * run once on a 10-second FLAC file. Some builds (Debian bookworm's fpcalc
+ * 1.5.1 with FFmpeg 5.1) print a fingerprint but exit with code 3 because
+ * they treat the end of the file as a decoding error.
+ */
+export function fpcalcProblem(): Promise<string | null> {
+  fpcalcCheck ??= (async () => {
+    if (!(await hasBin(BINS.ffmpeg))) return 'ffmpeg not found'
+    if (!(await hasBin(BINS.fpcalc))) return 'fpcalc not found (install libchromaprint-tools)'
+    const dir = await mkdtemp(join(tmpdir(), 'gt-fpcalc-check-'))
+    try {
+      const f = join(dir, 'check.flac')
+      await makeSilentFlac(f, 10)
+      await execFileP(BINS.fpcalc, ['-json', f])
+      return null
+    } catch (err) {
+      const e = err as { code?: unknown; stderr?: string; message: string }
+      const why = (e.stderr || e.message).trim().split('\n')[0]
+      return `fpcalc at ${BINS.fpcalc} is broken (exit code ${e.code}: ${why})`
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })()
+  return fpcalcCheck
 }
 
 /** Create a silent FLAC file (mono, 44.1 kHz). Default duration is 1 second. */

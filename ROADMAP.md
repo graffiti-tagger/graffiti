@@ -14,12 +14,6 @@ The HTTP API has no login: anyone who can reach the port can use it. The README 
 
 There is no `.m4b` (audiobook) handling: it isn't in `SUPPORTED_AUDIO_EXTS` (`backend/src/audioFormats.ts`) and no tag driver handles it, so ingest refuses it.
 
-## Testing
-
-### Two test runners
-
-The backend uses Node's built-in test runner for most tests and Vitest for two files (`src/__tests__/watcher.test.ts` and `src/pipeline/__tests__/coverart.test.ts`), wired together in the `test` script in `backend/package.json`. Consolidate on one.
-
 ## Future features
 
 These were removed because they were unfinished: a setting or endpoint that looked like it worked but did nothing. Each entry says what a finished version would do.
