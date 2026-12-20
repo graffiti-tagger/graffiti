@@ -110,8 +110,10 @@ export async function runFixAction(action, ctx) {
   const runJob = ctx.runJob ?? ((url, body) => ctx.sendJSON(url, 'POST', body))
   switch (action) {
     case 'replaygain': {
+      // One run over the whole album as Health counts it
       const paths = ctx.replayGainPaths ?? ctx.paths
-      await runJob('/api/library/replaygain', { paths }, { tag: replayGainTag(paths) })
+      const result = await runJob('/api/library/replaygain', { paths, album: true }, { tag: replayGainTag(paths) })
+      if (result?.warning) return result.warning
       return `ReplayGain written to ${paths.length} track${paths.length !== 1 ? 's' : ''}`
     }
     case 'recheck': {

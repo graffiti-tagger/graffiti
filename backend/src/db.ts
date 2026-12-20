@@ -5,7 +5,7 @@ import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from
 import { formatKeysOf, getMappingRows, keyTablesFromRows, mergedInto } from './tagMappings.js'
 import { ensureEventTable } from './eventLog.js'
 import { withProbe, type ProbeId, type ProbeRecord } from './pipeline/integrityChecks.js'
-import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumCheckFailsSql, albumCheckSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthPolicy, type IssueKind } from './pipeline/health.js'
+import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumCheckFailsSql, albumIdentity, albumCheckSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthPolicy, type IssueKind } from './pipeline/health.js'
 import { DUPLICATE_TRACKS, duplicateKeys, duplicateSets } from './pipeline/duplicates.js'
 import fs from 'fs'
 import os from 'os'
@@ -788,6 +788,19 @@ export function blockedReadOnlyKeys(db: Database.Database, keys: string[]): stri
   // or "encoder".
   const readOnly = getReadOnlyTagKeys(db)
   return keys.filter(k => readOnly.has(logicalTagKey(k)))
+}
+
+/**
+ * Every track of the albums of these tracks, one list per album, albums as
+ * Health groups them (albumIdentity: album artist, else artist, and album;
+ * not by folder or release ID).
+ */
+export function healthAlbumRows(db: Database.Database, paths: string[]): TrackRow[][] {
+  const seeds = db.prepare('SELECT * FROM tracks WHERE path IN (SELECT value FROM json_each(?))').all(JSON.stringify(paths)) as TrackRow[]
+  const albums = new Map<string, TrackRow>()
+  for (const row of seeds) albums.set(albumIdentity(row), row)
+  const of = db.prepare(`SELECT * FROM tracks WHERE ${ALBUM_ARTIST_SQL} = ? AND ${ALBUM_TITLE_SQL} = ? ORDER BY path`)
+  return [...albums.values()].map(row => of.all(row.albumartist ?? row.artist ?? 'Unknown Artist', row.album ?? 'Unknown Album') as TrackRow[])
 }
 
 // Albums with issues under the health policy, grouped as albumIdentity groups them

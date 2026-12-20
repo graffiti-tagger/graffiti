@@ -312,7 +312,9 @@ test('health-summary and health-checks', async () => {
   assert.match(badRequest(await app.inject({ url: '/api/library/health-summary?issues=yes' })), /issues/)
   const issues = (await app.inject(post('/api/library/health-issues', { paths: ['/m/a.flac', '/m/b.flac', '/m/c.flac'] }))).json()
   assert.deepEqual(issues.issues.map((i: { kind: string; missing: number }) => [i.kind, i.missing]), [['album_gain_differs', 3], ['missing_tag', 1]])
-  assert.equal(issues.issues[0].hint, 'Run ReplayGain (rsgain) on the whole album.')
+  // What differs leads the hint
+  assert.equal(issues.issues[0].detail, '2 different album gains; 1 of 3 tracks has none.')
+  assert.equal(issues.issues[0].hint, '2 different album gains; 1 of 3 tracks has none. Run ReplayGain (rsgain) on the whole album.')
   // Album gain is fixed by ReplayGain alone; the missing title by MusicBrainz
   assert.deepEqual(issues.fixes.map((g: { fix: string; keys: string[] }) => [g.fix, g.keys]), [['musicbrainz', ['title']], ['replaygain', ['album_gain_differs']]])
   const albums = (await app.inject({ url: '/api/library/albums?unhealthy=1' })).json()

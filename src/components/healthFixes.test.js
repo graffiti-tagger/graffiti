@@ -126,3 +126,16 @@ test('every fix and action the server can send has a title and a label', () => {
 test('loadFixes refuses an unexpected answer', async () => {
   await assert.rejects(loadFixes(async () => ({}), PATHS), /Unexpected response/)
 })
+
+test('the ReplayGain fix runs once over the whole album as Health counts it (album: true)', async () => {
+  const bodies = []
+  const runJob = async (url, body) => { bodies.push([url, body]); return undefined }
+  const message = await runFixAction('replaygain', { runJob, paths: PATHS })
+  assert.deepEqual(bodies, [['/api/library/replaygain', { paths: PATHS, album: true }]])
+  assert.equal(message, 'ReplayGain written to 3 tracks')
+})
+
+test('a ReplayGain fix that leaves the album gain differing says why', async () => {
+  const runJob = async () => ({ warning: '"A": album gain still differs. 2 different album gains.' })
+  assert.equal(await runFixAction('replaygain', { runJob, paths: PATHS }), '"A": album gain still differs. 2 different album gains.')
+})

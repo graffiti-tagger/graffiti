@@ -89,6 +89,14 @@ function firstStr(tags: Tags, key: string): string {
  * different MusicBrainz release IDs are different releases; when there is
  * only one release ID, tracks without one (still under review) belong to it.
  * Files with no tags fall back to one group per folder.
+ *
+ * Used where files are not yet known to be one album: the inbox, Process,
+ * the library ReplayGain job, and "Run ReplayGain" on chosen files. It is
+ * finer than Health's album (albumIdentity: album artist, else artist, and
+ * album; no folder, no release ID), so one Health album can get several
+ * album gains from it (albumSplitReasons says why). Fixing an album from
+ * Health, Fix or the album page runs rsgain once over the Health album
+ * instead (POST /api/library/replaygain with album: true).
  */
 export function groupByAlbum(files: Array<{ path: string; tags: Tags }>): string[][] {
   const byName = new Map<string, Array<{ path: string; releaseId: string }>>()
@@ -164,4 +172,42 @@ export async function albumGainGroups(paths: string[], readTags: ReadTags = p =>
   const given = new Set(paths)
   const groups = await albumGroupsOf([...all].sort(), readTags)
   return groups.filter(g => g.some(p => given.has(p)))
+}
+
+/**
+ * Why groupByAlbum splits these files (one Health album) into more than one
+ * album: "tracks are in 2 folders", "tracks have 2 release IDs". [] when it
+ * keeps them together.
+ */
+export function albumSplitReasons(files: Array<{ path: string; tags: Tags }>): string[] {
+  if (groupByAlbum(files).length <= 1) return []
+  const reasons: string[] = []
+  const folders = new Set(files.map(f => path.dirname(f.path))).size
+  if (folders > 1) reasons.push(`tracks are in ${folders} folders`)
+  const releases = new Set(files.map(f => fileIdentifiers(f.tags).releaseIds[0] ?? '').filter(Boolean)).size
+  if (releases > 1) reasons.push(`tracks have ${releases} release IDs`)
+  const albumArtists = new Set(files.map(f => firstStr(f.tags, 'albumartist'))).size
+  if (albumArtists > 1) reasons.push(files.some(f => !firstStr(f.tags, 'albumartist')) ? 'some tracks have no album artist tag' : `tracks have ${albumArtists} album artist tags`)
+  return reasons
+}
+
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+const listed = (parts: string[]) => parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+
+/**
+ * What is wrong with one Health album's album gain, and why ReplayGain run
+ * on folders or the whole library leaves it so. `album_gain` as albumGainOf
+ * gives it. '' when the album gain is the same on every track.
+ */
+export function albumGainExplanation(rows: Array<{ path: string; tags_json: string; album_gain: string | null }>): string {
+  const missing = rows.filter(r => !r.album_gain).length
+  const values = new Set(rows.map(r => r.album_gain).filter(Boolean)).size
+  if (values === 0 || (values === 1 && missing === 0)) return ''
+  const parts = [
+    ...(values > 1 ? [`${values} different album gains`] : []),
+    ...(missing ? [`${missing} of ${rows.length} tracks ${missing === 1 ? 'has' : 'have'} none`] : []),
+  ]
+  const reasons = albumSplitReasons(rows.map(r => ({ path: r.path, tags: parseTags(r.tags_json) })))
+  const why = reasons.length ? ` ${sentence(listed(reasons))}, so ReplayGain on a folder or the whole library treats them as separate albums.` : ''
+  return `${sentence(parts.join('; '))}.${why}`
 }
