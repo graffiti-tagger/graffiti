@@ -86,8 +86,17 @@ describe('config — legacy mb_* tag settings', () => {
       musicbrainz_releaseid: 'ignored',
       musicbrainz_artistid: 'mandatory',
       musicbrainz_releasegroupid: 'ignored',
-      musicbrainz_trackid: 'mandatory',
+      musicbrainz_releasetrackid: 'mandatory',
     })
+  })
+
+  test('maps the old musicbrainz_trackid policy (release track ID) to musicbrainz_releasetrackid', async () => {
+    await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
+      tagSettings: { musicbrainz_trackid: 'mandatory' },
+    }))
+    const cfg = await readConfig()
+    assert.equal(cfg.tagSettings.musicbrainz_releasetrackid, 'mandatory')
+    assert.equal(cfg.tagSettings.musicbrainz_trackid, undefined)
   })
 
   test('keeps an existing musicbrainz_* value over the legacy key', async () => {

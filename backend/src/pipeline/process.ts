@@ -57,9 +57,22 @@ export function fileIdentifiers(tags: Record<string, unknown>): FileIdentifiers 
   return {
     recordingIds:    fileValues(tags, 'musicbrainz_recordingid'),
     releaseIds:      fileValues(tags, 'musicbrainz_releaseid'),
-    releaseTrackIds: fileValues(tags, 'musicbrainz_trackid'),
+    releaseTrackIds: fileValues(tags, 'musicbrainz_releasetrackid'),
     releaseGroupIds: fileValues(tags, 'musicbrainz_releasegroupid'),
   }
+}
+
+/**
+ * A library track that already holds this recording, under any name for the
+ * recording ID (MUSICBRAINZ_RECORDINGID, or Picard's MUSICBRAINZ_TRACKID).
+ */
+export function findLibraryDuplicate<T extends { tags_json: string | null }>(tracks: T[], recordingId: string | null | undefined): T | undefined {
+  if (!recordingId) return undefined
+  return tracks.find(t => {
+    try {
+      return fileIdentifiers(JSON.parse(t.tags_json ?? '{}')).recordingIds.includes(recordingId)
+    } catch { return false }
+  })
 }
 
 const NO_IDS: FileIdentifiers = { recordingIds: [], releaseIds: [], releaseTrackIds: [], releaseGroupIds: [] }
@@ -356,7 +369,7 @@ export async function processFiles(
   const ts = config.tagSettings ?? {}
   const skipAcoustid = ['acoustid_id', 'acoustid_fingerprint']
     .every(k => (ts[k] ?? 'optional') === 'ignored')
-  const skipMusicbrainz = ['musicbrainz_recordingid', 'musicbrainz_releaseid', 'musicbrainz_artistid', 'musicbrainz_releasegroupid', 'musicbrainz_trackid']
+  const skipMusicbrainz = ['musicbrainz_recordingid', 'musicbrainz_releaseid', 'musicbrainz_artistid', 'musicbrainz_releasegroupid', 'musicbrainz_releasetrackid']
     .every(k => (ts[k] ?? 'optional') === 'ignored')
 
   const acquireAcoustID = makeRateLimiter(400)
@@ -490,15 +503,7 @@ export async function processFiles(
 
       // ── 5. Duplicate check ──────────────────────────────────────────
       emit({ path: filePath, step: 'duplicate', status: 'running' })
-      const dupTrack = libraryTracks.find(t => {
-        if (bestRecordingId) {
-          try {
-            const tags = JSON.parse(t.tags_json ?? '{}')
-            if (tags.musicbrainz_recordingid === bestRecordingId) return true
-          } catch { /* ignore */ }
-        }
-        return false
-      })
+      const dupTrack = findLibraryDuplicate(libraryTracks, bestRecordingId)
       if (dupTrack) {
         result.isDuplicate = true
         result.duplicatePath = dupTrack.path

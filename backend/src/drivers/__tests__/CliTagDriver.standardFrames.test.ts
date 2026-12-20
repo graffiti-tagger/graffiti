@@ -210,17 +210,17 @@ describe('MP3 — standard ID3 frames', () => {
     const f = file('.mp3')
     await makeSilentMp3(f)
     await driver.writeTags(f, {
-      rg_album_gain: '-6.00 dB', musicbrainz_albumid: 'rel-id', musicbrainz_trackid: 'trk-id', initialkey: 'Am',
+      rg_album_gain: '-6.00 dB', musicbrainz_albumid: 'rel-id', musicbrainz_trackid: 'rec-id', initialkey: 'Am',
     })
     const frames = await id3Frames(f)
-    assert.deepEqual(txxx(frames), {
-      REPLAYGAIN_ALBUM_GAIN: '-6.00 dB', 'MusicBrainz Album Id': 'rel-id', 'MusicBrainz Release Track Id': 'trk-id',
-    })
+    assert.deepEqual(txxx(frames), { REPLAYGAIN_ALBUM_GAIN: '-6.00 dB', 'MusicBrainz Album Id': 'rel-id' })
+    // Picard's MUSICBRAINZ_TRACKID is the recording ID
+    assert.deepEqual(frames.filter(fr => fr.id === 'UFID').map(ufid), [{ owner: 'http://musicbrainz.org', id: 'rec-id' }])
     assert.equal(textOf(frames.find(fr => fr.id === 'TKEY')!), 'Am')
     const read = await driver.readTags(f)
     assert.equal(read.replaygain_album_gain, '-6.00 dB')
     assert.equal(read.musicbrainz_releaseid, 'rel-id')
-    assert.equal(read.musicbrainz_releasetrackid, 'trk-id')
+    assert.equal(read.musicbrainz_recordingid, 'rec-id')
     assert.equal(read.key, 'Am')
   })
 
@@ -431,6 +431,16 @@ describe('M4A — standard MP4 atoms', () => {
 
     const read = await driver.readTags(f)
     for (const [k, v] of Object.entries(tags)) assert.equal(read[k], v, k)
+  })
+
+  test('musicbrainz_trackid (Picard\'s name for the recording ID) goes to MusicBrainz Track Id', async t => {
+    if (!(await have(BINS.AtomicParsley, BINS.ffmpeg))) { t.skip('AtomicParsley and ffmpeg required'); return }
+    const f = file('.m4a')
+    await makeSilentM4a(f)
+    await driver.writeTags(f, { musicbrainz_trackid: 'rec-id' })
+    const atoms = await apAtoms(f)
+    assert.ok(atoms.includes('[com.apple.iTunes;MusicBrainz Track Id] contains: rec-id'), atoms)
+    assert.equal((await driver.readTags(f)).musicbrainz_recordingid, 'rec-id')
   })
 
   test('reads ©lyr, ©grp and tmpo written by ffmpeg', async t => {

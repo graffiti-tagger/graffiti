@@ -136,8 +136,8 @@ const ALIASES: Record<string, string> = {
   rg_album_gain: 'replaygain_album_gain',
   rg_album_peak: 'replaygain_album_peak',
   musicbrainz_albumid: 'musicbrainz_releaseid',
-  // Graffiti's musicbrainz_trackid is the release track ID (see db.ts)
-  musicbrainz_trackid: 'musicbrainz_releasetrackid',
+  // Picard's MUSICBRAINZ_TRACKID is the recording ID
+  musicbrainz_trackid: 'musicbrainz_recordingid',
   totaltracks: 'tracktotal',
   totaldiscs: 'disctotal',
   initialkey: 'key',

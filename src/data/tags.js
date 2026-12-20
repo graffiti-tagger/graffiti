@@ -273,8 +273,8 @@ export const TAGS = [
     placeholder: null,
   },
   {
-    key: "musicbrainz_trackid",
-    label: "MB Track ID",
+    key: "musicbrainz_releasetrackid",
+    label: "MB Release Track ID",
     group: "musicbrainz",
     gridDefault: false,
     placeholder: null,

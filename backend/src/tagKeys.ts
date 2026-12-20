@@ -10,11 +10,11 @@ export const VORBIS_TO_LOGICAL: Record<string, string> = {
   musicbrainz_releaseid:      'musicbrainz_releaseid',
   musicbrainz_albumid:        'musicbrainz_releaseid',       // Picard legacy alias
   musicbrainz_artistid:       'musicbrainz_artistid',
-  musicbrainz_albumartistid:  'musicbrainz_artistid',        // Picard legacy alias
   musicbrainz_releasegroupid: 'musicbrainz_releasegroupid',
   musicbrainz_albumreleasegroupid: 'musicbrainz_releasegroupid',
-  musicbrainz_trackid:        'musicbrainz_trackid',
-  musicbrainz_releasetrackid: 'musicbrainz_trackid',         // Picard legacy alias
+  // Picard's MUSICBRAINZ_TRACKID holds the recording ID; the release track ID
+  // is MUSICBRAINZ_RELEASETRACKID. MUSICBRAINZ_ALBUMARTISTID is its own tag.
+  musicbrainz_trackid:        'musicbrainz_recordingid',
   acoustid_id:                'acoustid_id',
   acoustid_fingerprint:       'acoustid_fingerprint',
   encoded_by:                 'encoder',

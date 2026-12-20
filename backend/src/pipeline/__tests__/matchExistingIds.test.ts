@@ -5,7 +5,7 @@ import { jsonResponse } from '../../__tests__/helpers.js'
 import { lookupAcoustID } from '../acoustid.js'
 import { lookupRecording, fetchReleaseTracklist, type MBRecording, type MBRelease } from '../musicbrainz.js'
 import {
-  fileIdentifiers, rankAcoustIDMatches, chooseReleaseForFile, identifierMismatch, releaseFromTracklist, reviewReason,
+  fileIdentifiers, findLibraryDuplicate, rankAcoustIDMatches, chooseReleaseForFile, identifierMismatch, releaseFromTracklist, reviewReason,
 } from '../process.js'
 
 let originalFetch: typeof globalThis.fetch
@@ -41,6 +41,27 @@ describe('fileIdentifiers', () => {
       musicbrainz_releasetrackid: 't-us', musicbrainz_albumreleasegroupid: 'white', title: 'x',
     })
     assert.deepEqual(ids, { recordingIds: ['rec-a'], releaseIds: ['us'], releaseTrackIds: ['t-us'], releaseGroupIds: ['white'] })
+  })
+
+  test('Picard\'s MUSICBRAINZ_TRACKID is the recording ID, not the release track ID', () => {
+    const ids = fileIdentifiers({ MUSICBRAINZ_TRACKID: 'rec-a', MUSICBRAINZ_RELEASETRACKID: 't-us' })
+    assert.deepEqual(ids.recordingIds, ['rec-a'])
+    assert.deepEqual(ids.releaseTrackIds, ['t-us'])
+  })
+})
+
+describe('findLibraryDuplicate', () => {
+  test('finds a library track holding the recording under either name', () => {
+    const tracks = [
+      { path: '/lib/a.flac', tags_json: JSON.stringify({ title: 'x' }) },
+      { path: '/lib/b.flac', tags_json: JSON.stringify({ MUSICBRAINZ_TRACKID: 'rec-a' }) },
+      { path: '/lib/c.mp3', tags_json: JSON.stringify({ musicbrainz_recordingid: 'rec-c' }) },
+      { path: '/lib/d.flac', tags_json: 'not json' },
+    ]
+    assert.equal(findLibraryDuplicate(tracks, 'rec-a')?.path, '/lib/b.flac')
+    assert.equal(findLibraryDuplicate(tracks, 'rec-c')?.path, '/lib/c.mp3')
+    assert.equal(findLibraryDuplicate(tracks, 'rec-z'), undefined)
+    assert.equal(findLibraryDuplicate(tracks, undefined), undefined)
   })
 })
 
@@ -128,6 +149,11 @@ describe('identifierMismatch', () => {
   test('none when the file has no IDs or they agree', () => {
     assert.deepEqual(identifierMismatch(none, recording, recording.releases[0]), [])
     assert.deepEqual(identifierMismatch({ ...none, recordingIds: ['rec-a'], releaseIds: ['uk'] }, recording, recording.releases[0]), [])
+  })
+
+  test('a recording ID under Picard\'s MUSICBRAINZ_TRACKID that differs is a mismatch', () => {
+    const m = identifierMismatch(fileIdentifiers({ MUSICBRAINZ_TRACKID: 'rec-z' }), recording, undefined)
+    assert.deepEqual(m, [{ key: 'musicbrainz_recordingid', file: 'rec-z', match: 'rec-a' }])
   })
 
   test('the recording differs', () => {
