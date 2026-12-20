@@ -301,17 +301,22 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   })
 
   // Health breakdown: for a set of paths, each failing check (missing tag,
-  // missing art, track length, album gain differs) with how many tracks fail
-  // it, a label and a fix hint. Read from the index only, so not confined to
-  // the library folder.
+  // missing art, integrity checks, album gain differs) with how many tracks
+  // fail it, a label and a fix hint; and each track's integrity hits. Read
+  // from the index only, so not confined to the library folder.
   app.post<{ Body: { paths: string[] } }>('/api/library/health-issues', {
     schema: { body: object({ paths: optionalPathList }, ['paths']) },
   }, async req => {
     const config = await deps.config()
     const db = deps.db()
     const rows = req.body.paths.flatMap(p => getTrackByPath(db, p) ?? [])
-    const { issues, total } = healthIssues(rows, healthPolicy(config))
-    return { total, issues: issues.map(i => ({ ...i, ...issueLabel(i), hint: issueHint(i) })) }
+    const policy = healthPolicy(config)
+    const { issues, total } = healthIssues(rows, policy)
+    // Integrity hits by track, with what is wrong: the file is the thing to fix
+    const tracks = rows.flatMap(row => storedTrackHealth(row, policy).issues
+      .filter(i => i.detail !== undefined)
+      .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), detail: i.detail })))
+    return { total, issues: issues.map(i => ({ ...i, ...issueLabel(i), hint: issueHint(i) })), tracks }
   })
 
   // Only files inside the library are deleted; deleteLibraryFiles refuses the rest

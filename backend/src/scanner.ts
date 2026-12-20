@@ -5,6 +5,8 @@ import { getDb, upsertTrack, getTrackByPath, removeOrphanedTracks, TrackRow } fr
 import { readConfig } from './config.js'
 import { driverFor } from './drivers/index.js'
 import { computeHealth, healthPolicy } from './pipeline/health.js'
+import { currentProbes, integrityCheckOn, probeWanted, withProbe } from './pipeline/integrityChecks.js'
+import { structureFacts, type StructureWanted } from './pipeline/structureChecks.js'
 import { errorDetails, log } from './eventLog.js'
 import { isSupportedAudio } from './audioFormats.js'
 import { CancelledError, currentSignal, isCancelled } from './cancel.js'
@@ -97,11 +99,41 @@ async function pictureTypesOrWarn(driver: ITagDriver, filePath: string): Promise
 }
 
 /** The art and health columns of a track. */
-function healthColumns(tagsJson: string, pictureTypes: number[], duration: string | null, policy: ReturnType<typeof healthPolicy>) {
+function healthColumns(
+  tagsJson: string, pictureTypes: number[], duration: string | null, policy: ReturnType<typeof healthPolicy>,
+  integrity: { json: string | null; size: number; mtime: number },
+) {
+  const probes = currentProbes(integrity.json, integrity.size, integrity.mtime)
   return {
     has_cover_art: pictureTypes.length > 0 ? 1 : 0,
     picture_types: JSON.stringify(pictureTypes),
-    health_score: computeHealth(tagsJson, { pictureTypes, duration }, policy),
+    health_score: computeHealth(tagsJson, { pictureTypes, duration, probes }, policy),
+  }
+}
+
+/** Which structure checks (integrityChecks.ts) are on. */
+function structureWanted(healthChecks: unknown): StructureWanted | null {
+  if (!probeWanted('structure', healthChecks)) return null
+  return {
+    mp3: integrityCheckOn('mp3_crc', healthChecks),
+    flacMd5: integrityCheckOn('flac_md5', healthChecks),
+    m4a: integrityCheckOn('m4a_structure', healthChecks),
+  }
+}
+
+/**
+ * The track's integrity_json with the structure checks run on the file as
+ * it is now (size, mtime). Unchanged when they are off; a file that can't be
+ * read keeps no structure result.
+ */
+async function withStructure(filePath: string, json: string | null, size: number, mtime: number, wanted: StructureWanted | null): Promise<string | null> {
+  if (!wanted) return json
+  try {
+    const facts = await structureFacts(filePath, wanted)
+    return withProbe(json, 'structure', { size, mtime, at: Date.now(), ...facts })
+  } catch (err) {
+    log.warn('scan', `Structure check failed: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+    return withProbe(json, 'structure', null)
   }
 }
 
@@ -118,11 +150,13 @@ export async function rescanFile(filePath: string, driver: ITagDriver): Promise<
   const duration = info.duration ?? existing?.duration ?? null
   const ext = path.extname(filePath).toLowerCase().slice(1)
   const tagsJson = JSON.stringify(tags)
+  const mtime = Math.floor(stat.mtimeMs / 1000)
+  const integrityJson = await withStructure(filePath, existing?.integrity_json ?? null, stat.size, mtime, structureWanted(cfg.healthChecks))
   upsertTrack(db, {
     path:        filePath,
     format:      ext,
     file_size:      stat.size,
-    file_mtime:     Math.floor(stat.mtimeMs / 1000),
+    file_mtime:     mtime,
     file_birthtime: Math.floor((stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs) / 1000),
     title:          firstStr(tags, 'title'),
     artist:         firstStr(tags, 'artist'),
@@ -134,7 +168,8 @@ export async function rescanFile(filePath: string, driver: ITagDriver): Promise<
     genre:          firstStr(tags, 'genre'),
     duration,
     tags_json:      tagsJson,
-    ...healthColumns(tagsJson, pictureTypes, duration, healthPolicy(cfg)),
+    integrity_json: integrityJson,
+    ...healthColumns(tagsJson, pictureTypes, duration, healthPolicy(cfg), { json: integrityJson, size: stat.size, mtime }),
   })
 }
 
@@ -185,7 +220,9 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
   const stopIfCancelled = () => { if (signal?.aborted) throw new CancelledError() }
   const start = Date.now()
   const db = getDb()
-  const policy = healthPolicy(await readConfig())
+  const cfg = await readConfig()
+  const policy = healthPolicy(cfg)
+  const wantedStructure = structureWanted(cfg.healthChecks)
   const result: ScanResult = {
     scanned: 0, added: 0, updated: 0, skipped: 0, errors: 0, removed: 0, durationMs: 0,
   }
@@ -235,6 +272,7 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
     let tagMap: Map<string, TagMap>
     let durationMap: Map<string, string | null>
     let pictureMap: Map<string, number[]>
+    const integrityMap = new Map<string, string | null>()
     try {
       const [tags, durations, artResults] = await Promise.all([
         driver.readTagsBatch(toScan),
@@ -244,6 +282,14 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
       tagMap = tags
       durationMap = durations
       pictureMap = new Map(artResults)
+      // Structure checks, one file at a time (an MP3 is read in full)
+      for (const f of toScan) {
+        stopIfCancelled()
+        const stat = stats[dirFiles.indexOf(f)]
+        if (!stat) continue
+        const existing = getTrackByPath(db, f)
+        integrityMap.set(f, await withStructure(f, existing?.integrity_json ?? null, stat.size, Math.floor(stat.mtimeMs / 1000), wantedStructure))
+      }
     } catch (err) {
       stopIfCancelled()
       log.error('scan', `Could not scan files in ${path.dirname(toScan[0])}`, { path: path.dirname(toScan[0]), details: errorDetails(err) })
@@ -268,12 +314,14 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
         const ext = path.extname(filePath).toLowerCase().slice(1)
         const tagsJson = JSON.stringify(tags)
         const duration = durationMap.get(filePath) ?? null
+        const integrityJson = integrityMap.get(filePath) ?? existing?.integrity_json ?? null
+        const mtime = Math.floor(stat.mtimeMs / 1000)
 
         upsertTrack(db, {
           path:        filePath,
           format:      ext,
           file_size:      stat.size,
-          file_mtime:     Math.floor(stat.mtimeMs / 1000),
+          file_mtime:     mtime,
           file_birthtime: Math.floor((stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs) / 1000),
           title:          firstStr(tags, 'title'),
           artist:         firstStr(tags, 'artist'),
@@ -285,7 +333,8 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
           genre:          firstStr(tags, 'genre'),
           duration,
           tags_json:      tagsJson,
-          ...healthColumns(tagsJson, pictureMap.get(filePath) ?? [], duration, policy),
+          integrity_json: integrityJson,
+          ...healthColumns(tagsJson, pictureMap.get(filePath) ?? [], duration, policy, { json: integrityJson, size: stat.size, mtime }),
         })
 
         if (isNew) result.added++

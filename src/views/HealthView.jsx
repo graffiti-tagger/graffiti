@@ -4,12 +4,14 @@ import { TopNav, StatusBar } from '../components/shell.jsx'
 import FixDialog from '../components/FixDialog.jsx'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
 import HealthTools from '../components/HealthTools.jsx'
+import IntegrityRuns from '../components/IntegrityRuns.jsx'
+import { SEVERITY_WORD } from '../components/integrityRuns.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useEventMarker } from '../hooks/useEventMarker.js'
 import { TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
 import {
-  fetchHealthSummary, fetchAlbumIssues, issueLabel, issueTotals, albumsWithIssue, mapLimit,
+  fetchHealthSummary, fetchAlbumIssues, fetchTrackHits, spectrogramUrl, issueLabel, issueTotals, albumsWithIssue, mapLimit,
 } from '../data/health.js'
 import { ignoredTagCount } from './healthPolicy.js'
 
@@ -105,6 +107,48 @@ function IssuesByKind({ totals, pick, onPick, loading }) {
   )
 }
 
+const fileName = p => p.split(/[\\/]/).pop()
+
+// Integrity hits by file: what is wrong with each, and its spectrogram for fake lossless
+function FileHits({ paths, labelOf }) {
+  const [hits, setHits] = React.useState(undefined)
+  const [shown, setShown] = React.useState(null)
+  React.useEffect(() => {
+    let live = true
+    fetchTrackHits(sendJSON, paths).then(h => { if (live) setHits(h) }, () => { if (live) setHits(null) })
+    return () => { live = false }
+  }, [paths])
+  if (!hits || hits.length === 0) return null
+  return (
+    <section>
+      <h3 className="label" style={{ margin: '0 0 8px' }}>Files</h3>
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0, border: '1.5px solid var(--line)' }}>
+        {hits.map(h => (
+          <li key={`${h.path}\u0000${h.key}`} style={{ padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', fontSize: 13, display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
+              <span className="mono" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{fileName(h.path)}</span>
+              <span style={{ fontWeight: 600 }}>{labelOf(h)}</span>
+              {h.severity && <span style={{ fontSize: 11, color: h.severity === 'error' ? 'var(--pink)' : h.severity === 'warning' ? 'var(--yellow)' : 'var(--ink-3)' }}>{SEVERITY_WORD[h.severity]}</span>}
+            </div>
+            <div style={{ color: 'var(--ink-2)', fontSize: 12 }}>{h.detail}</div>
+            {h.key === 'fake_lossless' && (
+              <div>
+                <button type="button" className="btn sm" aria-expanded={shown === h.path} onClick={() => setShown(shown === h.path ? null : h.path)}>
+                  {shown === h.path ? 'Hide spectrogram' : 'Show spectrogram'}
+                </button>
+                {shown === h.path && (
+                  <img src={spectrogramUrl(h.path)} alt={`Spectrogram of ${fileName(h.path)}: time across, frequency up. A flat ceiling where the treble stops means a lossy source.`}
+                    style={{ display: 'block', width: '100%', marginTop: 8, border: '1px solid var(--line)', background: 'var(--bg-3)', minHeight: 60 }} />
+                )}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 // One album: its issues, and the ways to fix them
 function AlbumDetail({ album, issues, isMobile, covered, onClose, onFix, onRefetch }) {
   const closeRef = React.useRef(null)
@@ -150,6 +194,7 @@ function AlbumDetail({ album, issues, isMobile, covered, onClose, onFix, onRefet
               </ul>
             )}
           </section>
+          <FileHits paths={album.paths} labelOf={label} />
           <section>
             <h3 className="label" style={{ margin: '0 0 8px' }}>Fix</h3>
             <p style={{ fontSize: 13, color: 'var(--ink-2)', margin: '0 0 12px', lineHeight: 1.5 }}>
@@ -306,6 +351,7 @@ export default function HealthView({ onAddMusic }) {
 
   const tools = summary && (
     <aside aria-labelledby="health-tools" style={{ minWidth: 0 }}>
+      <IntegrityRuns />
       <div className="panel">
         <div className="panel-hd"><span className="title" id="health-tools">Tools</span></div>
         <HealthTools unhealthyPaths={unhealthyPaths} albumsWithIssues={summary.albumsWithIssues} ignoredCount={ignoredCount} onChanged={load} />

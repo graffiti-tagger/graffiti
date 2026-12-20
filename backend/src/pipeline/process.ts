@@ -1,6 +1,6 @@
 import path from 'path'
 import { checkIntegrity } from './integrity.js'
-import { processCheckOn } from './integrityChecks.js'
+import { integrityCheckOn } from './integrityChecks.js'
 import { getAudioInfo, checkFakeLossless } from './audio-info.js'
 import { lookupAcoustID, type AcoustIDMatch } from './acoustid.js'
 import { ACOUSTID_APP_KEY } from '../constants.js'
@@ -457,7 +457,8 @@ export async function processFiles(
       const integrity = await checkIntegrity(filePath, {
         ffprobe: config.bins.ffprobe,
         ffmpeg: config.bins.ffmpeg,
-      })
+        flac: config.bins.flac,
+      }, config.healthChecks)
       // A cancel kills the decode, which looks like a damaged file
       checkpoint()
       if (!integrity.ok) {
@@ -467,7 +468,8 @@ export async function processFiles(
         emit({ path: filePath, phase: 'error', error: message, detail })
         return
       }
-      emit({ path: filePath, step: 'integrity', status: 'ok' })
+      if (integrity.warnings?.length) emit({ path: filePath, step: 'integrity', status: 'warn', message: integrity.warnings.join('; ') })
+      else emit({ path: filePath, step: 'integrity', status: 'ok' })
       checkpoint()
 
       // ── 2. Audio stream info ────────────────────────────────────────
@@ -475,8 +477,9 @@ export async function processFiles(
       try {
         const { info, flags } = await getAudioInfo(filePath, config.bins.ffprobe)
 
-        if (processCheckOn('fake_lossless', config)) {
-          const fake = await checkFakeLossless(filePath, config.bins.ffmpeg)
+        if (integrityCheckOn('fake_lossless', config.healthChecks)) {
+          const minDropDb = Number(policy.checks.integrity.fake_lossless?.minDropDb ?? 25)
+          const fake = await checkFakeLossless(filePath, config.bins.ffmpeg, { codec: info.codec, minDropDb })
           if (fake.suspicious) flags.push({ id: 'fake_lossless', message: fake.message! })
         }
 

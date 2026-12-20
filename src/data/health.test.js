@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import {
-  healthPercent, fetchAlbumsWithIssues, fetchHealthSummary, fetchAlbumIssues,
+  healthPercent, fetchAlbumsWithIssues, fetchHealthSummary, fetchAlbumIssues, fetchTrackHits, spectrogramUrl,
   issueLabel, issueTotals, albumsWithIssue, mapLimit,
 } from './health.js'
 
@@ -51,6 +51,13 @@ test('fetchAlbumIssues asks for the issues of one album\'s tracks', async () => 
   }
   assert.deepEqual(await fetchAlbumIssues(send, ['/a', '/b']), [{ key: 'date', missing: 3, total: 3 }])
   assert.deepEqual(calls, [['/api/library/health-issues', 'POST', { paths: ['/a', '/b'] }]])
+})
+
+test('fetchTrackHits gives each file\'s integrity hits; none from an older server', async () => {
+  const hit = { path: '/a.flac', key: 'fake_lossless', detail: 'Possibly lossy-sourced: steep cutoff at 16.0 kHz (55 dB drop)', severity: 'warning' }
+  assert.deepEqual(await fetchTrackHits(async () => ({ issues: [], total: 1, tracks: [hit] }), ['/a.flac']), [hit])
+  assert.deepEqual(await fetchTrackHits(async () => ({ issues: [], total: 1 }), ['/a.flac']), [])
+  assert.equal(spectrogramUrl('/m/a b.flac'), '/api/integrity/spectrogram?path=%2Fm%2Fa%20b.flac')
 })
 
 test('issueLabel: the server label, then cover art, then the tag name, then the key made readable', () => {

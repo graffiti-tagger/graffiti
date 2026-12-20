@@ -1,7 +1,7 @@
 // Runs the external tools (metaflac, ffmpeg, fpcalc, rsgain…) with a time
 // limit, so a hung process can't stall a batch job forever. The limits are
 // generous on purpose: the aim is "never forever", not "fast".
-import { execFile } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import { stat } from 'fs/promises'
 import path from 'path'
 // From node:timers, not the global: some tests replace globalThis.setTimeout.
@@ -149,5 +149,75 @@ export function runTool(bin: string, args: string[], opts: RunToolOptions): Prom
       child.stdin.setDefaultEncoding('utf8')
       child.stdin.end(opts.input)
     }
+  })
+}
+
+export interface SpawnToolOptions {
+  timeoutMs: number
+  file?: string
+  source?: string
+  /** Gets stdout as it comes, instead of it being kept. For large binary output. */
+  onStdout?: (chunk: Buffer) => void
+  /** Resolve with the output when the tool exits with an error, instead of rejecting. */
+  allowFailure?: boolean
+  signal?: AbortSignal | null
+  killGraceMs?: number
+}
+
+/**
+ * Like runTool, for output too large to buffer (decoded audio): stdout goes
+ * to onStdout as it arrives, stderr is kept (the last 1 MB). The same time
+ * limit and cancel: the tool is killed and the promise rejects.
+ */
+export function spawnTool(bin: string, args: string[], opts: SpawnToolOptions): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  const name = path.basename(bin)
+  const grace = opts.killGraceMs ?? KILL_GRACE_MS
+  const signal = opts.signal === undefined ? currentSignal() : opts.signal ?? undefined
+  const cancelledError = () => new CancelledError(`${name} stopped: cancelled${opts.file ? ` on ${opts.file}` : ''}`)
+  if (signal?.aborted) return Promise.reject(cancelledError())
+  return new Promise((resolve, reject) => {
+    let stdout = ''
+    let stderr = ''
+    let outcome: 'cancelled' | 'timeout' | null = null
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const stop = () => {
+      child.kill('SIGTERM')
+      killTimer = setTimeout(() => child.kill('SIGKILL'), grace)
+    }
+    const onAbort = () => { if (!outcome) { outcome = 'cancelled'; stop() } }
+    const timer = setTimeout(() => { if (!outcome) { outcome = 'timeout'; stop() } }, opts.timeoutMs)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (opts.onStdout) {
+        try { opts.onStdout(chunk) } catch (err) { child.kill('SIGKILL'); finish(() => reject(err)) }
+      } else if (stdout.length < 4 * 1024 * 1024) stdout += chunk.toString('utf8')
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+      if (stderr.length > 1024 * 1024) stderr = stderr.slice(-1024 * 1024)
+    })
+    let settled = false
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      clearTimeout(killTimer)
+      signal?.removeEventListener('abort', onAbort)
+      fn()
+    }
+    child.on('error', err => finish(() => reject(Object.assign(err, { stdout, stderr }))))
+    child.on('close', code => finish(() => {
+      if (outcome === 'cancelled') return reject(cancelledError())
+      if (outcome === 'timeout') {
+        const message = `${name} timed out after ${Math.round(opts.timeoutMs / 100) / 10}s${opts.file ? ` on ${opts.file}` : ''}`
+        log.error(opts.source ?? 'tools', message, { path: opts.file ?? null, details: { tool: name, timeoutMs: opts.timeoutMs } })
+        return reject(new ToolTimeoutError(message, stdout, stderr))
+      }
+      if (code !== 0 && !opts.allowFailure) {
+        return reject(Object.assign(new Error(`${name} exited with code ${code}${opts.file ? ` on ${opts.file}` : ''}`), { code, stdout, stderr }))
+      }
+      resolve({ stdout, stderr, code })
+    }))
   })
 }

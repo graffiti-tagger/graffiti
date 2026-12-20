@@ -35,9 +35,9 @@ const BITRATES: Record<string, number[]> = {
 }
 const SAMPLE_RATES: Record<number, number[]> = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] }
 
-interface MpegFrame { mpeg1: boolean; layer: number; bitrate: number; sampleRate: number; mono: boolean; length: number; samples: number }
+export interface MpegFrame { mpeg1: boolean; layer: number; bitrate: number; sampleRate: number; mono: boolean; length: number; samples: number }
 
-function parseFrameHeader(buf: Buffer, i: number): MpegFrame | null {
+export function parseFrameHeader(buf: Buffer, i: number): MpegFrame | null {
   if (i + 4 > buf.length || buf[i] !== 0xff || (buf[i + 1] & 0xe0) !== 0xe0) return null
   const version = (buf[i + 1] >> 3) & 3
   const layer = 4 - ((buf[i + 1] >> 1) & 3)

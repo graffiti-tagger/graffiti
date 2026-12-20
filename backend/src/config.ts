@@ -26,13 +26,14 @@ export interface Config {
     rsgain: string
     ffprobe: string
     ffmpeg: string
+    /** flac -t: the full decode check of FLAC files, with their MD5. */
+    flac: string
   }
   batchFlac: boolean
   /** Default for the "Auto-process after adding" box in Add Music. Only the UI reads it. */
   autoProcess: boolean
   replaygainStandard: 'r128' | 'legacy'
   acoustidConfidenceThreshold: number
-  fakeLosslessDetection: boolean
   /** Tag policy: tags, and art types (cover_art, art_*), each mandatory, optional or ignored. */
   tagSettings?: Record<string, 'mandatory' | 'optional' | 'ignored'>
   /** Health checks other than tags and art: integrity and album checks (see pipeline/health.ts). */
@@ -63,12 +64,12 @@ const DEFAULTS: Config = {
     rsgain: 'rsgain',
     ffprobe: 'ffprobe',
     ffmpeg: 'ffmpeg',
+    flac: 'flac',
   },
   batchFlac: true,
   autoProcess: false,
   replaygainStandard: 'r128',
   acoustidConfidenceThreshold: 0.85,
-  fakeLosslessDetection: true,
   tagSettings: {
     title:           'mandatory',
     artist:          'mandatory',
@@ -149,6 +150,8 @@ function migratePathTemplate(saved: Record<string, unknown>): void {
 function dropRemovedSettings(saved: Record<string, unknown>): void {
   delete saved.backupPath
   delete saved.sanitizeChars
+  // Fake lossless detection is an integrity check now (healthChecks.integrity.fake_lossless), off by default
+  delete saved.fakeLosslessDetection
   const mb = saved.musicbrainz
   if (mb && typeof mb === 'object') {
     delete (mb as Record<string, unknown>).server
@@ -238,6 +241,8 @@ export async function readConfig(options: { strict?: boolean } = {}): Promise<Co
     migrateTagSettings(obj); migratePathTemplate(obj); dropRemovedSettings(obj)
     // Checks added later, or missing parameters, get their defaults
     obj.healthChecks = normalizeHealthChecks(obj.healthChecks)
+    // Tools added later (flac) get their default command
+    if (obj.bins && typeof obj.bins === 'object') obj.bins = { ...DEFAULTS.bins, ...obj.bins }
     return { ...DEFAULTS, ...obj } as Config
   }
   return { ...DEFAULTS }

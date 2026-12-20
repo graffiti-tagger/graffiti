@@ -17,6 +17,7 @@ import CancelJobButton from '../components/CancelJobButton.jsx'
 import { cancelledText } from '../components/jobs.js'
 import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
 import { artPolicy, checkSettings, withCheck } from './healthPolicy.js'
+import { CostBadge } from '../components/IntegrityRuns.jsx'
 
 // Gives controls inside a SettingRow the row's label as their accessible name.
 const RowLabelContext = React.createContext(undefined)
@@ -146,6 +147,7 @@ const TOOLS = [
   { key: "rsgain",        label: "rsgain",         desc: "ReplayGain calculator"  },
   { key: "ffprobe",       label: "ffprobe",        desc: "Audio stream analysis"  },
   { key: "ffmpeg",        label: "ffmpeg",         desc: "Audio decoding / spectral analysis" },
+  { key: "flac",          label: "flac",           desc: "FLAC decode test (MD5)" },
 ]
 
 const EXAMPLE_VALUES = {
@@ -759,9 +761,9 @@ const SettingsView = ({ onAddMusic }) => {
                 </div>
               </SettingRow>
 
-              <SettingRow label="Fake lossless detection" hint="Use ffprobe spectral analysis to flag FLAC files that appear to have been transcoded from lossy sources (brickwall high-frequency cutoff).">
-                <Toggle on={config.fakeLosslessDetection} onChange={set("fakeLosslessDetection")} />
-              </SettingRow>
+              <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 8 }}>
+                Integrity checks on new files (full decode, fake lossless) are set in Settings → Tags → Checks.
+              </div>
             </div>
           )}
 
@@ -804,8 +806,15 @@ const SettingsView = ({ onAddMusic }) => {
                   <div style={{ marginBottom: 6 }}>
                     <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>CHECKS</span>
                   </div>
-                  {healthDefs.integrity.map(check => check.stage === 'health' ? (
-                    <SettingRow key={check.id} label={check.label} hint={check.description}>
+                  <div style={{ fontSize: 12, color: "var(--ink-3)", margin: "0 0 8px" }}>
+                    Integrity checks look at the audio and structure of each file. Each says what it costs. Fast ones run during scans;
+                    slow and network ones run on new inbox files or only when you start them on Health, never on the library on their own.
+                  </div>
+                  {healthDefs.integrity.map(check => (
+                    <SettingRow key={check.id} label={check.label} hint={<>
+                      {check.description}
+                      <span style={{ display: "block", marginTop: 6 }}><CostBadge cost={check.cost} /></span>
+                    </>}>
                       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                         <Toggle on={checkSettings(config.healthChecks, 'integrity', check).enabled} onChange={on => setHealthCheck('integrity', check.id, { enabled: on })} />
                         {check.params.map(param => (
@@ -825,12 +834,6 @@ const SettingsView = ({ onAddMusic }) => {
                           </label>
                         ))}
                       </div>
-                    </SettingRow>
-                  ) : (
-                    <SettingRow key={check.id} label={check.label} hint={check.description}>
-                      <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                        Runs while files are processed{check.configKey === 'fakeLosslessDetection' ? ' (on or off under Processing: Fake lossless detection)' : ''}.
-                      </span>
                     </SettingRow>
                   ))}
                   {healthDefs.album.map(check => (

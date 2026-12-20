@@ -63,6 +63,8 @@ export interface MBReleaseTrack {
   /** Track artist credit, e.g. "Joe Strummer & The 101ers". */
   artist: string
   artistId: string
+  /** The track's length on this release (ms), or the recording's; null when MusicBrainz has none. */
+  lengthMs?: number | null
 }
 
 /** A release looked up by ID, with its full tracklist. */
@@ -211,6 +213,7 @@ export function mapReleaseDetail(rel: any, requestedId = ''): MBReleaseDetail {
         trackCount: m['track-count'] ?? 0,
         artist: formatArtistCredit(credit),
         artistId: firstArtistId(credit),
+        lengthMs: typeof t.length === 'number' ? t.length : typeof t.recording?.length === 'number' ? t.recording.length : null,
       }
     }),
   )
