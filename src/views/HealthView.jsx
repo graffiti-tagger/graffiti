@@ -14,7 +14,7 @@ import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useEventMarker } from '../hooks/useEventMarker.js'
 import { TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
-import { runReplayGainJob, replayGainTag, replayGainProblem } from '../components/replayGainJob.js'
+import { runReplayGainJob, replayGainTag, replayGainProblem, replayGainOutcome } from '../components/replayGainJob.js'
 import { jobClient } from '../lib/jobClient.js'
 import { useJobs } from '../hooks/useJobs.js'
 import { JobsPanel } from '../components/JobProgress.jsx'
@@ -441,8 +441,9 @@ export default function HealthView({ onAddMusic }) {
     const started = () => setRgStarting(r => { const n = new Set(r); n.delete(album.key); return n })
     setRgStarting(r => new Set(r).add(album.key))
     try {
-      await runReplayGainJob(album.paths, { onStart: started })
-      toast(`ReplayGain written to ${album.paths.length} track${album.paths.length !== 1 ? 's' : ''} of ${albumTitle(album)}`, { tone: 'success' })
+      const result = await runReplayGainJob(album.paths, { album: true, onStart: started })
+      const [message, tone] = replayGainOutcome(result, album.paths.length, albumTitle(album))
+      toast(message, { tone, ...(tone === 'warn' ? { timeout: 12000 } : {}) })
       window.dispatchEvent(new CustomEvent('gt:library-refresh'))
     } catch (e) {
       const [message, tone] = replayGainProblem(e, albumTitle(album))

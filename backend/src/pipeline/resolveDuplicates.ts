@@ -16,12 +16,12 @@ import fs from 'fs/promises'
 import path from 'path'
 import type Database from 'better-sqlite3'
 import type { Config } from '../config.js'
-import { removeTracksByPaths, type TrackRow } from '../db.js'
+import { healthAlbumRows, removeTracksByPaths, type TrackRow } from '../db.js'
 import { moveFile } from '../fileMove.js'
 import { withPathLock } from '../pathLock.js'
 import { toLogicalTags } from '../tagKeys.js'
 import { getAudioInfo, type AudioInfo } from './audio-info.js'
-import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumIdentity, issueLabel, rowFacts, storedTrackHealth, type HealthPolicy } from './health.js'
+import { issueLabel, rowFacts, storedTrackHealth, type HealthPolicy } from './health.js'
 import { duplicateSets, hasCopySuffix, type DuplicateReason } from './duplicates.js'
 import { ensureSafeDirectory } from './organizeLibrary.js'
 
@@ -60,18 +60,9 @@ export interface DuplicateSetDetails {
   suggested: string | null
 }
 
-/** Every track of the albums of these tracks (albums as Health groups them). */
-function albumRows(db: Database.Database, paths: string[]): TrackRow[][] {
-  const seeds = db.prepare('SELECT * FROM tracks WHERE path IN (SELECT value FROM json_each(?))').all(JSON.stringify(paths)) as TrackRow[]
-  const albums = new Map<string, TrackRow>()
-  for (const row of seeds) albums.set(albumIdentity(row), row)
-  const of = db.prepare(`SELECT * FROM tracks WHERE ${ALBUM_ARTIST_SQL} = ? AND ${ALBUM_TITLE_SQL} = ? ORDER BY path`)
-  return [...albums.values()].map(row => of.all(row.albumartist ?? row.artist ?? 'Unknown Artist', row.album ?? 'Unknown Album') as TrackRow[])
-}
-
 /** The sets of copies among the albums of these tracks, as rows. */
 export function duplicateRowSets(db: Database.Database, paths: string[]): Array<{ reasons: DuplicateReason[]; possible: boolean; rows: TrackRow[] }> {
-  return albumRows(db, paths).flatMap(rows => {
+  return healthAlbumRows(db, paths).flatMap(rows => {
     const byPath = new Map(rows.map(r => [r.path, r]))
     return duplicateSets(rows).map(s => ({ reasons: s.reasons, possible: s.possible, rows: s.paths.map(p => byPath.get(p)!) }))
   })

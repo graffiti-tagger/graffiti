@@ -8,7 +8,8 @@ import { deleteLibraryFiles } from '../libraryDelete.js'
 import { libraryArtists, artistAlbums, albumTracks, artistFiles, searchTree } from '../libraryTree.js'
 import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
-import { healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, storedTrackHealth } from '../pipeline/health.js'
+import { ALBUM_GAIN_DIFFERS, albumGainOf, albumIdentity, healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, storedTrackHealth } from '../pipeline/health.js'
+import { albumGainExplanation } from '../pipeline/replaygain.js'
 import { fixGroups, issueActions, issueFix, issueHint } from '../pipeline/healthFixes.js'
 import { duplicateDetails, resolveDuplicates, ResolveRefused } from '../pipeline/resolveDuplicates.js'
 import { fileIdentifiers } from '../pipeline/process.js'
@@ -82,6 +83,17 @@ export function parseConditions(raw?: string): TrackCondition[] | string {
     out.push({ key: typeof key === 'string' ? key : '', op: op as TrackCondition['op'], value: value == null ? '' : String(value) })
   }
   return out
+}
+
+/** albumGainExplanation for the albums of these rows (as Health groups them) whose album gain differs, joined. */
+function albumGainWhy(rows: Array<{ path: string; tags_json: string; album_gain?: string | null; albumartist?: string | null; artist?: string | null; album?: string | null }>): { detail: string; fix: string } | null {
+  const albums = new Map<string, typeof rows>()
+  for (const r of rows) albums.set(albumIdentity(r), [...(albums.get(albumIdentity(r)) ?? []), r])
+  const found = [...albums.values()]
+    .filter(tracks => tracks.every(t => t.album))
+    .flatMap(tracks => albumGainExplanation(tracks.map(t => ({ path: t.path, tags_json: t.tags_json, album_gain: t.album_gain !== undefined ? t.album_gain : albumGainOf(JSON.parse(t.tags_json || '{}')) }))) ?? [])
+  if (!found.length) return null
+  return { detail: found.map(f => f.detail).join(' '), fix: [...new Set(found.map(f => f.fix))].join(' ') }
 }
 
 export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, deps) => {
@@ -364,9 +376,14 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
       const ids = fileIdentifiers(JSON.parse(row.tags_json || '{}'))
       return ids.releaseIds.length > 0 || ids.releaseGroupIds.length > 0
     })
+    // Album gain differs: what differs and why ReplayGain left it so
+    const gainWhy = issues.some(i => i.key === ALBUM_GAIN_DIFFERS) ? albumGainWhy(rows) : null
     return {
       total,
-      issues: issues.map(i => ({ ...i, ...issueLabel(i), fix: issueFix(i), actions: issueActions(i), hint: issueHint(i) })),
+      issues: issues.map(i => {
+        const why = i.key === ALBUM_GAIN_DIFFERS ? gainWhy : null
+        return { ...i, ...issueLabel(i), fix: issueFix(i), actions: issueActions(i), hint: why ? `${why.detail} ${why.fix}` : issueHint(i), ...(why ? { detail: why.detail } : {}) }
+      }),
       fixes: fixGroups(issues, { hasReleaseId }),
       hasReleaseId,
       tracks,

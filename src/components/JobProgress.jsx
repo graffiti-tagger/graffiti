@@ -22,7 +22,7 @@ export function JobBar({ job, label = job?.label, cancel = true }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }} title={label}>{label}</span>
-        {!active && <span style={{ color: job?.status === 'failed' ? 'var(--pink)' : 'var(--ink-3)', fontSize: 11, flexShrink: 0 }}>{text}</span>}
+        {!active && <span title={job?.warning || undefined} style={{ color: job?.status === 'failed' ? 'var(--pink)' : job?.warning ? 'var(--yellow)' : 'var(--ink-3)', fontSize: 11, flexShrink: 0 }}>{text}</span>}
         {active && cancel && job?.id && <CancelJobButton key={job.id} jobId={job.id} cancelling={job.status === 'cancelling'} />}
       </div>
       {active && (
@@ -35,6 +35,7 @@ export function JobBar({ job, label = job?.label, cancel = true }) {
           <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>{text}</span>
         </>
       )}
+      {!active && job?.warning && <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>{job.warning}</span>}
     </div>
   )
 }
@@ -43,6 +44,8 @@ function finishedText(job) {
   if (!job) return ''
   if (job.status === 'failed') return 'Failed'
   if (job.status === 'cancelled') return `Cancelled (${job.done ?? 0} of ${job.total ?? 0})`
+  // Finished, but did not fully do what it was for (the warning says why)
+  if (job.warning) return 'Done, with a warning'
   return 'Done'
 }
 

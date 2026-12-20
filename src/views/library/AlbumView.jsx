@@ -18,7 +18,7 @@ import DeleteDialog from './DeleteDialog.jsx'
 import EditReviewDialog from './EditReviewDialog.jsx'
 import MenuButton from './MenuButton.jsx'
 import { BackIcon, ChevronIcon } from './icons.jsx'
-import { runReplayGainJob, replayGainTag, replayGainProblem } from '../../components/replayGainJob.js'
+import { runReplayGainJob, replayGainTag, replayGainProblem, replayGainOutcome } from '../../components/replayGainJob.js'
 import { useJobBusy } from '../../hooks/useJobs.js'
 import { useReveal } from '../../lib/reveal.js'
 
@@ -121,8 +121,9 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
     if (scope === 'missing' && !lacksReplayGain(list)) { toast('Every track has ReplayGain'); return }
     setRgStarting(true)
     try {
-      await runReplayGainJob(paths, { onStart: () => setRgStarting(false) })
-      toast(`ReplayGain written to ${plural(paths.length, 'track')}`, { tone: 'success' })
+      const result = await runReplayGainJob(paths, { album: true, onStart: () => setRgStarting(false) })
+      const [message, tone] = replayGainOutcome(result, paths.length)
+      toast(message, { tone, ...(tone === 'warn' ? { timeout: 12000 } : {}) })
       onChanged?.()
     } catch (e) {
       const [message, tone] = replayGainProblem(e)

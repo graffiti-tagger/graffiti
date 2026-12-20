@@ -1,13 +1,21 @@
 // ReplayGain routes, with rsgain faked.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { replayGainRoutes } from '../replaygain.js'
 import { startJob, waitForJob, getJob } from '../../jobs.js'
 import { setupEnv, routeApp, flacFile, canTagFlac, badRequest } from './routeHelpers.js'
 
 const env = await setupEnv('replaygain')
 after(env.cleanup)
+
+/** An empty file at this path (rsgain is faked in these tests; missing files are left out). */
+async function touch(p: string): Promise<string> {
+  await mkdir(dirname(p), { recursive: true })
+  await writeFile(p, '')
+  return p
+}
 
 /** Starts ReplayGain and waits for its job: 202 at once, the work in the job. */
 async function runToEnd(app: Awaited<ReturnType<typeof routeApp>>, url: string, paths: string[]) {
@@ -64,8 +72,8 @@ test('a failed rsgain run fails the job, naming the folder; the other albums sti
   const app = await routeApp(replayGainRoutes, {
     runReplayGain: async paths => { runs.push(paths); if (paths[0].includes('/A/')) throw new Error('rsgain broke') },
   })
-  const a = join(env.inbox, 'A', '01.flac')
-  const b = join(env.inbox, 'B', '01.flac')
+  const a = await touch(join(env.inbox, 'A', '01.flac'))
+  const b = await touch(join(env.inbox, 'B', '01.flac'))
   const job = await runToEnd(app, '/api/inbox/replaygain', [a, b])
   assert.equal(job.status, 'failed')
   assert.equal(job.error, `ReplayGain failed for ${join(env.inbox, 'A')}: rsgain broke`)
@@ -82,7 +90,7 @@ test('ReplayGain on many albums answers at once and leaves requests free while r
   const ids: string[] = []
   for (let i = 0; i < 8; i++) {
     const t0 = Date.now()
-    const res = await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: [join(env.inbox, `Busy${i}`, '01.flac')] } })
+    const res = await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: [await touch(join(env.inbox, `Busy${i}`, '01.flac'))] } })
     assert.equal(res.statusCode, 202)
     assert.ok(Date.now() - t0 < 1000)
     ids.push(res.json().jobId)
@@ -99,7 +107,7 @@ test('ReplayGain on an album that already has a ReplayGain job answers 409', asy
   let release!: () => void
   const gate = new Promise<void>(r => { release = r })
   const app = await routeApp(replayGainRoutes, { runReplayGain: async () => { await gate } })
-  const file = join(env.inbox, 'Twice', '01.flac')
+  const file = await touch(join(env.inbox, 'Twice', '01.flac'))
   const first = await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: [file] } })
   assert.equal(first.statusCode, 202)
   // Pages know the album's ReplayGain job by its key

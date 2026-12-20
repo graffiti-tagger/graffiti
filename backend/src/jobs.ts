@@ -53,6 +53,8 @@ export interface JobInfo {
   finishedAt: number | null
   cancelRequestedAt: number | null
   error?: string
+  /** A job that finished but did not fully do what it was for says why here (its status stays "done"). */
+  warning?: string
   /** What the job returned, or extra state it reports while running. */
   result?: unknown
 }
@@ -64,6 +66,8 @@ export interface JobHandle {
   progress(done: number, total?: number): void
   /** Extra state to report (snapshots include it as `result` until the job returns). */
   report(result: unknown): void
+  /** Sets the job's warning (see JobInfo.warning). */
+  warn(message: string): void
   /** An event for whoever follows the job (GET /api/jobs/stream, GET /api/jobs/:id/events). */
   emit(event: unknown): void
 }
@@ -237,6 +241,7 @@ export function startJob<T>(spec: JobSpec, body: (job: JobHandle) => Promise<T>)
       changed(entry)
     },
     report(result) { info.result = result; changed(entry) },
+    warn(message) { info.warning = message; changed(entry) },
     emit(event) { emitTo(entry, event) },
   }
   jobs.set(info.id, entry)
@@ -260,6 +265,7 @@ export function startJob<T>(spec: JobSpec, body: (job: JobHandle) => Promise<T>)
         const unit = info.unit === 'items' ? '' : ` ${info.unit}`
         log.warn(spec.kind, `${info.label} cancelled after ${info.done} of ${info.total}${unit}`, { details: { job: info.id, done: info.done, total: info.total } })
       }
+      if (info.status === 'done' && info.warning) log.warn(spec.kind, `${info.label}: ${info.warning}`, { details: { job: info.id } })
       changed(entry, true)
       prune()
     }

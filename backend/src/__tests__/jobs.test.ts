@@ -63,6 +63,16 @@ test('a job that throws ends failed with the error', async () => {
   assert.equal(getJob(job.id)?.error, 'disk gone')
 })
 
+test('a job can end done with a warning, which the event log keeps', async () => {
+  const { job, done } = startJob({ kind: 'replaygain', label: 'ReplayGain: Warned', paths: [] }, async h => { h.warn('album gain still differs') })
+  await done
+  assert.equal(getJob(job.id)?.status, 'done')
+  assert.equal(getJob(job.id)?.warning, 'album gain still differs')
+  // level 30: warn
+  const events = getDb().prepare("SELECT level, message FROM events WHERE source = 'replaygain'").all() as { level: number; message: string }[]
+  assert.ok(events.some(e => e.level === 30 && e.message === 'ReplayGain: Warned: album gain still differs'), JSON.stringify(events))
+})
+
 test('cancel: the job sees its signal, is cancelling until it stops, then cancelled with its counts, and the event log says so', async () => {
   let sawAbort = false
   const { job, done } = startJob({ kind: 'fix', label: 'Fix', paths: ['/music/A/1.flac'], unit: 'files' }, async h => {

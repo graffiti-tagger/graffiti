@@ -194,7 +194,7 @@ Every endpoint takes audio file paths, not folders. `process` and `replaygain` s
 |---|---|
 | `POST /api/inbox/process` `{paths}` | Run the processing pipeline (a job; its events are each file's steps) |
 | `POST /api/inbox/apply-tags` `{path, tags}` | Write tags to an inbox file |
-| `POST /api/inbox/replaygain` `{paths}` | Compute ReplayGain as a job, one album gain per album (folder plus album artist and album tags). At most two rsgain runs at once; others wait |
+| `POST /api/inbox/replaygain` `{paths}` | Compute ReplayGain as a job, one album gain per album (folder plus album artist and album tags, split by MusicBrainz release ID). At most two rsgain runs at once; others wait. `POST /api/library/replaygain` takes the same body for library files, plus `album: true` to run once over every track Health counts as the album (album artist and album, whatever the folder or release ID); if the album gain still differs after, the job ends `done` with a `warning` saying why |
 | `POST /api/inbox/promote` `{paths, copy?}` | Move files into the library (`copy`: files to copy instead, leaving the original in the inbox) |
 
 ### Use case 3: Keep the library index and quality up to date
@@ -261,7 +261,7 @@ curl -N http://localhost:3001/api/jobs/stream          # SSE: {type:"jobs"} firs
 curl -X POST http://localhost:3001/api/jobs/<id>/cancel   # 202; 409 if it has finished
 ```
 
-A job has `kind`, `label`, `status` (`running`, `cancelling`, `cancelled`, `done`, `failed`), `done` and `total` (counted in `unit`: files, albums…). A cancel stops between files: a running tool (ffmpeg, fpcalc, metaflac reads) is stopped and network requests are aborted, but a file being written (tags, cover art, ReplayGain) is always finished first. Refetch finishes the album it is writing. The event log records the cancel and how far the job got.
+A job has `kind`, `label`, `status` (`running`, `cancelling`, `cancelled`, `done`, `failed`), `warning` when it finished but did not fully do what it was for, `done` and `total` (counted in `unit`: files, albums…). A cancel stops between files: a running tool (ffmpeg, fpcalc, metaflac reads) is stopped and network requests are aborted, but a file being written (tags, cover art, ReplayGain) is always finished first. Refetch finishes the album it is writing. The event log records the cancel and how far the job got.
 
 Two jobs never work on the same files at once: starting a job on files (or a folder) that a running job holds answers `409` with the running `job`. A batch job leaves those files out instead and lists them in `skipped`. Only one scan or rebuild, and one library ReplayGain run, runs at a time.
 
