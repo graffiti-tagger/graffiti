@@ -9,7 +9,7 @@ import { OggDriver } from './OggDriver.js'
 import { Mp3Driver } from './Mp3Driver.js'
 import { M4aDriver } from './M4aDriver.js'
 
-export type { ITagDriver, TagMap, TagValue, FileInfo } from './ITagDriver.js'
+export type { ITagDriver, TagMap, TagValue, FileInfo, PictureImage } from './ITagDriver.js'
 export type { CliBinaries } from './cliTools.js'
 export { FlacDriver, OggDriver, Mp3Driver, M4aDriver }
 
@@ -89,6 +89,24 @@ export class TagDrivers extends BaseTagDriver {
 
   override async readPictureTypes(filePath: string): Promise<number[]> {
     return this.find(filePath)?.readPictureTypes(filePath) ?? []
+  }
+
+  readPictures(filePath: string) {
+    const d = this.for(filePath)
+    if (!d.readPictures) throw new Error(`Reading embedded art through the ${d.name} driver is not supported`)
+    return d.readPictures(filePath)
+  }
+
+  setPicture(filePath: string, image: import('./ITagDriver.js').PictureImage) {
+    const d = this.for(filePath)
+    if (!d.setPicture) throw new Error(`Embedding art through the ${d.name} driver is not supported`)
+    return d.setPicture(filePath, image)
+  }
+
+  removePictures(filePath: string) {
+    const d = this.for(filePath)
+    if (!d.removePictures) throw new Error(`Removing art through the ${d.name} driver is not supported`)
+    return d.removePictures(filePath)
   }
 
   override readTagsBatch(filePaths: string[]): Promise<Map<string, TagMap>> {

@@ -579,3 +579,42 @@ describe('processFiles — a failing tool gives a short message, and the raw out
     assert.equal(final.detail, integrity.detail)
   })
 })
+
+describe('hasEmbeddedArt uses the front cover rule health uses', () => {
+  test('a back cover alone is not cover art; Ogg and M4A are read, not assumed', async t => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.vorbiscomment)) || !(await hasBin(BINS.AtomicParsley))) return t.skip('needs ffmpeg, metaflac, vorbiscomment and AtomicParsley')
+    const { hasEmbeddedArt } = await import('../process.js')
+    const { addEmbeddedArt } = await import('../../art.js')
+    const { execFileP, makeSilentOgg, makeSilentM4a } = await import('../../__tests__/helpers.js')
+    const { readFile } = await import('node:fs/promises')
+    initDrivers(BINS)
+    const dir = await mkdtemp(join(tmpdir(), 'gt-hasart-'))
+    try {
+      const png = join(dir, 'c.png')
+      await execFileP(BINS.ffmpeg, ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:s=4x4', '-frames:v', '1', png])
+      const image = await readFile(png)
+      const flac = join(dir, 'a.flac')
+      await makeSilentFlac(flac)
+      assert.equal(await hasEmbeddedArt(flac), false)
+      await addEmbeddedArt(flac, image, 'image/png', 4, BINS)
+      assert.equal(await hasEmbeddedArt(flac), false, 'back cover only')
+      await addEmbeddedArt(flac, image, 'image/png', 3, BINS)
+      assert.equal(await hasEmbeddedArt(flac), true)
+
+      const ogg = join(dir, 'a.ogg')
+      await makeSilentOgg(ogg)
+      assert.equal(await hasEmbeddedArt(ogg), false)
+      await addEmbeddedArt(ogg, image, 'image/png', 3, BINS)
+      assert.equal(await hasEmbeddedArt(ogg), true)
+
+      const m4a = join(dir, 'a.m4a')
+      await makeSilentM4a(m4a)
+      assert.equal(await hasEmbeddedArt(m4a), false)
+      await addEmbeddedArt(m4a, image, 'image/png', 3, BINS)
+      assert.equal(await hasEmbeddedArt(m4a), true)
+    } finally {
+      initDrivers({ metaflac: BINS.metaflac })
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})

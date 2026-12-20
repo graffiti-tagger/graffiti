@@ -1,22 +1,47 @@
-// Cover art: embedded and folder images, the Cover Art Archive download,
-// embedding and removing art, and saving or deleting folder images.
+// Cover art: embedded and folder images, the Cover Art Archive (front cover,
+// a release's images, one image), embedding and removing art, an album's art
+// track by track, and saving or deleting folder images.
 import type { FastifyPluginAsync } from 'fastify'
 import fs from 'fs/promises'
 import path from 'path'
+import { createHash } from 'crypto'
 import {
-  extractAllFlacArt, extractAllMp3Art,
-  listFolderImages, findFolderCover, removeEmbeddedArt, addEmbeddedArt,
-  pictureTypeLabel, type ArtImage,
+  extractAllArt, listFolderImages, findFolderCover, removeEmbeddedArt, addEmbeddedArt,
+  pictureTypeLabel, IMAGE_EXTS,
 } from '../art.js'
-import type { fetchCoverArt } from '../pipeline/coverart.js'
+import type { fetchCoverArt, fetchCoverImage, listCoverArt, CoverArtListing } from '../pipeline/coverart.js'
+import { hasFrontCover } from '../pipeline/health.js'
+import { m4aArtProblem } from '../drivers/M4aDriver.js'
+import { driverFor } from '../drivers/index.js'
+import { getTrackByPath } from '../db.js'
+import { refreshFolderCovers } from '../scanner.js'
+import { replaceViaWorkFile } from '../workFile.js'
 import { HttpError } from '../httpError.js'
-import type { CoreDeps } from './types.js'
+import type { CoreDeps, TagIoDeps } from './types.js'
 import { object, digits, pathList, pathString, requiredString, shortString } from './schemas.js'
 
-export interface ArtRouteDeps extends CoreDeps {
+export interface ArtRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFile'> {
   /** Downloads a front cover from the Cover Art Archive. */
   fetchCoverArt: typeof fetchCoverArt
+  /** A release's (or release group's) images on the Cover Art Archive. */
+  listCoverArt: typeof listCoverArt
+  /** One image of a release from the Cover Art Archive. */
+  fetchCoverImage: typeof fetchCoverImage
 }
+
+/** Whether a picture type counts as the wanted one: for the front cover, by the rule health uses. */
+const isWanted = (wanted: number) => (type: number) => wanted === 3 ? hasFrontCover([type]) : type === wanted
+
+const EXT_BY_MIME: Record<string, string> = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/bmp': '.bmp' }
+
+/** The folder image name for the setting (cover.jpg) with the image's own extension. */
+export function folderArtName(setting: string, mimeType: string | undefined): string {
+  const base = path.basename(setting || 'cover.jpg')
+  const stem = path.basename(base, path.extname(base)) || 'cover'
+  return stem + (EXT_BY_MIME[(mimeType ?? '').toLowerCase()] ?? (path.extname(base) || '.jpg'))
+}
+
+const sizeSuffix = (size?: string) => size === 'original' || size === undefined ? '' : `-${size}` as '-250' | '-500' | '-1200'
 
 const ART_BODY_LIMIT = 20 * 1024 * 1024 // 20 MB for base64-encoded image uploads
 /** Base64 image data, with or without a data: URL prefix. */
@@ -24,6 +49,7 @@ const imageData = { type: 'string', maxLength: ART_BODY_LIMIT } as const
 /** ID3 / FLAC picture types are 0 to 20; 3 is the front cover. */
 const pictureType = { type: 'integer', minimum: 0, maximum: 20 } as const
 const mbid = { type: 'string', minLength: 1, maxLength: 100 } as const
+const caaSize = { type: 'string', enum: ['original', '1200', '500', '250'] } as const
 
 /** Logs a cover art change made to several files, and fails the request if any file failed. */
 function artOutcome(deps: CoreDeps, action: string, paths: string[], results: PromiseSettledResult<unknown>[]): void {
@@ -40,6 +66,25 @@ function artOutcome(deps: CoreDeps, action: string, paths: string[], results: Pr
 
 export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => {
   const guardPath = (...paths: unknown[]) => deps.guardPaths(paths)
+  const albumOf = (filePath: string) => getTrackByPath(deps.db(), filePath)?.album ?? null
+
+  /** Brings the index rows of these files (library tracks) up to date after an art write. */
+  const refreshIndexed = async (paths: string[]) => {
+    for (const p of paths) {
+      if (!getTrackByPath(deps.db(), p)) continue
+      try { await deps.rescanFile(p) } catch (err) {
+        deps.log.warn('art', `Library entry not refreshed: ${(err as Error).message}`, { path: p })
+      }
+    }
+  }
+
+  /** Whether each file has a picture of this type (for the front cover, the rule health uses). */
+  const hasPicture = async (paths: string[], pictureType: number) => {
+    const wanted = isWanted(pictureType)
+    return Promise.all(paths.map(async p => {
+      try { return (await driverFor(p).readPictureTypes(p)).some(wanted) } catch { return false }
+    }))
+  }
 
   app.get<{ Querystring: { path: string; index?: string } }>('/api/art', {
     schema: { querystring: object({ path: pathString, index: digits }, ['path']) },
@@ -52,17 +97,13 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     const index = hasIndex ? parseInt(indexStr!) : -1
 
     let result: { data: Buffer; mimeType: string } | null = null
-
-    if (ext === '.flac') {
-      const all = await extractAllFlacArt(filePath)
-      result = hasIndex ? (all[index] ?? null) : (all.find(a => a.pictureType === 3) ?? all[0] ?? null)
-    } else if (ext === '.mp3') {
-      const all = await extractAllMp3Art(filePath)
+    if (!IMAGE_EXTS.has(ext)) {
+      const all = await extractAllArt(filePath, (await deps.config()).bins)
       result = hasIndex ? (all[index] ?? null) : (all.find(a => a.pictureType === 3) ?? all[0] ?? null)
     }
 
-    if (!result) {
-      const cover = await findFolderCover(path.dirname(filePath))
+    if (!result && !hasIndex) {
+      const cover = await findFolderCover(path.dirname(filePath), albumOf(filePath))
       if (cover) {
         const data = await fs.readFile(cover.filePath).catch(() => null)
         if (data) {
@@ -91,11 +132,7 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     }> = []
 
     if (sampleTrack) {
-      const ext = path.extname(sampleTrack).toLowerCase()
-      let images: ArtImage[] = []
-      if (ext === '.flac') images = await extractAllFlacArt(sampleTrack)
-      else if (ext === '.mp3') images = await extractAllMp3Art(sampleTrack)
-
+      const images = await extractAllArt(sampleTrack, (await deps.config()).bins)
       images.forEach((img, i) => {
         embedded.push({
           index: i,
@@ -108,27 +145,31 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
       })
     }
 
-    const folderFiles = await listFolderImages(folder)
+    const folderFiles = await listFolderImages(folder, sampleTrack ? albumOf(sampleTrack) : null)
     return {
       embedded,
       folderFiles: folderFiles.map(f => ({
         filePath: f.filePath,
         name: f.name,
         mimeType: f.mimeType,
+        cover: f.cover,
         url: `/api/art/file?path=${encodeURIComponent(f.filePath)}`,
       })),
     }
   })
 
+  // Embeds an image in tracks as one picture type, replacing pictures of that
+  // type. onlyMissing: only the tracks without one (the others are skipped).
   app.post<{
-    Body: { trackPaths: string[]; data?: string; fromFilePath?: string; mimeType: string; pictureType?: number }
+    Body: { trackPaths: string[]; data?: string; fromFilePath?: string; mimeType: string; pictureType?: number; onlyMissing?: boolean }
   }>('/api/art/embed', {
     bodyLimit: ART_BODY_LIMIT,
     schema: {
-      body: object({ trackPaths: pathList, data: imageData, fromFilePath: pathString, mimeType: requiredString, pictureType }, ['trackPaths', 'mimeType']),
+      body: object({ trackPaths: pathList, data: imageData, fromFilePath: pathString, mimeType: requiredString, pictureType, onlyMissing: { type: 'boolean' } }, ['trackPaths', 'mimeType']),
     },
   }, async (req, reply) => {
-    const { trackPaths, data, fromFilePath, mimeType, pictureType = 3 } = req.body
+    const { data, fromFilePath, mimeType, pictureType = 3, onlyMissing = false } = req.body
+    let { trackPaths } = req.body
     if (!data && !fromFilePath) return reply.code(400).send({ error: 'data or fromFilePath required' })
     await deps.guardPaths(trackPaths)
     if (fromFilePath) await guardPath(fromFilePath)
@@ -142,15 +183,124 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
       image = Buffer.from(base64, 'base64')
     }
 
+    const skipped: string[] = []
+    if (onlyMissing) {
+      const has = await hasPicture(trackPaths, pictureType)
+      skipped.push(...trackPaths.filter((_, i) => has[i]))
+      trackPaths = trackPaths.filter((_, i) => !has[i])
+    }
     const results = await Promise.allSettled(
       trackPaths.map(p => addEmbeddedArt(p, image, mimeType, pictureType, config.bins))
     )
+    await refreshIndexed(trackPaths.filter((_, i) => results[i].status === 'fulfilled'))
     artOutcome(deps, 'Cover art embedded', trackPaths, results)
-    reply.code(204).send()
+    return { embedded: trackPaths, skipped }
+  })
+
+  // An album's art, track by track, for one picture type: which tracks have
+  // it, the different images they carry, the folder's images, and the tracks
+  // whose format can't hold that type.
+  app.post<{ Body: { trackPaths: string[]; pictureType?: number } }>('/api/art/album', {
+    schema: { body: object({ trackPaths: pathList, pictureType }, ['trackPaths']) },
+  }, async req => {
+    const { trackPaths, pictureType: wantedType = 3 } = req.body
+    await deps.guardPaths(trackPaths)
+    const bins = (await deps.config()).bins
+    const wanted = isWanted(wantedType)
+    const images = new Map<string, { key: string; mimeType: string; size: number; pictureType: number; pictureTypeLabel: string; url: string; paths: string[] }>()
+    const tracks = []
+    for (const p of trackPaths) {
+      const all = await extractAllArt(p, bins)
+      const index = all.findIndex(a => wanted(a.pictureType))
+      let key: string | null = null
+      if (index !== -1) {
+        const img = all[index]
+        key = createHash('sha1').update(img.data).digest('hex').slice(0, 16)
+        if (!images.has(key)) {
+          images.set(key, {
+            key, mimeType: img.mimeType, size: img.data.length, pictureType: img.pictureType,
+            pictureTypeLabel: pictureTypeLabel(img.pictureType),
+            url: `/api/art?path=${encodeURIComponent(p)}&index=${index}`, paths: [],
+          })
+        }
+        images.get(key)!.paths.push(p)
+      }
+      tracks.push({ path: p, has: index !== -1, image: key, format: path.extname(p).slice(1).toLowerCase() })
+    }
+    const cannotHold = trackPaths.flatMap(p => {
+      const reason = path.extname(p).toLowerCase() === '.m4a' ? m4aArtProblem(wantedType, 'image/jpeg') : null
+      return reason ? [{ path: p, reason }] : []
+    })
+    const folder = path.dirname(trackPaths[0])
+    const folderImages = (await listFolderImages(folder, albumOf(trackPaths[0]))).map(f => ({
+      filePath: f.filePath, name: f.name, mimeType: f.mimeType, cover: f.cover,
+      url: `/api/art/file?path=${encodeURIComponent(f.filePath)}`,
+    }))
+    return { tracks, images: [...images.values()], folder, folderImages, cannotHold }
+  })
+
+  // After a reviewed match is accepted: the release's front cover goes into
+  // the tracks that have none. Accepting is the confirmation the pipeline
+  // waits for before it fetches art (shouldFetchCoverArt).
+  app.post<{ Body: { trackPaths: string[]; releaseId: string; releaseGroupId?: string } }>('/api/art/fetch-missing', {
+    schema: { body: object({ trackPaths: pathList, releaseId: mbid, releaseGroupId: mbid }, ['trackPaths', 'releaseId']) },
+  }, async req => {
+    const { trackPaths, releaseId, releaseGroupId } = req.body
+    await deps.guardPaths(trackPaths)
+    const has = await hasPicture(trackPaths, 3)
+    const had = trackPaths.filter((_, i) => has[i])
+    const missing = trackPaths.filter((_, i) => !has[i])
+    if (missing.length === 0) return { added: [], had, source: null, notFound: false }
+    let cover: Awaited<ReturnType<typeof fetchCoverArt>>
+    try {
+      cover = await deps.fetchCoverArt({ releaseId, releaseGroupId })
+    } catch (e) {
+      throw HttpError.wrap(e, 'art', { status: 502, message: 'Cover art download failed', details: { releaseId, releaseGroupId } })
+    }
+    if (!cover) return { added: [], had, source: null, notFound: true }
+    const config = await deps.config()
+    const results = await Promise.allSettled(missing.map(p => addEmbeddedArt(p, cover.data, cover.mimeType, 3, config.bins)))
+    await refreshIndexed(missing.filter((_, i) => results[i].status === 'fulfilled'))
+    artOutcome(deps, 'Cover art added for the accepted release', missing, results)
+    return { added: missing, had, source: cover.source, notFound: false }
+  })
+
+  // The Cover Art Archive's images for a release. When the release has none,
+  // the release group's (group=1 asks for them either way).
+  app.get<{ Querystring: { releaseId?: string; releaseGroupId?: string; group?: string } }>('/api/art/candidates', {
+    schema: { querystring: object({ releaseId: mbid, releaseGroupId: mbid, group: { type: 'string', enum: ['0', '1'] } }) },
+  }, async (req, reply) => {
+    const { releaseId, releaseGroupId, group } = req.query
+    if (!releaseId && !releaseGroupId) return reply.code(400).send({ error: 'releaseId or releaseGroupId required' })
+    const withUrls = (l: CoverArtListing | null) => l && l.images.length > 0
+      ? { ...l, images: l.images.map(i => ({ ...i, thumbUrl: `/api/art/caa?release=${l.releaseId}&image=${i.imageId}&size=250` })) }
+      : null
+    try {
+      const release = releaseId ? withUrls(await deps.listCoverArt('release', releaseId)) : null
+      const releaseGroup = releaseGroupId && (!release || group === '1') ? withUrls(await deps.listCoverArt('release-group', releaseGroupId)) : null
+      return { release, releaseGroup }
+    } catch (e) {
+      throw HttpError.wrap(e, 'art', { status: 502, message: 'Could not reach the Cover Art Archive', details: { releaseId, releaseGroupId } })
+    }
+  })
+
+  app.get<{ Querystring: { release: string; image: string; size?: string } }>('/api/art/caa', {
+    schema: { querystring: object({ release: mbid, image: { type: 'string', pattern: '^[0-9]{1,20}$' }, size: caaSize }, ['release', 'image']) },
+  }, async (req, reply) => {
+    const { release, image, size } = req.query
+    let img: Awaited<ReturnType<typeof fetchCoverImage>>
+    try {
+      img = await deps.fetchCoverImage(release, image, sizeSuffix(size))
+    } catch (e) {
+      throw HttpError.wrap(e, 'art', { status: 502, message: 'Cover art download failed', details: { release, image } })
+    }
+    if (!img) return reply.code(404).send({ error: 'No such image on the Cover Art Archive' })
+    reply.header('Cache-Control', 'public, max-age=86400')
+    return reply.type(img.mimeType).send(img.data)
   })
 
   app.get<{ Querystring: { releaseId?: string; releaseGroupId?: string; size?: string } }>('/api/art/fetch', {
-    schema: { querystring: object({ releaseId: mbid, releaseGroupId: mbid, size: { type: 'string', enum: ['original', '1200', '500', '250'] } }) },
+    schema: { querystring: object({ releaseId: mbid, releaseGroupId: mbid, size: caaSize }) },
   }, async (req, reply) => {
     const { releaseId, releaseGroupId, size } = req.query
     if (!releaseId && !releaseGroupId) return reply.code(400).send({ error: 'releaseId or releaseGroupId required' })
@@ -175,6 +325,7 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     const results = await Promise.allSettled(
       trackPaths.map(p => removeEmbeddedArt(p, config.bins))
     )
+    await refreshIndexed(trackPaths.filter((_, i) => results[i].status === 'fulfilled'))
     artOutcome(deps, 'Cover art removed', trackPaths, results)
     reply.code(204).send()
   })
@@ -197,26 +348,39 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     }
   })
 
+  // Saves a folder image. Without a filename, the name is the folderArtFileName
+  // setting with the image's extension. An existing file is only replaced
+  // with replace: true (409 otherwise, so the user can be asked).
   app.post<{
-    Body: { folder: string; filename: string; data: string; mimeType?: string }
+    Body: { folder: string; filename?: string; data: string; mimeType?: string; replace?: boolean }
   }>('/api/art/file', {
     bodyLimit: ART_BODY_LIMIT,
     schema: {
-      body: object({ folder: pathString, filename: { type: 'string', minLength: 1, maxLength: 255 }, data: { ...imageData, minLength: 1 }, mimeType: shortString }, ['folder', 'filename', 'data']),
+      body: object({ folder: pathString, filename: { type: 'string', minLength: 1, maxLength: 255 }, data: { ...imageData, minLength: 1 }, mimeType: shortString, replace: { type: 'boolean' } }, ['folder', 'data']),
     },
   }, async (req, reply) => {
-    const { folder, filename, data } = req.body
-    const safeName = path.basename(filename)
+    const { folder, filename, data, mimeType, replace = false } = req.body
+    const safeName = filename ? path.basename(filename) : folderArtName((await deps.config()).folderArtFileName, mimeType ?? data.match(/^data:([^;]+);base64,/)?.[1])
     if (!safeName) return reply.code(400).send({ error: 'invalid filename' })
+    if (!IMAGE_EXTS.has(path.extname(safeName).toLowerCase())) return reply.code(400).send({ error: `Folder images must be ${[...IMAGE_EXTS].join(', ')} files` })
     const base64 = data.replace(/^data:[^;]+;base64,/, '')
     const filePath = path.join(folder, safeName)
     await guardPath(filePath)
+    const bytes = Buffer.from(base64, 'base64')
     try {
-      await fs.writeFile(filePath, Buffer.from(base64, 'base64'))
+      if (replace) await replaceViaWorkFile(filePath, work => fs.writeFile(work, bytes)).catch(async err => {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+        await fs.writeFile(filePath, bytes, { flag: 'wx' })
+      })
+      else await fs.writeFile(filePath, bytes, { flag: 'wx' })
     } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        return reply.code(409).send({ error: `${safeName} already exists in this folder`, exists: true, filePath, name: safeName })
+      }
       throw HttpError.wrap(err, 'art', { message: 'Image not saved', path: filePath })
     }
-    deps.log.info('art', 'Image saved', { path: filePath })
+    await refreshFolderCovers(folder)
+    deps.log.info('art', replace ? 'Image replaced' : 'Image saved', { path: filePath })
     reply.code(201).send({ filePath, name: safeName })
   })
 
@@ -225,11 +389,13 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
   }, async (req, reply) => {
     const { filePath } = req.body
     await guardPath(filePath)
+    if (!IMAGE_EXTS.has(path.extname(filePath).toLowerCase())) return reply.code(400).send({ error: 'Only image files can be deleted here' })
     try {
       await fs.unlink(filePath)
     } catch (err) {
       throw HttpError.wrap(err, 'art', { message: 'Image not deleted', path: filePath })
     }
+    await refreshFolderCovers(path.dirname(filePath))
     deps.log.info('art', 'Image deleted', { path: filePath })
     reply.code(204).send()
   })

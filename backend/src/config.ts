@@ -38,6 +38,10 @@ export interface Config {
   tagSettings?: Record<string, 'mandatory' | 'optional' | 'ignored'>
   /** Health checks other than tags and art: integrity and album checks (see pipeline/health.ts). */
   healthChecks?: HealthChecks
+  /** A cover image in the album's folder (art.ts folderCoverRank) counts as the front cover in health. */
+  folderImageCountsAsCover: boolean
+  /** The name cover art is saved under as a folder image; the extension follows the image's format. */
+  folderArtFileName: string
   /** Lowest level stored in the event log: debug, info, warn or error. */
   logLevel: 'debug' | 'info' | 'warn' | 'error'
 }
@@ -114,6 +118,8 @@ const DEFAULTS: Config = {
     // configs need no migration.
   },
   healthChecks: normalizeHealthChecks(undefined),
+  folderImageCountsAsCover: false,
+  folderArtFileName: 'cover.jpg',
 }
 
 function configPath(): string {

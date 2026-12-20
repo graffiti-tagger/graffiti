@@ -118,3 +118,21 @@ test('work files left by an interrupted write or move are not sidecars', async t
   assert.deepEqual(folders[0].moved, ['cover.jpg'])
   assert.deepEqual(await readdir(join(root, 'Work')), ['One.flac', 'cover.jpg'])
 })
+
+test('every folder image convention moves with its album, with its name kept', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-organize-art-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const root = join(dir, 'music')
+  await mkdir(join(root, 'old'), { recursive: true })
+  const config = { ...await readConfig(), libraryPath: root, pathTemplate: '%artist%/%album%/%title%.%extension%' }
+  const file = join(root, 'old', '01.flac')
+  await writeFile(file, 'audio')
+  db.prepare("INSERT INTO tracks (path, format, tags_json) VALUES (?, 'flac', ?)").run(file, JSON.stringify({ artist: 'Art', album: 'Revolver', title: 'One' }))
+  const images = ['AlbumArtSmall.jpg', 'AlbumArt_{X}_Large.jpg', 'Folder.JPG', 'Revolver.png', 'cover.webp', 'front.png', 'back.jpg']
+  for (const name of images) await writeFile(join(root, 'old', name), name)
+  const moves = reviewLibraryPaths(config).filter(r => r.path === file).map(r => ({ path: r.path, destination: r.destination! }))
+  const { folders } = await organizeLibrary(moves, config)
+  assert.deepEqual(folders[0].moved, [...images].sort())
+  assert.deepEqual((await readdir(join(root, 'Art', 'Revolver'))).sort(), ['One.flac', ...images].sort())
+  assert.equal(await exists(join(root, 'old')), false)
+})

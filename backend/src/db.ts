@@ -104,6 +104,8 @@ function migrate(db: Database.Database): void {
   try { db.exec(`ALTER TABLE tracks ADD COLUMN has_cover_art INTEGER`) } catch { /* already exists */ }
   // Picture types as a JSON list; NULL until the file is read again (see rowFacts)
   try { db.exec(`ALTER TABLE tracks ADD COLUMN picture_types TEXT`) } catch { /* already exists */ }
+  // 1 when the track's folder holds a cover image (folderCoverRank in art.ts)
+  try { db.exec(`ALTER TABLE tracks ADD COLUMN has_folder_cover INTEGER`) } catch { /* already exists */ }
   try {
     db.exec(`ALTER TABLE tracks ADD COLUMN album_gain TEXT`)
     fillAlbumGain(db)
@@ -163,6 +165,8 @@ export interface TrackRow {
   has_cover_art?: number | null  // 0/1/NULL(=unchecked)
   /** Embedded picture types, a JSON list; NULL: not read since the column was added. */
   picture_types?: string | null
+  /** 1 when the track's folder holds a cover image (folderCoverRank in art.ts); see refreshFolderCovers. */
+  has_folder_cover?: number | null
   /** Written by upsertTrack: the ReplayGain album gain as albumGainOf gives it. */
   album_gain?: string | null
   /** Written by upsertTrack for queryTracks; see gridColumns. */
@@ -181,11 +185,11 @@ export function upsertTrack(
     INSERT INTO tracks
       (path, format, file_size, file_mtime, file_birthtime, title, artist, albumartist,
        album, tracknumber, discnumber, date, genre, duration, tags_json,
-       health_score, has_cover_art, picture_types, album_gain, grid_text, grid_fold, integrity_json)
+       health_score, has_cover_art, picture_types, has_folder_cover, album_gain, grid_text, grid_fold, integrity_json)
     VALUES
       (@path, @format, @file_size, @file_mtime, @file_birthtime, @title, @artist, @albumartist,
        @album, @tracknumber, @discnumber, @date, @genre, @duration, @tags_json,
-       @health_score, @has_cover_art, @picture_types, @album_gain, @grid_text, @grid_fold, @integrity_json)
+       @health_score, @has_cover_art, @picture_types, @has_folder_cover, @album_gain, @grid_text, @grid_fold, @integrity_json)
     ON CONFLICT(path) DO UPDATE SET
       format         = excluded.format,
       file_size      = excluded.file_size,
@@ -204,12 +208,13 @@ export function upsertTrack(
       health_score   = excluded.health_score,
       has_cover_art  = excluded.has_cover_art,
       picture_types  = excluded.picture_types,
+      has_folder_cover = excluded.has_folder_cover,
       album_gain     = excluded.album_gain,
       grid_text      = excluded.grid_text,
       grid_fold      = excluded.grid_fold,
       integrity_json = COALESCE(excluded.integrity_json, tracks.integrity_json),
       scanned_at     = unixepoch()
-  `).run({ picture_types: null, integrity_json: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track) })
+  `).run({ picture_types: null, has_folder_cover: null, integrity_json: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track) })
   listFileTags(db, track.tags_json)
 }
 

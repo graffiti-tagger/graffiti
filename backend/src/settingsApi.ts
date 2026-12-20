@@ -1,5 +1,7 @@
 import type { Config } from './config.js'
+import path from 'path'
 import { healthChecksProblem } from './pipeline/health.js'
+import { IMAGE_EXTS } from './art.js'
 
 /** A PUT /api/settings body that can't be saved (400). */
 export class SettingsError extends Error {}
@@ -46,6 +48,16 @@ export function settingsFromUpdate(body: unknown, stored: Config): Config {
   if (update.bins !== undefined) {
     const problem = binsProblem(update.bins)
     if (problem) throw new SettingsError(problem)
+  }
+
+  if (update.folderArtFileName !== undefined) {
+    const name = update.folderArtFileName
+    if (typeof name !== 'string' || name === '' || name !== path.basename(name) || name.startsWith('.') || !IMAGE_EXTS.has(path.extname(name).toLowerCase())) {
+      throw new SettingsError(`folderArtFileName must be a file name ending in ${[...IMAGE_EXTS].join(', ')}`)
+    }
+  }
+  if (update.folderImageCountsAsCover !== undefined && typeof update.folderImageCountsAsCover !== 'boolean') {
+    throw new SettingsError('folderImageCountsAsCover must be true or false')
   }
 
   const checksProblem = healthChecksProblem(update.healthChecks)

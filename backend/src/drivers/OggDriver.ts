@@ -1,11 +1,21 @@
-// Ogg Vorbis files, through vorbiscomment. vorbiscomment writes a new file
-// and renames it over the original, so its writes are already atomic.
-import { BaseTagDriver, uniqueTypes, type FileInfo, type TagMap } from './ITagDriver.js'
+// Ogg Vorbis files, through vorbiscomment. Whole-comment writes go through a
+// comment file into a work file that is renamed over the original
+// (workFile.ts): a picture in base64 is too long for one command-line
+// argument (128 KB on Linux).
+import fs from 'fs/promises'
+import os from 'os'
+import path from 'path'
+import { BaseTagDriver, uniqueTypes, type FileInfo, type PictureImage, type TagMap } from './ITagDriver.js'
 import type { VorbisKeyTable } from './standardTags.js'
 import { addVorbisComment, escapeVorbis, fromVorbis, toVorbis, unescapeVorbis, vorbisRemoveNames } from './vorbisComments.js'
 import { DEFAULT_BINS, extOf, formatDuration, MAX_BUFFER } from './cliTools.js'
 import { oggSeconds } from './audioLength.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS } from '../runTool.js'
+import { replaceViaWorkFile } from '../workFile.js'
+import { buildFlacPicture, parseFlacPicture } from './flacPicture.js'
+
+/** Pictures are kept in this comment: a FLAC PICTURE block in base64. */
+const PICTURE = 'metadata_block_picture'
 
 export class OggDriver extends BaseTagDriver {
   readonly name = 'ogg'
@@ -22,7 +32,9 @@ export class OggDriver extends BaseTagDriver {
   }
 
   async readTags(filePath: string): Promise<TagMap> {
-    return fromVorbis(await this.readComments(filePath), this.keys)
+    // Pictures are art, not tags (as in FLAC files)
+    const { [PICTURE]: _pictures, ...comments } = await this.readComments(filePath)
+    return fromVorbis(comments, this.keys)
   }
 
   async writeTags(filePath: string, tags: TagMap): Promise<void> {
@@ -34,10 +46,7 @@ export class OggDriver extends BaseTagDriver {
     const cleared = new Set(remove.map(name => name.toLowerCase()))
     const merged: TagMap = Object.fromEntries(Object.entries(existing).filter(([name]) => !cleared.has(name)))
     Object.assign(merged, set)
-    const tagArgs = Object.entries(merged).flatMap(([k, v]) =>
-      (Array.isArray(v) ? v : [v]).flatMap(val => ['-t', `${k.toUpperCase()}=${escapeVorbis(val)}`])
-    )
-    await runTool(this.vorbiscomment, ['-w', '-e', '-R', ...tagArgs, filePath], { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, file: filePath })
+    await this.writeComments(filePath, merged)
   }
 
   async removeTags(filePath: string, keys: string[]): Promise<void> {
@@ -56,12 +65,47 @@ export class OggDriver extends BaseTagDriver {
   // Pictures are METADATA_BLOCK_PICTURE comments: a FLAC PICTURE block in
   // base64, which starts with the type
   override async readPictureTypes(filePath: string): Promise<number[]> {
-    const raw = (await this.readComments(filePath)).metadata_block_picture
-    const values = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]
-    return uniqueTypes(values.flatMap(v => {
+    return uniqueTypes(pictureValues(await this.readComments(filePath)).flatMap(v => {
       const block = Buffer.from(v, 'base64')
       return block.length >= 4 ? [block.readUInt32BE(0)] : []
     }))
+  }
+
+  async readPictures(filePath: string): Promise<PictureImage[]> {
+    return pictureValues(await this.readComments(filePath)).flatMap(v => parseFlacPicture(Buffer.from(v, 'base64')) ?? [])
+  }
+
+  /** Replaces the pictures of the image's type; other pictures and comments keep their values. */
+  async setPicture(filePath: string, image: PictureImage): Promise<void> {
+    const comments = await this.readComments(filePath)
+    const kept = pictureValues(comments).filter(v => {
+      const block = Buffer.from(v, 'base64')
+      return !(block.length >= 4 && block.readUInt32BE(0) === image.pictureType)
+    })
+    await this.writeComments(filePath, { ...comments, [PICTURE]: [...kept, buildFlacPicture(image).toString('base64')] })
+  }
+
+  async removePictures(filePath: string): Promise<void> {
+    const comments = await this.readComments(filePath)
+    if (!(PICTURE in comments)) return
+    const { [PICTURE]: _pictures, ...rest } = comments
+    await this.writeComments(filePath, rest)
+  }
+
+  /** Replaces all the file's comments with these, through a comment file and a work file. */
+  private async writeComments(filePath: string, comments: TagMap): Promise<void> {
+    const lines = Object.entries(comments).flatMap(([k, v]) =>
+      (Array.isArray(v) ? v : [v]).map(val => `${k.toUpperCase()}=${escapeVorbis(val)}`))
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-ogg-'))
+    try {
+      const list = path.join(tmpDir, 'comments.txt')
+      await fs.writeFile(list, lines.map(l => l + '\n').join(''))
+      const timeoutMs = await tagWriteTimeout([filePath])
+      await replaceViaWorkFile(filePath, work =>
+        runTool(this.vorbiscomment, ['-w', '-e', '-R', '-c', list, filePath, work], { timeoutMs, maxBuffer: MAX_BUFFER, file: filePath }).then(() => {}))
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
   }
 
   /** The file's comments under their own names, in lower case. */
@@ -72,4 +116,9 @@ export class OggDriver extends BaseTagDriver {
     for (const line of stdout.split('\n')) addVorbisComment(tags, unescapeVorbis(line))
     return tags
   }
+}
+
+const pictureValues = (comments: TagMap): string[] => {
+  const raw = comments[PICTURE]
+  return raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]
 }

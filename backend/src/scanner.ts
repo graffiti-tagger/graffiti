@@ -4,7 +4,8 @@ import { ITagDriver, TagMap } from './drivers/ITagDriver.js'
 import { getDb, upsertTrack, getTrackByPath, removeOrphanedTracks, TrackRow } from './db.js'
 import { readConfig } from './config.js'
 import { driverFor } from './drivers/index.js'
-import { computeHealth, healthPolicy } from './pipeline/health.js'
+import { computeHealth, hasFrontCover, healthPolicy, storedTrackHealth, type HealthPolicy } from './pipeline/health.js'
+import { folderCoverRank, listFolderImages, type FolderImage } from './art.js'
 import { currentProbes, integrityCheckOn, probeWanted, withProbe } from './pipeline/integrityChecks.js'
 import { structureFacts, type StructureWanted } from './pipeline/structureChecks.js'
 import { errorDetails, log } from './eventLog.js'
@@ -101,14 +102,42 @@ async function pictureTypesOrWarn(driver: ITagDriver, filePath: string): Promise
 /** The art and health columns of a track. */
 function healthColumns(
   tagsJson: string, pictureTypes: number[], duration: string | null, policy: ReturnType<typeof healthPolicy>,
-  integrity: { json: string | null; size: number; mtime: number },
+  integrity: { json: string | null; size: number; mtime: number }, folderCover: boolean,
 ) {
   const probes = currentProbes(integrity.json, integrity.size, integrity.mtime)
   return {
-    has_cover_art: pictureTypes.length > 0 ? 1 : 0,
+    // The front cover, by the rule health uses
+    has_cover_art: hasFrontCover(pictureTypes) ? 1 : 0,
     picture_types: JSON.stringify(pictureTypes),
-    health_score: computeHealth(tagsJson, { pictureTypes, duration, probes }, policy),
+    has_folder_cover: folderCover ? 1 : 0,
+    health_score: computeHealth(tagsJson, { pictureTypes, duration, probes, folderCover }, policy),
   }
+}
+
+/** Whether a folder's images hold a cover for this album (folderCoverRank). */
+const hasFolderCover = (images: FolderImage[], album: string | null): boolean =>
+  images.some(i => folderCoverRank(i.name, album) !== null)
+
+/**
+ * Brings has_folder_cover (and health) up to date for the indexed tracks
+ * directly in a folder, after a cover image there was added or removed.
+ * Track files are not read.
+ */
+export async function refreshFolderCovers(folder: string, policy?: HealthPolicy, folderImages?: FolderImage[]): Promise<void> {
+  const db = getDb()
+  const pol = policy ?? healthPolicy(await readConfig())
+  const images = folderImages ?? await listFolderImages(folder)
+  const prefix = folder.endsWith(path.sep) ? folder : folder + path.sep
+  const rows = (db.prepare('SELECT * FROM tracks WHERE substr(path, 1, ?) = ?').all(prefix.length, prefix) as TrackRow[])
+    .filter(r => !r.path.slice(prefix.length).includes(path.sep))
+  const update = db.prepare('UPDATE tracks SET has_folder_cover = ?, health_score = ? WHERE path = ?')
+  db.transaction(() => {
+    for (const row of rows) {
+      const flag = hasFolderCover(images, row.album) ? 1 : 0
+      if (row.has_folder_cover === flag) continue
+      update.run(flag, storedTrackHealth({ ...row, has_folder_cover: flag }, pol).score, row.path)
+    }
+  })()
 }
 
 /** Which structure checks (integrityChecks.ts) are on. */
@@ -152,6 +181,7 @@ export async function rescanFile(filePath: string, driver: ITagDriver): Promise<
   const tagsJson = JSON.stringify(tags)
   const mtime = Math.floor(stat.mtimeMs / 1000)
   const integrityJson = await withStructure(filePath, existing?.integrity_json ?? null, stat.size, mtime, structureWanted(cfg.healthChecks))
+  const folderCover = hasFolderCover(await listFolderImages(path.dirname(filePath)), firstStr(tags, 'album'))
   upsertTrack(db, {
     path:        filePath,
     format:      ext,
@@ -169,7 +199,7 @@ export async function rescanFile(filePath: string, driver: ITagDriver): Promise<
     duration,
     tags_json:      tagsJson,
     integrity_json: integrityJson,
-    ...healthColumns(tagsJson, pictureTypes, duration, healthPolicy(cfg), { json: integrityJson, size: stat.size, mtime }),
+    ...healthColumns(tagsJson, pictureTypes, duration, healthPolicy(cfg), { json: integrityJson, size: stat.size, mtime }, folderCover),
   })
 }
 
@@ -240,10 +270,13 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
 
   let seen = 0
   onProgress?.(0, allFiles.length)
-  for (const [, dirFiles] of byDir) {
+  for (const [dir, dirFiles] of byDir) {
     stopIfCancelled()
     onProgress?.(seen, allFiles.length)
     seen += dirFiles.length
+    // A cover image added or removed changes no audio file: unchanged tracks
+    // are brought up to date below too
+    const images = await listFolderImages(dir)
     // Stat all files in the directory up front
     const stats = await Promise.all(dirFiles.map(f => fs.stat(f).catch(err => {
       log.warn('scan', `File not scanned: ${(err as Error).message}`, { path: f, details: errorDetails(err) })
@@ -266,7 +299,7 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
       }
     }
 
-    if (toScan.length === 0) continue
+    if (toScan.length === 0) { await refreshFolderCovers(dir, policy, images); continue }
 
     // Batch read tags, durations, and cover art for all files that need it
     let tagMap: Map<string, TagMap>
@@ -334,7 +367,7 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
           duration,
           tags_json:      tagsJson,
           integrity_json: integrityJson,
-          ...healthColumns(tagsJson, pictureMap.get(filePath) ?? [], duration, policy, { json: integrityJson, size: stat.size, mtime }),
+          ...healthColumns(tagsJson, pictureMap.get(filePath) ?? [], duration, policy, { json: integrityJson, size: stat.size, mtime }, hasFolderCover(images, firstStr(tags, 'album'))),
         })
 
         if (isNew) result.added++
@@ -342,6 +375,7 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
         result.scanned++
       }
     })()
+    await refreshFolderCovers(dir, policy, images)
   }
 
   stopIfCancelled()

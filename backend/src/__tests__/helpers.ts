@@ -132,6 +132,7 @@ const SCHEMA_SQL = `
     health_score     INTEGER,
     has_cover_art    INTEGER,
     picture_types    TEXT,
+    has_folder_cover INTEGER,
     album_gain       TEXT,
     grid_text        TEXT,
     grid_fold        TEXT,
