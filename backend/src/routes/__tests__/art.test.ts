@@ -347,9 +347,11 @@ test('POST /api/art/embed with onlyMissing checks inside the file lock: two at o
   const app = await routeApp(artRoutes)
   const embed = (img: Buffer) => app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: [track], data: img.toString('base64'), mimeType: 'image/png', onlyMissing: true } })
   const [a, b] = await Promise.all([embed(red), embed(blue)])
-  assert.deepEqual([a.json().embedded, b.json().embedded], [[track], []])
-  assert.deepEqual(b.json().skipped, [track])
-  assert.deepEqual((await extractAllArt(track, BINS)).map(x => x.data), [red])
+  // Either request may take the lock first: one embeds, the other then sees its picture
+  const [won, lost, image] = a.json().embedded.length ? [a, b, red] : [b, a, blue]
+  assert.deepEqual(won.json(), { embedded: [track], skipped: [] })
+  assert.deepEqual(lost.json(), { embedded: [], skipped: [track] })
+  assert.deepEqual((await extractAllArt(track, BINS)).map(x => x.data), [image])
 })
 
 test('POST /api/art/search: releases found by artist and album, with their archive images, best fit first', async () => {

@@ -15,12 +15,12 @@ before(async () => {
   server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'audio/flac' })
     if (req.url === '/stall.flac') { res.write(Buffer.alloc(10)); return } // then nothing
-    // /slow.flac: a chunk every 100 ms for 600 ms. Slow, but never idle for long.
+    // /slow.flac: a chunk every 50 ms for 1.5 s. Slow, but never idle for long.
     let n = 0
     const t = setInterval(() => {
       res.write(Buffer.alloc(10))
-      if (++n === 6) { clearInterval(t); res.end() }
-    }, 100)
+      if (++n === 30) { clearInterval(t); res.end() }
+    }, 50)
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -41,6 +41,10 @@ test('a download that stops sending data is aborted', async () => {
 
 test('a slow download that keeps sending data is not aborted', async () => {
   const inbox = join(dir, 'slow')
-  const files = await downloadUrlToInbox(`${base}/slow.flac`, inbox, () => {}, 300)
+  // The download takes longer than the idle limit, but the limit is 20 times
+  // the gap between chunks: server and client share this process, and a busy
+  // machine that stalls it for longer than the limit would fire the idle timer
+  // before the next chunk is read.
+  const files = await downloadUrlToInbox(`${base}/slow.flac`, inbox, () => {}, 1000)
   assert.deepEqual(files, [join(inbox, 'slow.flac')])
 })

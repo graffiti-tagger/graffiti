@@ -46,6 +46,25 @@ function fakeClock(): Clock & { sleeps: number[] } {
   }
 }
 
+/** A clock whose sleeps wait until the test releases them. Time stands still. */
+function heldClock(): Clock & { waiting: { ms: number; resolve: () => void }[]; release: () => void } {
+  const waiting: { ms: number; resolve: () => void }[] = []
+  return {
+    waiting,
+    now: () => 0,
+    sleep: ms => new Promise<void>(resolve => { waiting.push({ ms, resolve }) }),
+    release: () => { for (const w of waiting) w.resolve() },
+  }
+}
+
+/** Lets pending promises run until `cond` holds. */
+async function until(cond: () => boolean) {
+  for (let turns = 0; !cond(); turns++) {
+    if (turns > 10_000) throw new Error('condition never held')
+    await new Promise(r => setImmediate(r))
+  }
+}
+
 const recording = { id: 'rec', title: 'Song', 'artist-credit': [{ name: 'Artist', artist: { id: 'a', name: 'Artist' } }], releases: [] }
 const busy = (headers: Record<string, string> = {}) => new Response('busy', { status: 503, headers })
 const mbEvents = () => queryEvents(getDb(), { source: 'musicbrainz' }).events
@@ -146,17 +165,22 @@ describe('retries', () => {
 
   test('Retry-After holds back every caller, not just the one that got the 503', async t => {
     let first = true
-    mockFetch(t, url => {
+    const calls = mockFetch(t, url => {
       if (url.includes('/a?') && first) { first = false; return busy({ 'Retry-After': '1' }) }
       return Response.json(recording)
     })
-    const client = new MusicBrainzClient({ minGapMs: 0 })
+    const clock = heldClock()
+    const client = new MusicBrainzClient({ minGapMs: 0, clock })
     const a = client.getRecording('a')
-    await new Promise(resolve => setTimeout(resolve, 20)) // a has had its 503
-    const start = Date.now()
-    await client.getRecording('b')
-    assert.ok(Date.now() - start >= 900, `b waited ${Date.now() - start}ms`)
-    await a
+    await until(() => clock.waiting.length === 1) // a has had its 503 and waits to retry
+    const b = client.getRecording('b')
+    await until(() => clock.waiting.length === 2)
+    // b, which never got a 503, waits out the same second before it asks
+    assert.deepEqual(clock.waiting.map(w => w.ms), [1000, 1000])
+    assert.equal(calls.length, 1)
+    clock.release()
+    await Promise.all([a, b])
+    assert.equal(calls.length, 3)
   })
 
   test('gives up after three retries with an unavailable error and logs one event', async t => {
