@@ -10,7 +10,7 @@ The HTTP API has no login: anyone who can reach the port can use it. The README 
 
 ### Library paging loads the whole library
 
-`GET /api/library/tracks` in `backend/src/server.ts` loads every track into memory and filters, sorts and pages in JavaScript (`backend/src/trackQuery.ts`) on every request. Fine for small libraries, slow for large ones. Filtering and sorting should move into SQL. `countTracks` and `getTracksPage` in `backend/src/db.ts` are a starting point.
+`GET /api/library/tracks` in `backend/src/routes/library.ts` loads every track into memory and filters, sorts and pages in JavaScript (`backend/src/trackQuery.ts`) on every request. Fine for small libraries, slow for large ones. Filtering and sorting should move into SQL. `countTracks` and `getTracksPage` in `backend/src/db.ts` are a starting point.
 
 ### A flat inbox is grouped by folder only
 

@@ -1,5 +1,5 @@
 // The long-running operations, each started as a job of the job runner
-// (jobs.ts). server.ts keeps their endpoints and SSE streams; this module
+// (jobs.ts). The routes (routes/) keep their endpoints and SSE streams; this module
 // is what runs behind them.
 import path from 'path'
 import type { Config } from './config.js'
