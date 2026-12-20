@@ -36,7 +36,9 @@ test('scan indexes the library; tracks, tree and albums read the index', async t
   assert.equal(page.total, 2)
 
   const tree = (await app.inject({ url: '/api/library/tree' })).json()
-  assert.equal(tree[0].albums[0].tracks.length, 2)
+  assert.deepEqual(tree.artists.map((a: { artist: string; albumCount: number; trackCount: number }) => [a.artist, a.albumCount, a.trackCount]), [['Band', 1, 2]])
+  const tracks = (await app.inject({ url: '/api/library/tree/tracks?artist=Band&album=Record' })).json()
+  assert.deepEqual(tracks.tracks.map((t: { title: string }) => t.title), ['Song 1', 'Song 2'])
   const albums = (await app.inject({ url: '/api/library/albums?unhealthy=1' })).json()
   assert.equal(albums.total, albums.albums.length)
 })
@@ -87,6 +89,34 @@ test('unhealthy albums come with their tracks when asked', async () => {
   assert.deepEqual(flat, { paths: ['/m/B/X/1.flac', '/m/B/X/2.flac', '/m/C/Z/1.flac'] })
 })
 
+test('the tree is read a level at a time', async () => {
+  indexTracks()
+  const app = await routeApp(libraryRoutes)
+  const tree = (await app.inject({ url: '/api/library/tree' })).json()
+  assert.deepEqual(tree.artists.map((a: { artist: string }) => a.artist), ['A', 'B', 'C'])
+  assert.equal(tree.albums, 3)
+  assert.equal(tree.tracks, 4)
+
+  const albums = (await app.inject({ url: '/api/library/tree/albums?artist=B' })).json()
+  assert.deepEqual(albums.albums.map((a: { name: string; trackCount: number; unhealthy: boolean }) => [a.name, a.trackCount, a.unhealthy]), [['X', 2, true]])
+  assert.equal((await app.inject({ url: '/api/library/tree/albums?artist=Nobody' })).statusCode, 404)
+
+  const album = (await app.inject({ url: '/api/library/tree/tracks?artist=B&album=X' })).json()
+  assert.deepEqual(album.tracks.map((t: { path: string }) => t.path), ['/m/B/X/1.flac', '/m/B/X/2.flac'])
+  assert.equal(album.tracks[1].tags.musicbrainz_releaseid, 'rx')
+  assert.equal((await app.inject({ url: '/api/library/tree/tracks?artist=B&album=Nope' })).statusCode, 404)
+
+  const artistFilesRes = (await app.inject({ url: '/api/library/tree/paths?artist=B' })).json()
+  assert.deepEqual(artistFilesRes.paths, ['/m/B/X/1.flac', '/m/B/X/2.flac'])
+  // Each file with its artist tags as written in the file (this index has none)
+  assert.deepEqual(artistFilesRes.files[0], { path: '/m/B/X/1.flac', tags: { albumartist: '', artist: '' } })
+
+  const found = (await app.inject({ url: '/api/library/tree/search?q=x' })).json()
+  assert.deepEqual(found.artists.map((a: { artist: string }) => a.artist), ['B'])
+  assert.deepEqual(found.openArtists, ['B'])
+  assert.deepEqual((await app.inject({ url: '/api/library/tree/search?q=%20' })).json(), { artists: [], openArtists: [], openAlbums: [], matches: 0, capped: false })
+})
+
 test('track-albums gives the album and release of each path', async () => {
   indexTracks()
   const app = await routeApp(libraryRoutes)
@@ -130,6 +160,10 @@ test('library queries refuse invalid input', async () => {
   assert.match(badRequest(await app.inject({ url: '/api/library/tracks?offset=-1' })), /offset must match pattern/)
   assert.match(badRequest(await app.inject({ url: '/api/library/tracks?sortDir=up' })), /sortDir/)
   assert.match(badRequest(await app.inject({ url: '/api/library/albums' })), /unhealthy/)
+  assert.match(badRequest(await app.inject({ url: '/api/library/tree/albums' })), /artist/)
+  assert.match(badRequest(await app.inject({ url: '/api/library/tree/tracks?artist=A' })), /album/)
+  assert.match(badRequest(await app.inject({ url: '/api/library/tree/paths' })), /artist/)
+  assert.match(badRequest(await app.inject({ url: '/api/library/tree/search' })), /q/)
   assert.match(badRequest(await app.inject({ url: '/api/library/albums?unhealthy=0' })), /unhealthy must be equal to constant/)
   assert.match(badRequest(await app.inject({ url: '/api/library/albums?unhealthy=1&paths=yes' })), /paths must be equal to constant/)
   assert.match(badRequest(await app.inject({ url: '/api/library/albums/paths' })), /unhealthy/)
