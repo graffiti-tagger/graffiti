@@ -13,9 +13,11 @@ export const FOLDER_ART_NAMES = ['cover.jpg', 'folder.jpg', 'front.jpg', 'album.
  * tracks that carry another image: those (replace) need review first.
  */
 export function planArtApply(tracks, chosen, mode) {
-  const add = tracks.filter(t => !t.has).map(t => t.path)
+  // A track whose pictures couldn't be read is left alone, never taken as missing art
+  const readable = tracks.filter(t => !t.unreadable)
+  const add = readable.filter(t => !t.has).map(t => t.path)
   if (mode !== 'all') return { add, replace: [], same: [] }
-  const withArt = tracks.filter(t => t.has)
+  const withArt = readable.filter(t => t.has)
   return {
     add,
     replace: withArt.filter(t => !chosen || t.image !== chosen).map(t => t.path),
@@ -89,8 +91,11 @@ export function acceptedArtMessage(outcome) {
   if (!outcome) return null
   if (outcome.notFound) return 'The Cover Art Archive has no art for this release. Add it from the album\'s Cover art… menu (folder image, another release, or upload).'
   const n = outcome.added?.length ?? 0
-  if (n === 0) return null
-  return `Cover art added to ${n} track${n === 1 ? '' : 's'}${outcome.source === 'release-group' ? ' (from the release group)' : ''}`
+  const u = outcome.unreadable?.length ?? 0
+  const left = u ? `${u} track${u === 1 ? '' : 's'} left alone: ${u === 1 ? 'its' : 'their'} pictures could not be read` : null
+  if (n === 0) return left
+  const added = `Cover art added to ${n} track${n === 1 ? '' : 's'}${outcome.source === 'release-group' ? ' (from the release group)' : ''}`
+  return left ? `${added} · ${left}` : added
 }
 
 /**

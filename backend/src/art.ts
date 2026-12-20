@@ -43,6 +43,16 @@ export async function extractAllFlacArt(filePath: string): Promise<ArtImage[]> {
 // Each PICTURE block with its metadata block number (STREAMINFO is 0), as
 // metaflac's --block-number counts them.
 async function readFlacPictures(filePath: string): Promise<Array<{ blockNumber: number; image: ArtImage }>> {
+  try {
+    return await readFlacPicturesOrThrow(filePath)
+  } catch (err) {
+    // Callers treat [] as "no art"; say that it couldn't be read
+    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+    return []
+  }
+}
+
+async function readFlacPicturesOrThrow(filePath: string): Promise<Array<{ blockNumber: number; image: ArtImage }>> {
   let handle: fs.FileHandle | null = null
   try {
     handle = await fs.open(filePath, 'r')
@@ -78,10 +88,6 @@ async function readFlacPictures(filePath: string): Promise<Array<{ blockNumber: 
     }
 
     return results
-  } catch (err) {
-    // Callers treat [] as "no art"; say that it couldn't be read
-    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
-    return []
   } finally {
     await handle?.close()
   }
@@ -119,6 +125,16 @@ function parseApicFrame(frame: Buffer, v22: boolean): ArtImage | null {
 }
 
 export async function extractAllMp3Art(filePath: string): Promise<ArtImage[]> {
+  try {
+    return await readMp3ArtOrThrow(filePath)
+  } catch (err) {
+    // Callers treat [] as "no art"; say that it couldn't be read
+    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+    return []
+  }
+}
+
+async function readMp3ArtOrThrow(filePath: string): Promise<ArtImage[]> {
   let handle: fs.FileHandle | null = null
   try {
     handle = await fs.open(filePath, 'r')
@@ -163,16 +179,42 @@ export async function extractAllMp3Art(filePath: string): Promise<ArtImage[]> {
     }
 
     return results
-  } catch (err) {
-    // Callers treat [] as "no art"; say that it couldn't be read
-    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
-    return []
   } finally {
     await handle?.close()
   }
 }
 
 // --- Any format ---
+
+/** A file's pictures could not be read, so whether it has art is unknown. */
+export class UnreadableArtError extends Error {
+  constructor(filePath: string, cause: Error) {
+    super(`Could not read the pictures in ${path.basename(filePath)}, so it was left alone: ${cause.message}`)
+  }
+}
+
+/** The picture types embedded in a file. Throws UnreadableArtError when they can't be read. */
+export async function readEmbeddedPictureTypes(filePath: string, bins: CliBinaries = {}): Promise<number[]> {
+  const ext = path.extname(filePath).toLowerCase()
+  try {
+    if (ext === '.flac') return (await readFlacPicturesOrThrow(filePath)).map(p => p.image.pictureType)
+    if (ext === '.mp3') return (await readMp3ArtOrThrow(filePath)).map(a => a.pictureType)
+    if (ext === '.ogg' || ext === '.m4a') return await new TagDrivers(bins).readPictureTypes(filePath)
+    return []
+  } catch (err) {
+    throw new UnreadableArtError(filePath, err as Error)
+  }
+}
+
+/**
+ * Whether a file with these picture types already has the wanted one. A front
+ * cover follows the rule health uses (hasFrontCover: 3 or 0). M4A's covr has
+ * no types and reads as 3, so any covr satisfies 0 and 3 there.
+ */
+export function hasPictureOfType(types: number[], wanted: number, filePath: string): boolean {
+  const front = wanted === 3 || (wanted === 0 && path.extname(filePath).toLowerCase() === '.m4a')
+  return types.some(t => front ? t === 3 || t === 0 : t === wanted)
+}
 
 /** Every picture embedded in a file, in file order. [] for formats without art. */
 export async function extractAllArt(filePath: string, bins: CliBinaries = {}): Promise<ArtImage[]> {
@@ -306,14 +348,25 @@ async function removeArt(filePath: string, bins: ArtBins): Promise<void> {
   }
 }
 
+/**
+ * Embeds a picture, replacing pictures of the same type. onlyMissing: only if
+ * the file has none of that type; the check runs under the file's lock, with
+ * the write, so two at once can't both write. A file whose pictures can't be
+ * read is never treated as missing: UnreadableArtError.
+ */
 export function addEmbeddedArt(
   filePath: string,
   imageData: Buffer,
   mimeType: string,
   pictureType: number,
-  bins: ArtBins
-): Promise<void> {
-  return uncancellable(() => withPathLock(filePath, () => addArt(filePath, imageData, mimeType, pictureType, bins)))
+  bins: ArtBins,
+  opts: { onlyMissing?: boolean } = {},
+): Promise<'added' | 'skipped'> {
+  return uncancellable(() => withPathLock(filePath, async () => {
+    if (opts.onlyMissing && hasPictureOfType(await readEmbeddedPictureTypes(filePath, bins), pictureType, filePath)) return 'skipped'
+    await addArt(filePath, imageData, mimeType, pictureType, bins)
+    return 'added'
+  }))
 }
 
 async function addArt(

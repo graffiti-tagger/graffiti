@@ -154,19 +154,27 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
     }
   }
 
-  const apply = async (paths, { onlyMissing }) => {
+  // add: tracks without art (checked again on the server, under each file's
+  // lock, so one that gained art meanwhile is skipped); replace: reviewed tracks
+  const apply = async ({ add = [], replace = [] }) => {
     if (!preview) return
     setBusy('apply')
     setError(null)
     try {
       const dataUrl = await toDataUrl(preview.blob)
-      const res = paths.length
-        ? await sendJSON('/api/art/embed', 'POST', { trackPaths: paths, data: dataUrl, mimeType: preview.mimeType, pictureType, onlyMissing })
-        : { embedded: [] }
+      const embed = (trackPaths, onlyMissing) => trackPaths.length
+        ? sendJSON('/api/art/embed', 'POST', { trackPaths, data: dataUrl, mimeType: preview.mimeType, pictureType, onlyMissing })
+        : { embedded: [], skipped: [] }
+      const results = [await embed(add, true), await embed(replace, false)]
       let saved = null
       if (saveToFolder && (chosen.source === 'archive' || chosen.source === 'upload')) saved = await saveFolderImage(dataUrl, preview.mimeType)
-      const n = res.embedded.length
-      setDone(`${target.label} embedded in ${n} track${n === 1 ? '' : 's'}${saved ? ` · saved as ${saved.name}` : ''}`)
+      const n = results.reduce((sum, r) => sum + r.embedded.length, 0)
+      const skipped = results.reduce((sum, r) => sum + (r.skipped?.length ?? 0), 0)
+      const unreadable = results.flatMap(r => r.unreadable ?? [])
+      setDone(`${target.label} embedded in ${n} track${n === 1 ? '' : 's'}` +
+        (skipped ? ` · ${skipped} already had one` : '') +
+        (saved ? ` · saved as ${saved.name}` : ''))
+      if (unreadable.length) setError(`${unreadable.length} track${unreadable.length === 1 ? ' was' : 's were'} left alone: ${unreadable[0].error}`)
       setReview(null)
       changed()
     } catch (e) { setError(errorMessage(e)) }
@@ -175,7 +183,7 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
 
   const useOnAll = () => {
     // Review only when replacing, as for tags
-    if (plan.replace.length === 0) apply(plan.add, { onlyMissing: false })
+    if (plan.replace.length === 0) apply({ add: plan.add })
     else setReview({ plan, ticked: new Set(plan.replace) })
   }
 
@@ -236,7 +244,8 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
   }
 
   const sections = archiveSections(archive, ids)
-  const missing = album?.tracks.filter(t => !t.has) ?? []
+  const missing = album?.tracks.filter(t => !t.has && !t.unreadable) ?? []
+  const unreadableTracks = album?.unreadable ?? []
   const cannotHold = new Set((album?.cannotHold ?? []).map(c => c.path))
   const folderName = settings?.folderArtFileName ?? 'cover.jpg'
   const writable = album?.tracks.filter(t => !cannotHold.has(t.path)) ?? []
@@ -283,6 +292,12 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
             <ul style={{ margin: '0 0 6px', paddingLeft: 18, fontSize: 12, color: 'var(--ink-2)', fontFamily: 'var(--f-mono)' }}>
               {missing.map(t => <li key={t.path}>{fileName(t.path)}</li>)}
             </ul>
+          )}
+          {unreadableTracks.length > 0 && (
+            <div role="note" style={{ fontSize: 12, color: 'var(--pink)', marginTop: 4 }}>
+              {unreadableTracks.length} track{unreadableTracks.length === 1 ? "'s pictures" : "s' pictures"} could not be read, so {unreadableTracks.length === 1 ? 'it is' : 'they are'} left alone: {unreadableTracks[0].error}
+              {' '}({unreadableTracks.map(u => fileName(u.path)).join(', ')})
+            </div>
           )}
           {album.cannotHold.length > 0 && (
             <div role="note" style={{ fontSize: 12, color: 'var(--pink)', marginTop: 4 }}>
@@ -384,7 +399,7 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
             )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
               <button className="btn primary" disabled={!preview || !!busy || addable === 0}
-                onClick={() => apply(missing.filter(t => !cannotHold.has(t.path)).map(t => t.path), { onlyMissing: true })}>
+                onClick={() => apply({ add: missing.filter(t => !cannotHold.has(t.path)).map(t => t.path) })}>
                 {busy === 'apply' && !review ? 'Embedding…' : `Add to ${addable} track${addable === 1 ? '' : 's'} without art`}
               </button>
               <button className="btn" disabled={!preview || !!busy || !plan || (plan.replace.length === 0 && addable === 0)} onClick={useOnAll}
@@ -425,7 +440,7 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
             <button className="btn primary" disabled={!!busy || (review.ticked.size === 0 && review.plan.add.length === 0)}
-              onClick={() => apply([...review.plan.add, ...review.plan.replace.filter(p => review.ticked.has(p))], { onlyMissing: false })}>
+              onClick={() => apply({ add: review.plan.add, replace: review.plan.replace.filter(p => review.ticked.has(p)) })}>
               {busy === 'apply' ? 'Embedding…' : `Replace ${review.ticked.size}, add ${review.plan.add.length}`}
             </button>
             <button className="btn ghost" onClick={() => setReview(null)} disabled={!!busy}>Back</button>

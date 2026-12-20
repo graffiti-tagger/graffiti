@@ -83,3 +83,21 @@ test('art for an accepted release: asks for the release and its group; nothing w
   assert.equal(await addArtForAcceptedRelease(send, ['a'], null), null)
   assert.equal(calls.length, 1)
 })
+
+test('planArtApply leaves tracks whose pictures could not be read out of every plan', () => {
+  const tracks = [
+    { path: 'a', has: true, image: 'k1' },
+    { path: 'b', has: null, image: null, unreadable: true },
+    { path: 'c', has: false, image: null },
+  ]
+  assert.deepEqual(planArtApply(tracks, 'k1', 'missing'), { add: ['c'], replace: [], same: [] })
+  assert.deepEqual(planArtApply(tracks, null, 'all'), { add: ['c'], replace: ['a'], same: [] })
+})
+
+test('acceptedArtMessage says when tracks were left alone because their pictures could not be read', () => {
+  const unreadable = [{ path: '/m/a.ogg', error: 'Could not read the pictures in a.ogg, so it was left alone: bad' }]
+  assert.equal(acceptedArtMessage({ added: ['/m/b.flac'], had: [], source: 'release', unreadable }),
+    'Cover art added to 1 track · 1 track left alone: its pictures could not be read')
+  assert.equal(acceptedArtMessage({ added: [], had: [], source: null, unreadable }),
+    '1 track left alone: its pictures could not be read')
+})

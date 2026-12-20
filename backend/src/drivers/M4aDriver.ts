@@ -207,15 +207,25 @@ export class M4aDriver extends BaseTagDriver {
     }
   }
 
-  /** Replaces the cover (covr holds front covers only). Other atoms keep their values. */
+  /**
+   * Replaces the cover: the first covr image. Other covr images (another tool
+   * may store a back cover there) are kept, in order. covr has no picture
+   * types, so it takes a front cover only. Other atoms keep their values.
+   */
   async setPicture(filePath: string, image: PictureImage): Promise<void> {
     const problem = m4aArtProblem(image.pictureType, image.mimeType)
     if (problem) throw new Error(problem)
+    const kept = (await this.readPictures(filePath)).slice(1)
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-m4a-art-'))
     try {
-      const file = path.join(tmpDir, image.mimeType === 'image/png' ? 'cover.png' : 'cover.jpg')
-      await fs.writeFile(file, image.data)
-      await this.rewrite(filePath, ['--artwork', 'REMOVE_ALL', '--artwork', file])
+      const files: string[] = []
+      for (const [i, img] of [image, ...kept].entries()) {
+        const file = path.join(tmpDir, `${i}${img.mimeType === 'image/png' ? '.png' : '.jpg'}`)
+        await fs.writeFile(file, img.data)
+        files.push(file)
+      }
+      // covr is rewritten as a whole: the new cover first, then the others
+      await this.rewrite(filePath, ['--artwork', 'REMOVE_ALL', ...files.flatMap(f => ['--artwork', f])])
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true })
     }

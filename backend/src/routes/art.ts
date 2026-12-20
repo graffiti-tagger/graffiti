@@ -6,13 +6,12 @@ import fs from 'fs/promises'
 import path from 'path'
 import { createHash } from 'crypto'
 import {
+  UnreadableArtError, readEmbeddedPictureTypes, hasPictureOfType,
   extractAllArt, listFolderImages, findFolderCover, removeEmbeddedArt, addEmbeddedArt,
   pictureTypeLabel, IMAGE_EXTS,
 } from '../art.js'
 import { coverSizeSuffix, type fetchCoverArt, type fetchCoverImage, type listCoverArt, type CoverArtListing } from '../pipeline/coverart.js'
-import { hasFrontCover } from '../pipeline/health.js'
 import { m4aArtProblem } from '../drivers/M4aDriver.js'
-import { driverFor } from '../drivers/index.js'
 import { getTrackByPath } from '../db.js'
 import { refreshFolderCovers } from '../scanner.js'
 import { replaceViaWorkFile } from '../workFile.js'
@@ -30,7 +29,6 @@ export interface ArtRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFile'> {
 }
 
 /** Whether a picture type counts as the wanted one: for the front cover, by the rule health uses. */
-const isWanted = (wanted: number) => (type: number) => wanted === 3 ? hasFrontCover([type]) : type === wanted
 
 const EXT_BY_MIME: Record<string, string> = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/bmp': '.bmp' }
 
@@ -78,12 +76,25 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     }
   }
 
-  /** Whether each file has a picture of this type (for the front cover, the rule health uses). */
-  const hasPicture = async (paths: string[], pictureType: number) => {
-    const wanted = isWanted(pictureType)
-    return Promise.all(paths.map(async p => {
-      try { return (await driverFor(p).readPictureTypes(p)).some(wanted) } catch { return false }
-    }))
+  /**
+   * Splits the results of onlyMissing embeds: written, skipped (had one), and
+   * unreadable (pictures could not be read, so left alone and reported).
+   * Other failures are left in the results for artOutcome.
+   */
+  const sortEmbeds = (paths: string[], results: PromiseSettledResult<'added' | 'skipped'>[]) => {
+    const added: string[] = [], skipped: string[] = [], unreadable: Array<{ path: string; error: string }> = []
+    const writes: Array<{ path: string; result: PromiseSettledResult<unknown> }> = []
+    paths.forEach((p, i) => {
+      const r = results[i]
+      if (r.status === 'rejected' && r.reason instanceof UnreadableArtError) unreadable.push({ path: p, error: r.reason.message })
+      else if (r.status === 'fulfilled' && r.value === 'skipped') skipped.push(p)
+      else {
+        if (r.status === 'fulfilled') added.push(p)
+        writes.push({ path: p, result: r })
+      }
+    })
+    for (const u of unreadable) deps.log.warn('art', u.error, { path: u.path })
+    return { added, skipped, unreadable, writes }
   }
 
   app.get<{ Querystring: { path: string; index?: string } }>('/api/art', {
@@ -183,18 +194,13 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
       image = Buffer.from(base64, 'base64')
     }
 
-    const skipped: string[] = []
-    if (onlyMissing) {
-      const has = await hasPicture(trackPaths, pictureType)
-      skipped.push(...trackPaths.filter((_, i) => has[i]))
-      trackPaths = trackPaths.filter((_, i) => !has[i])
-    }
     const results = await Promise.allSettled(
-      trackPaths.map(p => addEmbeddedArt(p, image, mimeType, pictureType, config.bins))
+      trackPaths.map(p => addEmbeddedArt(p, image, mimeType, pictureType, config.bins, { onlyMissing }))
     )
-    await refreshIndexed(trackPaths.filter((_, i) => results[i].status === 'fulfilled'))
-    artOutcome(deps, 'Cover art embedded', trackPaths, results)
-    return { embedded: trackPaths, skipped }
+    const { added, skipped, unreadable, writes } = sortEmbeds(trackPaths, results)
+    await refreshIndexed(added)
+    artOutcome(deps, 'Cover art embedded', writes.map(w => w.path), writes.map(w => w.result))
+    return unreadable.length ? { embedded: added, skipped, unreadable } : { embedded: added, skipped }
   })
 
   // An album's art, track by track, for one picture type: which tracks have
@@ -206,12 +212,18 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     const { trackPaths, pictureType: wantedType = 3 } = req.body
     await deps.guardPaths(trackPaths)
     const bins = (await deps.config()).bins
-    const wanted = isWanted(wantedType)
     const images = new Map<string, { key: string; mimeType: string; size: number; pictureType: number; pictureTypeLabel: string; url: string; paths: string[] }>()
     const tracks = []
+    const unreadable: Array<{ path: string; error: string }> = []
     for (const p of trackPaths) {
+      // Pictures that can't be read are not "no art": the step leaves the file alone
+      try { await readEmbeddedPictureTypes(p, bins) } catch (err) {
+        unreadable.push({ path: p, error: (err as Error).message })
+        tracks.push({ path: p, has: null, image: null, format: path.extname(p).slice(1).toLowerCase(), unreadable: true })
+        continue
+      }
       const all = await extractAllArt(p, bins)
-      const index = all.findIndex(a => wanted(a.pictureType))
+      const index = all.findIndex(a => hasPictureOfType([a.pictureType], wantedType, p))
       let key: string | null = null
       if (index !== -1) {
         const img = all[index]
@@ -236,7 +248,7 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
       filePath: f.filePath, name: f.name, mimeType: f.mimeType, cover: f.cover,
       url: `/api/art/file?path=${encodeURIComponent(f.filePath)}`,
     }))
-    return { tracks, images: [...images.values()], folder, folderImages, cannotHold }
+    return { tracks, images: [...images.values()], folder, folderImages, cannotHold, unreadable }
   })
 
   // After a reviewed match is accepted: the release's front cover goes into
@@ -249,21 +261,27 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     await deps.guardPaths(trackPaths)
     const config = await deps.config()
     if (config.fetchArtOnAccept === false) return { added: [], had: [], source: null, notFound: false, off: true }
-    const has = await hasPicture(trackPaths, 3)
-    const had = trackPaths.filter((_, i) => has[i])
-    const missing = trackPaths.filter((_, i) => !has[i])
-    if (missing.length === 0) return { added: [], had, source: null, notFound: false }
+    // A first look decides whether to download at all; the write checks again under the file's lock
+    const looked = await Promise.allSettled(trackPaths.map(p => readEmbeddedPictureTypes(p, config.bins)))
+    const had = trackPaths.filter((p, i) => { const r = looked[i]; return r.status === 'fulfilled' && hasPictureOfType(r.value, 3, p) })
+    const unreadable = trackPaths.flatMap((p, i) => { const r = looked[i]; return r.status === 'rejected' ? [{ path: p, error: (r.reason as Error).message }] : [] })
+    for (const u of unreadable) deps.log.warn('art', u.error, { path: u.path })
+    const missing = trackPaths.filter((p, i) => looked[i].status === 'fulfilled' && !had.includes(p))
+    const extra = unreadable.length ? { unreadable } : {}
+    if (missing.length === 0) return { added: [], had, source: null, notFound: false, ...extra }
     let cover: Awaited<ReturnType<typeof fetchCoverArt>>
     try {
       cover = await deps.fetchCoverArt({ releaseId, releaseGroupId }, coverSizeSuffix(config.coverArtSize))
     } catch (e) {
       throw HttpError.wrap(e, 'art', { status: 502, message: 'Cover art download failed', details: { releaseId, releaseGroupId } })
     }
-    if (!cover) return { added: [], had, source: null, notFound: true }
-    const results = await Promise.allSettled(missing.map(p => addEmbeddedArt(p, cover.data, cover.mimeType, 3, config.bins)))
-    await refreshIndexed(missing.filter((_, i) => results[i].status === 'fulfilled'))
-    artOutcome(deps, 'Cover art added for the accepted release', missing, results)
-    return { added: missing, had, source: cover.source, notFound: false }
+    if (!cover) return { added: [], had, source: null, notFound: true, ...extra }
+    const results = await Promise.allSettled(missing.map(p => addEmbeddedArt(p, cover.data, cover.mimeType, 3, config.bins, { onlyMissing: true })))
+    const sorted = sortEmbeds(missing, results)
+    await refreshIndexed(sorted.added)
+    artOutcome(deps, 'Cover art added for the accepted release', sorted.writes.map(w => w.path), sorted.writes.map(w => w.result))
+    const allUnreadable = [...unreadable, ...sorted.unreadable]
+    return { added: sorted.added, had: [...had, ...sorted.skipped], source: cover.source, notFound: false, ...(allUnreadable.length ? { unreadable: allUnreadable } : {}) }
   })
 
   // The Cover Art Archive's images for a release. When the release has none,
