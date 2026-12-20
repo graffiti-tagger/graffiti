@@ -43,6 +43,12 @@ function normaliseMime(raw: string): string {
 // --- FLAC binary parser ---
 
 export async function extractAllFlacArt(filePath: string): Promise<ArtImage[]> {
+  return (await readFlacPictures(filePath)).map(p => p.image)
+}
+
+// Each PICTURE block with its metadata block number (STREAMINFO is 0), as
+// metaflac's --block-number counts them.
+async function readFlacPictures(filePath: string): Promise<Array<{ blockNumber: number; image: ArtImage }>> {
   let handle: fs.FileHandle | null = null
   try {
     handle = await fs.open(filePath, 'r')
@@ -50,11 +56,11 @@ export async function extractAllFlacArt(filePath: string): Promise<ArtImage[]> {
     if ((await handle.read(marker, 0, 4, 0)).bytesRead < 4) return []
     if (marker.toString('ascii') !== 'fLaC') return []
 
-    const results: ArtImage[] = []
+    const results: Array<{ blockNumber: number; image: ArtImage }> = []
     let pos = 4
-    let iterations = 0
+    let blockNumber = -1
 
-    while (iterations++ < 100) {
+    while (++blockNumber < 100) {
       const hdr = Buffer.alloc(4)
       const { bytesRead } = await handle.read(hdr, 0, 4, pos)
       if (bytesRead < 4) break
@@ -69,7 +75,7 @@ export async function extractAllFlacArt(filePath: string): Promise<ArtImage[]> {
         const { bytesRead: n } = await handle.read(body, 0, blockLen, pos)
         if (n > 24) {
           const img = parseFlacPicture(body)
-          if (img) results.push(img)
+          if (img) results.push({ blockNumber, image: img })
         }
       }
 
@@ -282,10 +288,11 @@ export async function addEmbeddedArt(
   }
 }
 
-// Replace the FLAC's pictures of one type, keeping the others. metaflac can't
-// remove pictures by type, so remove them all and re-import the ones kept.
-// That takes two metaflac runs, so both work on a copy that is renamed over
-// the original only when complete: a failure can't leave the file without art.
+// Replace the FLAC's pictures of one type, keeping the others untouched
+// (description, MIME type and dimensions included): remove only the replaced
+// blocks by number, then import the new picture. That takes two metaflac runs,
+// so both work on a copy that is renamed over the original only when complete:
+// a failure can't leave the file without art.
 async function setFlacPicture(
   filePath: string,
   imageData: Buffer,
@@ -293,22 +300,21 @@ async function setFlacPicture(
   pictureType: number,
   bins: { metaflac: string }
 ): Promise<void> {
-  const kept = (await extractAllFlacArt(filePath)).filter(a => a.pictureType !== pictureType)
+  const replaced = (await readFlacPictures(filePath))
+    .filter(p => p.image.pictureType === pictureType)
+    .map(p => p.blockNumber)
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-art-'))
   try {
-    const pictures = [{ data: imageData, mimeType, pictureType }, ...kept]
-    const imports: string[] = []
-    for (const [i, pic] of pictures.entries()) {
-      const file = path.join(tmpDir, `${i}${pic.mimeType === 'image/png' ? '.png' : '.jpg'}`)
-      await fs.writeFile(file, pic.data)
-      // SPEC is TYPE|MIME|DESCRIPTION|DIMENSIONS|FILE; empty fields are detected.
-      imports.push(`--import-picture-from=${pic.pictureType}|${pic.mimeType}|||${file}`)
-    }
+    const file = path.join(tmpDir, mimeType === 'image/png' ? 'new.png' : 'new.jpg')
+    await fs.writeFile(file, imageData)
     await replaceViaWorkFile(filePath, async work => {
       await fs.copyFile(filePath, work)
       const timeoutMs = await tagWriteTimeout([work])
-      await runTool(bins.metaflac, ['--remove', '--block-type=PICTURE', work], { timeoutMs, file: filePath })
-      await runTool(bins.metaflac, [...imports, work], { timeoutMs, file: filePath })
+      if (replaced.length) {
+        await runTool(bins.metaflac, ['--remove', `--block-number=${replaced.join(',')}`, work], { timeoutMs, file: filePath })
+      }
+      // SPEC is TYPE|MIME|DESCRIPTION|DIMENSIONS|FILE; empty fields are detected.
+      await runTool(bins.metaflac, [`--import-picture-from=${pictureType}|${mimeType}|||${file}`, work], { timeoutMs, file: filePath })
     })
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })

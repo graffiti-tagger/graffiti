@@ -4,12 +4,31 @@ import path from 'path'
 import type Database from 'better-sqlite3'
 import type { Config } from '../config.js'
 import { getAllTracks, getDb, getTrackByPath, moveTrackSideRows } from '../db.js'
-import { libraryDestination } from './promote.js'
+import { libraryDestination, moveWithoutOverwrite } from './promote.js'
+import { isSupportedAudio, isUnsupportedAudio } from '../audioFormats.js'
 
 export interface PathReview {
   path: string
   destination?: string
   error?: string
+}
+
+/** What happened to the other files of a folder that audio was moved out of. */
+export interface FolderReport {
+  folder: string
+  /** The folder the sidecar files were moved to: where all of this folder's audio went. */
+  destination?: string
+  /** Names of the sidecar files moved. */
+  moved: string[]
+  /** Sidecar files left in the folder, and why. */
+  left: Array<{ name: string; reason: string }>
+  /** Whether the folder was empty afterwards and removed. */
+  removed: boolean
+}
+
+export interface OrganizeResult {
+  results: PathReview[]
+  folders: FolderReport[]
 }
 
 function isWithin(root: string, file: string): boolean {
@@ -59,7 +78,15 @@ async function ensureSafeDirectory(root: string, dir: string): Promise<void> {
   }
 }
 
-export async function organizeLibrary(moves: Array<{ path: string; destination: string }>, config: Config, db: Database.Database = getDb()): Promise<PathReview[]> {
+/**
+ * Moves reviewed tracks. Then, for each folder tracks were moved out of: when
+ * every audio file in it went to the same new folder, its other files (cover
+ * art, .cue, .log, .m3u...) follow, never overwriting a file there. Folders
+ * left empty are removed, up to but never including the library root.
+ * Pass all of a folder's moves in one call: a folder whose audio is moved
+ * over several calls keeps its sidecar files.
+ */
+export async function organizeLibrary(moves: Array<{ path: string; destination: string }>, config: Config, db: Database.Database = getDb()): Promise<OrganizeResult> {
   if (!config.libraryPath) throw new Error('libraryPath not configured')
   const root = path.resolve(config.libraryPath)
   const results: PathReview[] = []
@@ -106,5 +133,51 @@ export async function organizeLibrary(moves: Array<{ path: string; destination: 
       results.push({ path: file, error: (error as Error).message })
     }
   }
-  return results
+  return { results, folders: await tidySourceFolders(root, results) }
+}
+
+const isAudio = (name: string) => isSupportedAudio(name) || isUnsupportedAudio(name)
+
+async function tidySourceFolders(root: string, results: PathReview[]): Promise<FolderReport[]> {
+  // Source folder -> the folders its moved audio went to
+  const destinations = new Map<string, Set<string>>()
+  for (const r of results) {
+    if (!r.destination) continue
+    const folder = path.dirname(path.resolve(r.path))
+    if (!destinations.has(folder)) destinations.set(folder, new Set())
+    destinations.get(folder)!.add(path.dirname(r.destination))
+  }
+  const reports: FolderReport[] = []
+  for (const [folder, targets] of destinations) {
+    // Files at the library root aren't an album's sidecars; a rename within
+    // the folder leaves them where they are
+    if (!isWithin(root, folder) || (targets.size === 1 && targets.has(folder))) continue
+    const report: FolderReport = { folder, moved: [], left: [], removed: false }
+    let entries: import('fs').Dirent[]
+    try { entries = await fs.readdir(folder, { withFileTypes: true }) } catch { continue }
+    const sidecars = entries.filter(e => e.isFile() && !isAudio(e.name)).map(e => e.name).sort()
+    const audioLeft = entries.some(e => e.isFile() && isAudio(e.name))
+    const leaveAll = (reason: string) => { report.left = sidecars.map(name => ({ name, reason })) }
+    if (audioLeft) leaveAll('Some audio files stay in this folder')
+    else if (targets.size > 1) leaveAll(`This folder's audio was split across ${targets.size} folders: ${[...targets].join(', ')}`)
+    else {
+      report.destination = [...targets][0]
+      for (const name of sidecars) {
+        try {
+          const { sourceNotRemoved } = await moveWithoutOverwrite(path.join(folder, name), path.join(report.destination, name))
+          report.moved.push(name)
+          if (sourceNotRemoved) report.left.push({ name, reason: `Copied, but the original could not be removed: ${sourceNotRemoved}` })
+        } catch (error) {
+          report.left.push({ name, reason: (error as Error).message })
+        }
+      }
+    }
+    // Remove the folder, and parents it was the last thing in, while empty
+    for (let d = folder; isWithin(root, d); d = path.dirname(d)) {
+      try { await fs.rmdir(d) } catch { break }
+      if (d === folder) report.removed = true
+    }
+    if (report.moved.length || report.left.length || report.removed) reports.push(report)
+  }
+  return reports
 }

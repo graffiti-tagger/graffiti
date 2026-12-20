@@ -36,7 +36,7 @@ test('path review moves only approved destinations without overwriting and prese
   const changed = reviews.find(r => r.path === c)!
   await mkdir(join(root, 'Artist'))
   await writeFile(taken.destination!, 'existing')
-  const results = await organizeLibrary([
+  const { results } = await organizeLibrary([
     { path: a, destination: first.destination! },
     { path: b, destination: taken.destination! },
     { path: c, destination: changed.destination! + '.stale' },
@@ -56,7 +56,7 @@ test('path review moves only approved destinations without overwriting and prese
   const d = await add('d.flac', 'Song')
   db.prepare('UPDATE tracks SET tags_json = ? WHERE path = ?').run(JSON.stringify({ artist: 'Linked', title: 'Song' }), d)
   const linked = reviewLibraryPaths(config).find(r => r.path === d)!
-  const rejected = await organizeLibrary([{ path: d, destination: linked.destination! }], config)
+  const { results: rejected } = await organizeLibrary([{ path: d, destination: linked.destination! }], config)
   assert.match(rejected[0].error!, /symlink or non-directory/)
   assert.equal(await readFile(d, 'utf8'), 'contents d.flac')
 
@@ -69,7 +69,7 @@ test('path review moves only approved destinations without overwriting and prese
   const numbered = numberedReviews.find(r => r.path === unpadded)!
   assert.equal(numbered.destination, join(root, '03 - Track.flac'))
   assert.equal(numberedReviews.some(r => r.path === padded), false)
-  assert.equal((await organizeLibrary([{ path: unpadded, destination: numbered.destination! }], numberedConfig))[0].destination, numbered.destination)
+  assert.equal((await organizeLibrary([{ path: unpadded, destination: numbered.destination! }], numberedConfig)).results[0].destination, numbered.destination)
   assert.equal(reviewLibraryPaths(numberedConfig).some(r => r.path === numbered.destination), false)
   const unpaddedReviews = reviewLibraryPaths({ ...numberedConfig, padTrackNumber: false })
   assert.equal(unpaddedReviews.find(r => r.path === padded)?.destination, join(root, '3 - Other.flac'))
@@ -87,6 +87,6 @@ test('path review moves only approved destinations without overwriting and prese
   assert.equal(finalReviews.some(r => r.path === slash || r.path === unchanged), false)
   const apostropheReview = finalReviews.find(r => r.path === apostrophe)!
   assert.equal(apostropheReview.destination, join(root, "03 - It's Not My Time.flac"))
-  assert.equal((await organizeLibrary([{ path: apostrophe, destination: apostropheReview.destination! }], casePreservingConfig))[0].destination, apostropheReview.destination)
+  assert.equal((await organizeLibrary([{ path: apostrophe, destination: apostropheReview.destination! }], casePreservingConfig)).results[0].destination, apostropheReview.destination)
   assert.equal(reviewLibraryPaths(casePreservingConfig).some(r => r.path === apostropheReview.destination), false)
 })
