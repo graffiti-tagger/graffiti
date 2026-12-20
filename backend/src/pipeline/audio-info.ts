@@ -1,5 +1,6 @@
 import path from 'path'
 import { runTool, timeoutForFiles, DECODE_BASE_MS, DECODE_MS_PER_MB, PROBE_TIMEOUT_MS } from '../runTool.js'
+import { errorDetails, log } from '../eventLog.js'
 
 export interface AudioInfo {
   codec: string
@@ -104,7 +105,7 @@ export async function getAudioInfo(
 export async function checkFakeLossless(
   filePath: string,
   ffmpegBin: string
-): Promise<{ suspicious: boolean; message?: string }> {
+): Promise<{ suspicious: boolean; message?: string; /** Set when the check could not run. */ error?: string }> {
   const ext = path.extname(filePath).slice(1).toLowerCase()
   if (ext !== 'flac') return { suspicious: false }
 
@@ -129,8 +130,10 @@ export async function checkFakeLossless(
       }
     }
     return { suspicious: false }
-  } catch {
-    // Don't block processing if the check itself fails
-    return { suspicious: false }
+  } catch (err) {
+    // Don't block processing if the check itself fails, but say it didn't run
+    const error = (err as Error).message
+    log.warn('process', `Fake-lossless check failed: ${error}`, { path: filePath, details: errorDetails(err) })
+    return { suspicious: false, error }
   }
 }

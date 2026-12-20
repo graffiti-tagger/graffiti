@@ -1,4 +1,5 @@
 import { fetchWithTimeout, ACOUSTID_TIMEOUT_MS, ACOUSTID_SUBMIT_TIMEOUT_MS } from '../fetchWithTimeout.js'
+import { log } from '../eventLog.js'
 
 export interface AcoustIDSubmission {
   fingerprint: string
@@ -100,12 +101,21 @@ export async function listAcoustIDsByMbid(
   const res = await fetchWithTimeout(`https://api.acoustid.org/v2/track/list_by_mbid?${params}`, {
     headers: { 'User-Agent': 'GraffitiTagger/1.0' },
   }, ACOUSTID_TIMEOUT_MS, { source: 'acoustid' })
-  if (!res.ok) return new Map()
+  // An empty map means "none known"; failures are logged so they don't look the same
+  if (!res.ok) {
+    log.warn('acoustid', `AcoustID lookup by recording failed: HTTP ${res.status}`, { details: { recordings: recordingIds.length } })
+    return new Map()
+  }
   const data = await res.json() as {
     status: string
+    error?: { message?: string }
     tracks?: Record<string, Array<{ id: string; disabled?: boolean }>>
   }
-  if (data.status !== 'ok' || !data.tracks) return new Map()
+  if (data.status !== 'ok') {
+    log.warn('acoustid', `AcoustID lookup by recording failed: ${data.error?.message ?? data.status}`, { details: { recordings: recordingIds.length } })
+    return new Map()
+  }
+  if (!data.tracks) return new Map()
   const result = new Map<string, string>()
   for (const [mbid, tracks] of Object.entries(data.tracks)) {
     const first = tracks.find(t => !t.disabled)

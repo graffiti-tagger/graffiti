@@ -14,7 +14,7 @@ import { getDb, upsertTrack } from '../db.js'
 import { queryEvents } from '../eventLog.js'
 import { rescanFile, scanLibrary, rebuildLibrary } from '../scanner.js'
 import { CliTagDriver } from '../drivers/CliTagDriver.js'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, symlinkSync } from 'node:fs'
 
 mkdirSync(dbDir, { recursive: true })
 
@@ -293,5 +293,19 @@ describe('scanLibrary — library folder not available', () => {
     assert.deepEqual(left.map(r => r.path), [join(locked, 'a.flac')])
     const warnings = queryEvents(getDb(), { source: 'scan', minLevel: 'warn' }).events
     assert.ok(warnings.some(e => e.path === locked), 'expected a warning for the locked folder')
+  })
+})
+
+describe('scan problems in the event log', () => {
+  test('a file that cannot be read is counted and logged with its path', async () => {
+    const dir = join(tmpLib, 'dangling')
+    mkdirSync(dir, { recursive: true })
+    const link = join(dir, 'gone.flac')
+    symlinkSync(join(dir, 'missing-target.flac'), link)
+    const result = await scanLibrary(dir, driver)
+    assert.equal(result.errors, 1)
+    const event = queryEvents(getDb(), { source: 'scan' }).events.find(e => e.path === link)
+    assert.equal(event?.level, 'warn')
+    assert.match(event!.message, /ENOENT/)
   })
 })
