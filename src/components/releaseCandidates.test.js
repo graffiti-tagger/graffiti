@@ -50,3 +50,15 @@ test('a release found by both fingerprint and search is listed once', () => {
   assert.equal(ranked[0].support, 1)
   assert.equal(ranked[0].searchScore, 100)
 })
+
+test('the release the files are tagged with ranks first and is marked current', () => {
+  const fingerprint = fingerprintReleases(['a', 'b'].map(path => ({ path, result: { bestMatch: { releases: [elginUS, elginUK] } } })))
+  const ranked = rankReleaseCandidates({
+    fingerprint, search: [strummer003],
+    album: 'Joe Strummer 003: The 101’ers Years', albumArtist: 'Joe Strummer', fileCount: 48,
+    fileReleaseIds: ['elgin-uk'],
+  })
+  assert.equal(ranked[0].id, 'elgin-uk')
+  assert.equal(ranked[0].isCurrent, true)
+  assert.equal(ranked.find(c => c.id === 'js003').isCurrent, false)
+})

@@ -260,6 +260,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
     album: firstExistingTags.album ?? '',
     albumArtist: firstExistingTags.albumartist || firstExistingTags.artist || '',
     fileCount: group.paths.length,
+    fileReleaseIds: group.paths.map(p => fileStatuses[p]?.result?.existingTags?.musicbrainz_releaseid).filter(Boolean),
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [group.paths, fileStatuses, searchResults])
 
@@ -451,6 +452,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
                       {rel.title}
                     </span>
                     <span style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', flex: '0 0 auto', fontSize: 11, color: 'var(--ink-4)' }}>
+                      {rel.isCurrent && <span style={{ color: 'var(--green)' }} title="The files are already tagged with this release">current</span>}
                       {rel.date && <span style={{ fontFamily: 'var(--f-mono)' }}>{rel.date.slice(0, 4)}</span>}
                       {countryLabel && <span>{countryLabel}</span>}
                       {rel.format && <span style={{ color: 'var(--ink-3)' }}>{rel.format}</span>}

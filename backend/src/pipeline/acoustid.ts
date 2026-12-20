@@ -127,7 +127,10 @@ export async function listAcoustIDsByMbid(
 export interface AcoustIDMatch {
   acoustidId: string
   confidence: number
+  /** The result's first recording. */
   recordingId: string | null
+  /** Every recording AcoustID links to this result. */
+  recordingIds: string[]
 }
 
 export async function lookupAcoustID(
@@ -171,6 +174,7 @@ export async function lookupAcoustID(
           acoustidId: r.id,
           confidence: r.score,
           recordingId: r.recordings?.[0]?.id ?? null,
+          recordingIds: (r.recordings ?? []).map(rec => rec.id).filter(Boolean),
         }))
         .sort((a, b) => b.confidence - a.confidence)
     } catch (err) {

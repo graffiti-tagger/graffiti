@@ -316,20 +316,23 @@ describe('processFiles — confident match keeps identifiers the file already ha
     assert.equal(written.title, 'Taxman')
   })
 
+  // A different recording or release ID sends the file to review instead (see
+  // "the file's own MusicBrainz IDs steer the match" below).
   test('a file with its own MusicBrainz track and AcoustID ids keeps them, and the disagreement is reported', async () => {
     if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
     const { f, events, written } = await processWithTags('mine.flac', [
-      'ALBUM=Revolver', 'MUSICBRAINZ_TRACKID=my-rt', 'MUSICBRAINZ_RECORDINGID=my-rec', 'ACOUSTID_ID=my-aid',
+      'ALBUM=Revolver', 'MUSICBRAINZ_TRACKID=my-rt', 'ACOUSTID_ID=my-aid',
     ])
     assert.equal(written.musicbrainz_trackid, 'my-rt')
-    assert.equal(written.musicbrainz_recordingid, 'my-rec')
     assert.equal(written.acoustid_id, 'my-aid')
     assert.equal(written.musicbrainz_releasetrackid, undefined, 'no second release track id tag')
     // Identifiers the file lacked are still filled
+    assert.equal(written.musicbrainz_recordingid, 'match-rec')
     assert.equal(written.musicbrainz_releaseid, 'match-rel')
 
     const final = events.find(e => 'phase' in e && e.phase !== 'running') as { phase: string; result?: FileResult } | undefined
-    assert.deepEqual(final?.result?.idConflicts?.map(c => c.key).sort(), ['acoustid_id', 'musicbrainz_recordingid', 'musicbrainz_releasetrackid'])
+    assert.equal(final?.phase, 'done')
+    assert.deepEqual(final?.result?.idConflicts?.map(c => c.key).sort(), ['acoustid_id', 'musicbrainz_releasetrackid'])
     const mbSteps = events.filter(e => 'step' in e && e.step === 'musicbrainz') as Array<{ status: string; message?: string }>
     const note = mbSteps[mbSteps.length - 1]
     assert.equal(note.status, 'warn')
@@ -338,5 +341,123 @@ describe('processFiles — confident match keeps identifiers the file already ha
     const { queryEvents } = await import('../../eventLog.js')
     const logged = queryEvents(getDb(), { source: 'process' }).events.filter(e => e.path === f && e.level === 'warn')
     assert.ok(logged.some(e => /differ/.test(e.message)), `warn event for ${f}: ${JSON.stringify(logged)}`)
+  })
+})
+
+describe('processFiles — the file\'s own MusicBrainz IDs steer the match', () => {
+  // AcoustID's best result holds two recordings; the file is tagged with the
+  // second, and with a release that MusicBrainz titles differently.
+  let saved: typeof globalThis.fetch
+  let dir: string
+  let fpcalc: string
+  const releaseLookups: string[] = []
+  before(async () => {
+    saved = globalThis.fetch
+    globalThis.fetch = async (url: RequestInfo) => {
+      const u = String(url)
+      if (u.includes('api.acoustid.org/v2/lookup')) {
+        return jsonResponse({ status: 'ok', results: [{ id: 'aid-1', score: 0.97, recordings: [{ id: 'rec-other' }, { id: 'rec-mine' }] }] })
+      }
+      if (u.includes('/ws/2/recording/rec-mine')) {
+        return jsonResponse({
+          id: 'rec-mine', title: 'Back in the U.S.S.R.', length: 1000,
+          'artist-credit': [{ artist: { id: 'beatles', name: 'The Beatles' } }],
+          releases: [
+            { id: 'rel-comp', title: '1967–1970', date: '1973', 'release-group': { id: 'rg-blue' }, media: [{ 'track-count': 14, tracks: [{ id: 'rt-comp', number: '5' }] }] },
+            { id: 'rel-mine', title: 'The Beatles', date: '1968-11-22', 'release-group': { id: 'rg-white' }, media: [{ 'track-count': 17, tracks: [{ id: 'rt-mine', number: '1' }] }, { 'track-count': 13 }] },
+          ],
+        })
+      }
+      if (u.includes('/ws/2/recording/')) {
+        return jsonResponse({ id: 'rec-other', title: 'Wrong', 'artist-credit': [], releases: [] })
+      }
+      if (u.includes('/ws/2/release/')) {
+        const id = u.split('/ws/2/release/')[1].split('?')[0]
+        releaseLookups.push(id)
+        const recordingId = id === 'rel-deluxe' ? 'rec-mine' : 'rec-unrelated'
+        return jsonResponse({
+          id, title: 'The Beatles (Deluxe)', date: '2018-11-09', 'release-group': { id: 'rg-white' },
+          'artist-credit': [{ name: 'The Beatles', artist: { id: 'beatles', name: 'The Beatles' } }],
+          media: [{ position: 1, tracks: [{ id: 'rt-deluxe', number: '1', position: 1, title: 'Back in the U.S.S.R.', recording: { id: recordingId } }] }],
+        })
+      }
+      if (u.includes('musicbrainz.org')) return jsonResponse({ releases: [] })
+      return jsonResponse({})
+    }
+    dir = await mkdtemp(join(tmpdir(), 'gt-proc-own-ids-'))
+    fpcalc = join(dir, 'fpcalc')
+    const { writeFile, chmod } = await import('node:fs/promises')
+    await writeFile(fpcalc, '#!/bin/sh\necho \'{"duration": 1, "fingerprint": "AQAA"}\'\n')
+    await chmod(fpcalc, 0o755)
+  })
+  after(async () => {
+    globalThis.fetch = saved
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  async function processWithTags(name: string, tags: string[]) {
+    const f = join(dir, name)
+    await makeSilentFlac(f)
+    const { execFileP } = await import('../../__tests__/helpers.js')
+    await execFileP(BINS.metaflac, [...tags.map(t => `--set-tag=${t}`), f])
+    const events: ProcessEvent[] = []
+    await processFiles([f], { ...testConfig, bins: { ...testConfig.bins, fpcalc } }, e => events.push(e))
+    const { stdout } = await execFileP(BINS.metaflac, ['--export-tags-to=-', f])
+    const written: Record<string, string> = {}
+    for (const line of stdout.split('\n')) {
+      const i = line.indexOf('=')
+      if (i > 0) written[line.slice(0, i).toLowerCase()] = line.slice(i + 1)
+    }
+    const final = events.find(e => 'phase' in e && e.phase !== 'running') as { phase: string; result?: FileResult } | undefined
+    const { queryEvents } = await import('../../eventLog.js')
+    const logged = queryEvents(getDb(), { source: 'process' }).events.filter(e => e.path === f)
+    return { f, events, written, final, logged }
+  }
+
+  test('the file\'s recording and release are chosen, and the file is ready', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
+    const { events, written, final, logged } = await processWithTags('white.flac', [
+      'ALBUM=The White Album', 'MUSICBRAINZ_RECORDINGID=rec-mine', 'MUSICBRAINZ_ALBUMID=rel-mine',
+    ])
+    assert.equal(final?.phase, 'done', JSON.stringify(events))
+    assert.equal(final?.result?.bestMatch?.id, 'rec-mine')
+    assert.equal(final?.result?.albumMismatch, undefined)
+    assert.equal(final?.result?.existingTags.musicbrainz_releaseid, 'rel-mine')
+    assert.equal(written.album, 'The White Album', 'the user\'s album title is kept')
+    assert.equal(written.musicbrainz_releasetrackid, 'rt-mine', 'gaps are filled from the file\'s release')
+    assert.equal(written.musicbrainz_releasegroupid, 'rg-white')
+    assert.ok(logged.some(e => e.level === 'info' && /file's MusicBrainz IDs/.test(e.message) && /rel-mine/.test(e.message)),
+      JSON.stringify(logged))
+  })
+
+  test('the file\'s release, missing from the recording\'s list, is looked up directly', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
+    releaseLookups.length = 0
+    const { events, written, final } = await processWithTags('deluxe.flac', [
+      'ALBUM=The Beatles (Deluxe)', 'MUSICBRAINZ_RECORDINGID=rec-mine', 'MUSICBRAINZ_ALBUMID=rel-deluxe',
+    ])
+    assert.deepEqual(releaseLookups, ['rel-deluxe'])
+    assert.equal(final?.phase, 'done', JSON.stringify(events))
+    assert.equal(written.musicbrainz_releasetrackid, 'rt-deluxe')
+  })
+
+  test('a match that disagrees with the file\'s release goes to review and writes nothing', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
+    const { events, written, final, logged } = await processWithTags('elsewhere.flac', [
+      'ALBUM=The Beatles', 'MUSICBRAINZ_ALBUMID=rel-elsewhere',
+    ])
+    assert.equal(final?.phase, 'needs-review', JSON.stringify(events))
+    assert.deepEqual(final?.result?.idMismatch?.map(m => m.key), ['musicbrainz_releaseid'])
+    assert.equal(written.musicbrainz_recordingid, undefined, 'nothing is filled before review')
+    assert.equal(written.title, undefined)
+    const review = logged.find(e => e.level === 'warn' && /Left for review/.test(e.message))
+    assert.match(review?.message ?? '', /musicbrainz_releaseid.*rel-elsewhere/, JSON.stringify(logged))
+  })
+
+  test('a match that disagrees with the file\'s recording goes to review', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
+    const { events, final } = await processWithTags('otherrec.flac', ['ALBUM=The Beatles', 'MUSICBRAINZ_RECORDINGID=rec-unknown'])
+    assert.equal(final?.phase, 'needs-review', JSON.stringify(events))
+    assert.deepEqual(final?.result?.idMismatch?.map(m => m.key), ['musicbrainz_recordingid'])
   })
 })

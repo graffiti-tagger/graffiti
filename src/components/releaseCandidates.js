@@ -6,6 +6,8 @@
 //  - the album search by the files' album artist and album tags.
 // They are merged and ranked by how well they fit the files, so one track's
 // fingerprint can't override an album whose tags clearly name another release.
+// A release the files are already tagged with (its MusicBrainz release ID)
+// ranks first, so it is the one proposed; the user can still pick another.
 
 export function normalizeText(value) {
   return String(value ?? '')
@@ -29,7 +31,7 @@ export function fingerprintReleases(fileResults) {
   return [...byId.values()]
 }
 
-export function rankReleaseCandidates({ fingerprint = [], search = [], album = '', albumArtist = '', fileCount = 0 }) {
+export function rankReleaseCandidates({ fingerprint = [], search = [], album = '', albumArtist = '', fileCount = 0, fileReleaseIds = [] }) {
   const byId = new Map()
   const get = (id, base) => {
     if (!byId.has(id)) {
@@ -64,13 +66,15 @@ export function rankReleaseCandidates({ fingerprint = [], search = [], album = '
     const titleMatch = !!nAlbum && normalizeText(c.title) === nAlbum
     const trackCountMatch = fileCount > 0 && c.totalTracks === fileCount
     const artistMatch = !!nArtist && normalizeText(c.artist) === nArtist
+    const isCurrent = fileReleaseIds.includes(c.id)
     const rank =
+      (isCurrent ? 20 : 0) +
       (titleMatch ? 4 : 0) +
       (trackCountMatch ? 3 : 0) +
       (artistMatch ? 1 : 0) +
       (fileCount > 0 ? 2 * Math.min(c.support / fileCount, 1) : 0) +
       (c.searchScore != null ? c.searchScore / 100 : 0)
-    return { ...c, titleMatch, trackCountMatch, artistMatch, rank }
+    return { ...c, titleMatch, trackCountMatch, artistMatch, isCurrent, rank }
   })
   ranked.sort((a, b) => b.rank - a.rank)
   return ranked

@@ -3,7 +3,7 @@ import { checkIntegrity } from './integrity.js'
 import { getAudioInfo, checkFakeLossless } from './audio-info.js'
 import { lookupAcoustID, type AcoustIDMatch } from './acoustid.js'
 import { ACOUSTID_APP_KEY } from '../constants.js'
-import { lookupRecording, lookupReleasesTextWithRetry, normalizeMusicBrainzText, type MBRecording, type MBRelease, type MBReleaseCandidate } from './musicbrainz.js'
+import { lookupRecording, lookupReleasesTextWithRetry, fetchReleaseTracklist, normalizeMusicBrainzText, type MBRecording, type MBRelease, type MBReleaseCandidate, type ReleaseTracklist } from './musicbrainz.js'
 import { generateFingerprint } from '../fingerprint.js'
 import { extractAllFlacArt, extractAllMp3Art, addEmbeddedArt } from '../art.js'
 import { fetchCoverArt } from './coverart.js'
@@ -35,6 +35,8 @@ export interface FileResult {
   albumMismatch?: boolean
   /** Identifier tags the file already had that differ from the match; the file's values were kept. */
   idConflicts?: IdConflict[]
+  /** The match is not the recording or release the file's own MusicBrainz IDs name; it needs review. */
+  idMismatch?: IdConflict[]
 }
 
 export interface IdConflict {
@@ -43,23 +45,122 @@ export interface IdConflict {
   match: string
 }
 
+/** MusicBrainz IDs a file already has, read under every alias in tagKeys.ts. */
+export interface FileIdentifiers {
+  recordingIds: string[]
+  releaseIds: string[]
+  releaseTrackIds: string[]
+  releaseGroupIds: string[]
+}
+
+export function fileIdentifiers(tags: Record<string, unknown>): FileIdentifiers {
+  return {
+    recordingIds:    fileValues(tags, 'musicbrainz_recordingid'),
+    releaseIds:      fileValues(tags, 'musicbrainz_releaseid'),
+    releaseTrackIds: fileValues(tags, 'musicbrainz_trackid'),
+    releaseGroupIds: fileValues(tags, 'musicbrainz_releasegroupid'),
+  }
+}
+
+const NO_IDS: FileIdentifiers = { recordingIds: [], releaseIds: [], releaseTrackIds: [], releaseGroupIds: [] }
+
+/**
+ * Put the AcoustID result that holds the file's own recording first, with that
+ * recording as its recordingId. Its confidence stays the AcoustID score of
+ * that result. Order is unchanged when the file has no recording ID or
+ * AcoustID doesn't link the fingerprint to it.
+ */
+export function rankAcoustIDMatches(
+  matches: AcoustIDMatch[],
+  fileRecordingIds: string[],
+): { matches: AcoustIDMatch[]; usedFileRecording: boolean } {
+  for (const [i, m] of matches.entries()) {
+    const own = (m.recordingIds ?? []).find(id => fileRecordingIds.includes(id))
+    if (own) return { matches: [{ ...m, recordingId: own }, ...matches.filter((_, j) => j !== i)], usedFileRecording: true }
+  }
+  return { matches, usedFileRecording: false }
+}
+
 /**
  * Pick which of a fingerprinted recording's releases applies to this file.
- * A file with an album tag must match one of the recording's releases by
- * title; otherwise the match disagrees with the file (for example a recording
- * reused across a reissue or compilation) and nothing should be written
- * before review. A file without an album tag only gets a release when the
- * recording is on exactly one: MusicBrainz lists releases in no useful order,
- * so the first is often a compilation.
+ * The file's own IDs come first: its release ID, then its release track ID,
+ * then its release group (the release in it whose title matches the album,
+ * or the only one). Otherwise a file with an album tag must match one of the
+ * recording's releases by title; if not, the match disagrees with the file
+ * (for example a recording reused across a reissue or compilation) and
+ * nothing should be written before review. A file without an album tag only
+ * gets a release when the recording is on exactly one: MusicBrainz lists
+ * releases in no useful order, so the first is often a compilation.
  */
 export function chooseReleaseForFile(
   recording: MBRecording,
   existingAlbum: string,
-): { release: MBRelease | undefined; agrees: boolean } {
+  ids: FileIdentifiers = NO_IDS,
+): { release: MBRelease | undefined; agrees: boolean; by?: 'release' | 'release track' | 'release group' | 'album' } {
   const album = normalizeMusicBrainzText(existingAlbum)
+  const titled = (r: MBRelease) => !!album && normalizeMusicBrainzText(r.title) === album
+  const byRelease = recording.releases.find(r => ids.releaseIds.includes(r.id))
+  if (byRelease) return { release: byRelease, agrees: true, by: 'release' }
+  const byTrack = recording.releases.find(r => !!r.releaseTrackId && ids.releaseTrackIds.includes(r.releaseTrackId))
+  if (byTrack) return { release: byTrack, agrees: true, by: 'release track' }
+  const group = recording.releases.filter(r => !!r.releaseGroupId && ids.releaseGroupIds.includes(r.releaseGroupId))
+  if (group.length) {
+    return { release: group.find(titled) ?? (group.length === 1 ? group[0] : undefined), agrees: true, by: 'release group' }
+  }
   if (!album) return { release: recording.releases.length === 1 ? recording.releases[0] : undefined, agrees: true }
-  const release = recording.releases.find(r => normalizeMusicBrainzText(r.title) === album)
-  return release ? { release, agrees: true } : { release: undefined, agrees: false }
+  const release = recording.releases.find(titled)
+  return release ? { release, agrees: true, by: 'album' } : { release: undefined, agrees: false }
+}
+
+/**
+ * Where the match is not the recording or release the file's own MusicBrainz
+ * IDs name. The release group is only checked when the file has no release ID.
+ */
+export function identifierMismatch(ids: FileIdentifiers, recording: MBRecording, release: MBRelease | undefined): IdConflict[] {
+  const out: IdConflict[] = []
+  if (ids.recordingIds.length && !ids.recordingIds.includes(recording.id)) {
+    out.push({ key: 'musicbrainz_recordingid', file: ids.recordingIds.join('; '), match: recording.id })
+  }
+  if (ids.releaseIds.length) {
+    if (!release || !ids.releaseIds.includes(release.id)) {
+      out.push({ key: 'musicbrainz_releaseid', file: ids.releaseIds.join('; '), match: release?.id ?? '' })
+    }
+  } else if (ids.releaseGroupIds.length) {
+    const groups = release ? [release.releaseGroupId] : recording.releases.map(r => r.releaseGroupId)
+    if (!groups.some(g => ids.releaseGroupIds.includes(g))) {
+      out.push({ key: 'musicbrainz_releasegroupid', file: ids.releaseGroupIds.join('; '), match: release?.releaseGroupId ?? '' })
+    }
+  }
+  return out
+}
+
+/**
+ * The release a recording is on, built from that release's tracklist. Used
+ * when the file's release is missing from the recording lookup, which lists
+ * a limited number of releases. Undefined when the recording isn't on it.
+ */
+export function releaseFromTracklist(tracklist: ReleaseTracklist, recordingId: string): MBRelease | undefined {
+  const track = tracklist.tracks.find(t => t.recordingId === recordingId)
+  if (!track) return undefined
+  return {
+    id: tracklist.id,
+    title: tracklist.title,
+    date: tracklist.date,
+    status: '',
+    trackNumber: track.number,
+    trackCount: tracklist.tracks.filter(t => t.discNumber === track.discNumber).length,
+    discNumber: String(track.discNumber),
+    discCount: track.discCount,
+    totalTracks: tracklist.tracks.length,
+    labelName: null,
+    labelCatalogNo: null,
+    country: null,
+    format: null,
+    disambiguation: null,
+    releaseGroupId: tracklist.releaseGroupId,
+    releaseTrackId: track.trackId,
+    albumArtist: tracklist.artist,
+  }
 }
 
 /** MusicBrainz and AcoustID identifiers for a match. */
@@ -140,10 +241,10 @@ export function identifierConflicts(
  * low-confidence match would otherwise leave permanent wrong art in the file.
  */
 export function shouldFetchCoverArt(
-  result: { bestMatch: MBRecording | null; albumMismatch?: boolean; confidence: number; isDuplicate: boolean },
+  result: { bestMatch: MBRecording | null; albumMismatch?: boolean; idMismatch?: IdConflict[]; confidence: number; isDuplicate: boolean },
   threshold: number,
 ): boolean {
-  return !!result.bestMatch && !result.albumMismatch && result.confidence >= threshold && !result.isDuplicate
+  return !!result.bestMatch && !result.albumMismatch && !result.idMismatch?.length && result.confidence >= threshold && !result.isDuplicate
 }
 
 /**
@@ -173,10 +274,14 @@ const percent = (fraction: number) => `${Math.round(fraction * 100)}%`
 
 /** Why a processed file is left in the inbox for review, or null when it is ready. */
 export function reviewReason(
-  result: Pick<FileResult, 'bestMatch' | 'confidence' | 'isDuplicate' | 'duplicatePath' | 'albumMismatch'>,
+  result: Pick<FileResult, 'bestMatch' | 'confidence' | 'isDuplicate' | 'duplicatePath' | 'albumMismatch' | 'idMismatch'>,
   threshold: number,
 ): string | null {
   if (result.isDuplicate) return `the same recording is already in the library at ${result.duplicatePath ?? 'another path'}`
+  if (result.idMismatch?.length) {
+    return 'the match differs from the file\'s own MusicBrainz IDs: ' + result.idMismatch
+      .map(m => `${m.key} is ${m.file} in the file, ${m.match || 'not found'} in the match`).join('; ')
+  }
   if (result.albumMismatch) return 'the match is from a different album than the file is tagged with'
   if (!result.bestMatch) return 'no AcoustID/MusicBrainz match was found'
   if (result.confidence < threshold) return `match confidence ${percent(result.confidence)} is below the ${percent(threshold)} threshold`
@@ -196,7 +301,8 @@ export function logProcessEvent(event: ProcessEvent, threshold: number): void {
     log.info('process', matched ? `Ready: matched ${matched}` : 'Ready', { path: event.path })
   } else if (event.phase === 'needs-review') {
     log.warn('process', `Left for review: ${r ? reviewReason(r, threshold) ?? 'see the file in the inbox' : 'see the file in the inbox'}`, {
-      path: event.path, details: matched ? { match: matched, recordingId: r?.bestMatch?.id } : null,
+      path: event.path,
+      details: matched ? { match: matched, recordingId: r?.bestMatch?.id, ...(r?.idMismatch?.length ? { idMismatch: r.idMismatch } : {}) } : null,
     })
   } else if (event.phase === 'error') {
     log.error('process', `Processing failed: ${event.error ?? 'unknown error'}`, { path: event.path })
@@ -342,6 +448,12 @@ export async function processFiles(
         }
       }
 
+      // The file's own tags: its MusicBrainz IDs steer which recording and
+      // release are chosen; its album is searched and checked against the match.
+      const fileTags = await driverFor(filePath).readTags(filePath).catch(() => ({}) as Record<string, unknown>) as Record<string, unknown>
+      const fileIds = fileIdentifiers(fileTags)
+      const usedIds: string[] = []
+
       // ── 4. AcoustID ─────────────────────────────────────────────────
       let bestRecordingId: string | null = null
 
@@ -350,8 +462,10 @@ export async function processFiles(
       } else if (fingerprint && duration) {
         emit({ path: filePath, step: 'acoustid', status: 'running' })
         try {
-          const matches = await lookupAcoustID(fingerprint, duration, ACOUSTID_APP_KEY)
+          const ranked = rankAcoustIDMatches(await lookupAcoustID(fingerprint, duration, ACOUSTID_APP_KEY), fileIds.recordingIds)
+          const matches = ranked.matches
           result.acoustidMatches = matches
+          if (ranked.usedFileRecording) usedIds.push(`recording ${matches[0].recordingId}`)
 
           if (matches.length === 0) {
             emit({ path: filePath, step: 'acoustid', status: 'warn', message: 'No match found' })
@@ -394,12 +508,9 @@ export async function processFiles(
       }
 
       // ── 6. MusicBrainz ──────────────────────────────────────────────
-      // The file's own tags: used to search MusicBrainz by album and to check
-      // that a fingerprint match belongs to the album the file says it's on.
       const n = (v: unknown) => String(Array.isArray(v) ? (v[0] ?? '') : (v ?? '')).trim()
-      const fileTags = await driverFor(filePath).readTags(filePath).catch(() => ({}) as Record<string, unknown>)
-      const searchArtist = n((fileTags as Record<string, unknown>)['albumartist']) || n((fileTags as Record<string, unknown>)['artist'])
-      const searchAlbum  = n((fileTags as Record<string, unknown>)['album'])
+      const searchArtist = n(fileTags['albumartist']) || n(fileTags['artist'])
+      const searchAlbum  = n(fileTags['album'])
       let chosenRelease: MBRelease | undefined
       let mbMessage = ''
 
@@ -425,16 +536,39 @@ export async function processFiles(
             await acquireMB()
             const recording = await lookupRecording(bestRecordingId, mbCreds)
             result.bestMatch = recording
-            const choice = chooseReleaseForFile(recording, searchAlbum)
+            // The recording lookup lists a limited number of releases. If the
+            // file's release isn't among them, ask MusicBrainz for that one
+            // release and keep it when it has this recording.
+            const ownRelease = fileIds.releaseIds[0]
+            if (ownRelease && !recording.releases.some(r => fileIds.releaseIds.includes(r.id))) {
+              try {
+                const found = releaseFromTracklist(await fetchReleaseTracklist(ownRelease, mbCreds, acquireMB), recording.id)
+                if (found) recording.releases.push(found)
+              } catch (e: unknown) {
+                log.debug('process', `Could not look up the file's release ${ownRelease}: ${(e as Error).message}`, { path: filePath })
+              }
+            }
+            const choice = chooseReleaseForFile(recording, searchAlbum, fileIds)
             chosenRelease = choice.release
+            if (choice.release && choice.by && choice.by !== 'album') {
+              usedIds.push(`release ${choice.release.id} (by its ${choice.by} ID)`)
+            }
             const year = (choice.release ?? recording.releases[0])?.date?.slice(0, 4)
             message = year
               ? `${recording.artist} - ${recording.title} (${year})`
               : `${recording.artist} - ${recording.title}`
-            if (!choice.agrees) {
+            const mismatch = identifierMismatch(fileIds, recording, choice.release)
+            if (mismatch.length) {
+              result.idMismatch = mismatch
+              status = 'warn'
+              message += ` — differs from the file's ${mismatch.map(m => m.key).join(', ')}, needs review`
+            } else if (!choice.agrees) {
               result.albumMismatch = true
               status = 'warn'
               message += ` — not on "${searchAlbum}", needs review`
+            }
+            if (usedIds.length) {
+              log.info('process', `Used the file's MusicBrainz IDs to pick the match: ${usedIds.join(', ')}`, { path: filePath })
             }
           } catch (e: unknown) {
             status = 'warn'; message = (e as Error).message
@@ -457,7 +591,8 @@ export async function processFiles(
       // Only when the match agrees with the file's album: a fingerprint that
       // matches the same performance on another release must not overwrite the
       // file's album, year or track numbers before anyone has reviewed it.
-      if (result.bestMatch && !result.albumMismatch && result.confidence >= config.acoustidConfidenceThreshold && !result.isDuplicate) {
+      // Nor when it isn't the recording or release the file's own IDs name.
+      if (result.bestMatch && !result.albumMismatch && !result.idMismatch?.length && result.confidence >= config.acoustidConfidenceThreshold && !result.isDuplicate) {
         try {
           const rel = chosenRelease
           const driver = driverFor(filePath)
@@ -490,6 +625,9 @@ export async function processFiles(
           ['title', 'artist', 'albumartist', 'album', 'date', 'tracknumber', 'discnumber']
             .map(k => [k, norm(tags[k])])
         )
+        // The release the file is tagged with, so review can show and preselect it
+        const releaseId = fileValues(tags, 'musicbrainz_releaseid')[0]
+        if (releaseId) result.existingTags.musicbrainz_releaseid = releaseId
         const missing = REQUIRED_TAGS.filter(k => !String(tags[k] ?? '').trim())
         result.tagIssues = missing
         emit({
@@ -532,6 +670,7 @@ export async function processFiles(
       const needsReview =
         result.isDuplicate ||
         !!result.albumMismatch ||
+        !!result.idMismatch?.length ||
         result.confidence < config.acoustidConfidenceThreshold
 
       emit({ path: filePath, phase: needsReview ? 'needs-review' : 'done', result })
