@@ -23,6 +23,7 @@ const VERSION_FLAGS: Record<string, string[]> = {
   rsgain:        ['--version'],
   ffprobe:       ['-version'],
   ffmpeg:        ['-version'],
+  flac:          ['--version'],
 }
 
 export const settingsRoutes: FastifyPluginAsync<SettingsRouteDeps> = async (app, deps) => {

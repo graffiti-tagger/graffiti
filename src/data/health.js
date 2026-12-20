@@ -48,6 +48,18 @@ export async function fetchAlbumIssues(sendJSON, paths) {
   return data.issues
 }
 
+/**
+ * The integrity hits of a set of tracks, by file: [{ path, key, detail, severity }].
+ * Tag and art issues are not in it (they are not about the file's audio).
+ */
+export async function fetchTrackHits(sendJSON, paths) {
+  const data = await sendJSON('/api/library/health-issues', 'POST', { paths })
+  return Array.isArray(data?.tracks) ? data.tracks : []
+}
+
+/** The URL of a file's spectrogram (a PNG the server draws with ffmpeg). */
+export const spectrogramUrl = path => `/api/integrity/spectrogram?path=${encodeURIComponent(path)}`
+
 const NAMES = { cover_art: 'Cover art' }
 
 /**

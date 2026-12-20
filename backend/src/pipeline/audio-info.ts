@@ -1,5 +1,7 @@
 import path from 'path'
-import { runTool, timeoutForFiles, DECODE_BASE_MS, DECODE_MS_PER_MB, PROBE_TIMEOUT_MS } from '../runTool.js'
+import { runTool, PROBE_TIMEOUT_MS } from '../runTool.js'
+import { isCancelled } from '../cancel.js'
+import { analyseSpectrum } from './spectrum.js'
 import { errorDetails, log } from '../eventLog.js'
 
 export interface AudioInfo {
@@ -99,38 +101,34 @@ export async function getAudioInfo(
   return { info, flags }
 }
 
-// Check for fake lossless: highpass at 16 kHz and measure residual volume.
-// An authentic lossless file will have audible content above 16 kHz;
-// a FLAC transcoded from a 128–192 kbps MP3 typically won't.
+/** Lossless formats: the ones a lossy source can hide in. M4A only when its codec is ALAC. */
+export function isLossless(filePath: string, codec?: string | null): boolean {
+  const ext = path.extname(filePath).slice(1).toLowerCase()
+  if (['flac', 'wav', 'aif', 'aiff', 'wv', 'ape'].includes(ext)) return true
+  return ext === 'm4a' && codec === 'alac'
+}
+
+/**
+ * Fake lossless: a steep cutoff in the spectrum of a lossless file
+ * (spectrum.ts). A hit is "possibly lossy-sourced", never certain.
+ */
 export async function checkFakeLossless(
   filePath: string,
-  ffmpegBin: string
-): Promise<{ suspicious: boolean; message?: string; /** Set when the check could not run. */ error?: string }> {
-  const ext = path.extname(filePath).slice(1).toLowerCase()
-  if (ext !== 'flac') return { suspicious: false }
-
+  ffmpegBin: string,
+  opts: { codec?: string | null; minDropDb?: number } = {},
+): Promise<{ suspicious: boolean; message?: string; cutoffHz?: number | null; dropDb?: number; /** Set when the check could not run. */ error?: string }> {
+  if (!isLossless(filePath, opts.codec)) return { suspicious: false }
   try {
-    const timeoutMs = await timeoutForFiles([filePath], DECODE_BASE_MS, DECODE_MS_PER_MB)
-    const { stderr } = await runTool(ffmpegBin, [
-      '-i', filePath,
-      '-af', 'highpass=f=16000,volumedetect',
-      '-vn',
-      '-f', 'null',
-      process.platform === 'win32' ? 'NUL' : '/dev/null',
-    ], { timeoutMs, maxBuffer: 4 * 1024 * 1024, file: filePath })
-
-    const match = stderr.match(/max_volume:\s*([-\d.]+)\s*dB/)
-    if (match) {
-      const maxDb = parseFloat(match[1])
-      if (maxDb < -40) {
-        return {
-          suspicious: true,
-          message: `No high-freq content above 16 kHz (max ${maxDb.toFixed(0)} dB) - possibly transcoded from lossy`,
-        }
-      }
+    const result = await analyseSpectrum(filePath, ffmpegBin, opts.minDropDb !== undefined ? { minDropDb: opts.minDropDb } : {})
+    if (result.cutoffHz === null) return { suspicious: false, cutoffHz: null, dropDb: result.dropDb }
+    return {
+      suspicious: true,
+      cutoffHz: result.cutoffHz,
+      dropDb: result.dropDb,
+      message: `Possibly lossy-sourced: steep cutoff at ${(result.cutoffHz / 1000).toFixed(1)} kHz (${Math.round(result.dropDb)} dB drop)`,
     }
-    return { suspicious: false }
   } catch (err) {
+    if (isCancelled(err)) throw err
     // Don't block processing if the check itself fails, but say it didn't run
     const error = (err as Error).message
     log.warn('process', `Fake-lossless check failed: ${error}`, { path: filePath, details: errorDetails(err) })

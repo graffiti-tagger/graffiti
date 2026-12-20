@@ -43,14 +43,14 @@ test('rows not read since picture types were stored keep the old rule: any pictu
   // Read again: the stored types and the length count
   assert.deepEqual(storedTrackHealth({ ...row, picture_types: '[4]', duration: '0:00' }, policy()).issues, [
     { kind: 'missing_art', key: 'cover_art' },
-    { kind: 'track_length', key: 'track_length', detail: 'Length is zero' },
+    { kind: 'track_length', key: 'track_length', detail: 'Length is zero', severity: 'error' },
   ])
 })
 
 test('track length: unknown, zero or below the minimum fails; it can be turned off or given another minimum', () => {
   const p = policy()
   const facts = (duration: string | null) => ({ pictureTypes: [3], duration })
-  assert.deepEqual(trackHealth(full, facts(null), p).issues, [{ kind: 'track_length', key: 'track_length', detail: 'Length unknown' }])
+  assert.deepEqual(trackHealth(full, facts(null), p).issues, [{ kind: 'track_length', key: 'track_length', detail: 'Length unknown', severity: 'error' }])
   assert.deepEqual(trackHealth(full, facts(''), p).issues.map(i => i.detail), ['Length unknown'])
   assert.deepEqual(trackHealth(full, facts('0:00'), p).issues.map(i => i.detail), ['Length is zero'])
   assert.deepEqual(trackHealth(full, facts('0:01'), p).issues, [])
@@ -122,10 +122,12 @@ test('healthIssues lists each failing check with its kind, album checks counting
 })
 
 test('health checks settings: defaults fill in, bad values are refused', () => {
-  assert.deepEqual(normalizeHealthChecks(undefined), {
-    integrity: { track_length: { enabled: true, minDurationSeconds: 1 } },
-    album: { album_gain_differs: { enabled: true } },
-  })
+  const defaults = normalizeHealthChecks(undefined)
+  assert.deepEqual(defaults.integrity.track_length, { enabled: true, minDurationSeconds: 1 })
+  assert.deepEqual(defaults.album, { album_gain_differs: { enabled: true } })
+  // Costly and network checks are off until turned on; the decode-based and scan checks are on
+  assert.deepEqual(Object.entries(defaults.integrity).filter(([, s]) => !s.enabled).map(([id]) => id).sort(),
+    ['acoustid_recording', 'fake_lossless', 'musicbrainz_length'])
   assert.deepEqual(normalizeHealthChecks({ integrity: { track_length: { enabled: false } } }).integrity.track_length, { enabled: false, minDurationSeconds: 1 })
   assert.equal(healthChecksProblem(undefined), null)
   assert.equal(healthChecksProblem({ integrity: { track_length: { enabled: true, minDurationSeconds: 5 } } }), null)
@@ -135,13 +137,38 @@ test('health checks settings: defaults fill in, bad values are refused', () => {
   assert.match(healthChecksProblem([])!, /object/)
 })
 
-test('integrity checks are one list: the existing process checks keep their switches, track length is part of health', async () => {
-  const { INTEGRITY_CHECKS, processCheckOn } = await import('../integrityChecks.js')
-  assert.deepEqual(INTEGRITY_CHECKS.map(c => [c.id, c.stage]), [['decode', 'process'], ['fake_lossless', 'process'], ['track_length', 'health']])
-  assert.equal(processCheckOn('decode', {}), true)
-  assert.equal(processCheckOn('fake_lossless', { fakeLosslessDetection: true }), true)
-  assert.equal(processCheckOn('fake_lossless', { fakeLosslessDetection: false }), false)
-  assert.equal(processCheckOn('track_length', {}), false)
-  // healthChecks holds only the health-stage ones
-  assert.deepEqual(Object.keys(normalizeHealthChecks({}).integrity), ['track_length'])
+test('integrity checks are one list: each says its probe, severity and cost; integrityCheckOn reads healthChecks', async () => {
+  const { INTEGRITY_CHECKS, integrityCheckOn, probeWanted } = await import('../integrityChecks.js')
+  assert.deepEqual(INTEGRITY_CHECKS.map(c => [c.id, c.probe ?? null]), [
+    ['track_length', null], ['mp3_crc', 'structure'], ['flac_md5', 'structure'], ['m4a_structure', 'structure'],
+    ['decode', 'decode'], ['length_mismatch', 'decode'], ['silent', 'decode'], ['fake_24bit', 'decode'],
+    ['fake_lossless', 'spectrum'], ['acoustid_recording', 'acoustid'], ['musicbrainz_length', 'musicbrainz'],
+  ])
+  for (const c of INTEGRITY_CHECKS) assert.ok(c.cost.text && ['fast', 'slow', 'network'].includes(c.cost.tier), c.id)
+  // Network checks say which service and its rate
+  assert.match(INTEGRITY_CHECKS.find(c => c.id === 'acoustid_recording')!.cost.text, /AcoustID: about 3 requests\/s, ~4.6 h per 50k tracks/)
+  assert.equal(integrityCheckOn('decode', {}), true)
+  assert.equal(integrityCheckOn('fake_lossless', {}), false)
+  assert.equal(integrityCheckOn('fake_lossless', { integrity: { fake_lossless: { enabled: true } } }), true)
+  assert.equal(probeWanted('decode', { integrity: { decode: { enabled: false } } }), true, 'the other decode checks still want it')
+  assert.equal(probeWanted('acoustid', {}), false)
+})
+
+test('info hits are shown but not scored: the score stays 100 and the album has no issues; warnings still count', () => {
+  const structure = (s: Record<string, unknown>) => JSON.stringify({ structure: { size: 10, mtime: 5, at: 1, ...s } })
+  const row = (integrity: string) => ({
+    tags_json: JSON.stringify(full), has_cover_art: 1, picture_types: '[3]', duration: '3:00', albumartist: 'A', album: 'Al',
+    integrity_json: integrity, file_size: 10, file_mtime: 5,
+  })
+  const unset = storedTrackHealth(row(structure({ flacMd5: 'unset' })), policy())
+  assert.equal(unset.score, 100)
+  assert.deepEqual(unset.missing, [])
+  assert.deepEqual(unset.issues, [{ kind: 'flac_md5', key: 'flac_md5', detail: 'No MD5 of the audio in the file', severity: 'info' }])
+  assert.ok(!unset.mandatory.includes('flac_md5'))
+  // Shown in the breakdown, as on Health and the album detail
+  assert.deepEqual(healthIssues([row(structure({ flacMd5: 'unset' }))], policy()).issues, [{ key: 'flac_md5', kind: 'flac_md5', missing: 1, total: 1 }])
+  // A warning still lowers the score
+  const crc = storedTrackHealth(row(structure({ mp3: { status: 'mismatch', encoder: 'LAME', detail: 'CRC differs' } })), policy())
+  assert.deepEqual(crc.missing, ['mp3_crc'])
+  assert.ok(crc.score < 100)
 })

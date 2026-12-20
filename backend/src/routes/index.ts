@@ -29,9 +29,12 @@ import { replayGainRoutes, type ReplayGainRouteDeps } from './replaygain.js'
 import { acoustidRoutes, type AcoustIDRouteDeps } from './acoustid.js'
 import { musicbrainzRoutes, type MusicBrainzRouteDeps } from './musicbrainz.js'
 import { libraryRoutes, type LibraryRouteDeps } from './library.js'
+import { integrityRoutes, type IntegrityRouteDeps } from './integrity.js'
+import { startIntegrityRun } from '../pipeline/integrityRuns.js'
+import { spectrogramPng } from '../pipeline/spectrum.js'
 
 export type AppDeps = SettingsRouteDeps & ArtRouteDeps & TagRouteDeps & InboxRouteDeps & PipelineRouteDeps
-  & ReplayGainRouteDeps & AcoustIDRouteDeps & MusicBrainzRouteDeps & LibraryRouteDeps
+  & ReplayGainRouteDeps & AcoustIDRouteDeps & MusicBrainzRouteDeps & LibraryRouteDeps & IntegrityRouteDeps
 
 /** Logs inbox files that are symlinks to elsewhere, found by the inbox listing or the watcher. */
 export function reportSymlinked(paths: string[]): void {
@@ -70,6 +73,8 @@ export function appDeps(): AppDeps {
     credentials: async () => musicbrainzCredentials(await config()),
     readTags: filePath => driverFor(filePath).readTags(filePath),
     tagPrefs: paths => getTagPrefs(getDb(), paths),
+    startIntegrityRun,
+    spectrogram: spectrogramPng,
   }
 }
 
@@ -86,4 +91,5 @@ export async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promi
   await app.register(acoustidRoutes, deps)
   await app.register(musicbrainzRoutes, deps)
   await app.register(libraryRoutes, deps)
+  await app.register(integrityRoutes, deps)
 }

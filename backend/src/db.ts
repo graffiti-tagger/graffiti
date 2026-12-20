@@ -4,6 +4,7 @@ import { customName } from './drivers/standardTags.js'
 import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from './tagNames.js'
 import { formatKeysOf, getMappingRows, keyTablesFromRows, mergedInto } from './tagMappings.js'
 import { ensureEventTable } from './eventLog.js'
+import { withProbe, type ProbeId, type ProbeRecord } from './pipeline/integrityChecks.js'
 import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumCheckFailsSql, albumGainOf, albumHasIssuesSql, issueLabel, storedTrackHealth, type HealthPolicy, type IssueKind } from './pipeline/health.js'
 import fs from 'fs'
 import os from 'os'
@@ -113,6 +114,8 @@ function migrate(db: Database.Database): void {
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tracks_date ON tracks (date)`) } catch { /* ignore */ }
   try { db.exec(`ALTER TABLE tracks ADD COLUMN grid_text TEXT`) } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE tracks ADD COLUMN grid_fold TEXT`) } catch { /* already exists */ }
+  // Integrity probe results, a JSON object by probe (see pipeline/integrityChecks.ts)
+  try { db.exec(`ALTER TABLE tracks ADD COLUMN integrity_json TEXT`) } catch { /* already exists */ }
   fillGridColumns(db)
   rereadTagsOnce(db)
 }
@@ -165,8 +168,11 @@ export interface TrackRow {
   /** Written by upsertTrack for queryTracks; see gridColumns. */
   grid_text?: string | null
   grid_fold?: string | null
+  /** Integrity probe results by probe, each with the size and mtime it was taken at. */
+  integrity_json?: string | null
 }
 
+/** Writes a track's row. integrity_json left out (or null) keeps the stored probe results. */
 export function upsertTrack(
   db: Database.Database,
   track: Omit<TrackRow, 'id' | 'scanned_at' | 'grid_text' | 'grid_fold' | 'album_gain'>
@@ -175,11 +181,11 @@ export function upsertTrack(
     INSERT INTO tracks
       (path, format, file_size, file_mtime, file_birthtime, title, artist, albumartist,
        album, tracknumber, discnumber, date, genre, duration, tags_json,
-       health_score, has_cover_art, picture_types, album_gain, grid_text, grid_fold)
+       health_score, has_cover_art, picture_types, album_gain, grid_text, grid_fold, integrity_json)
     VALUES
       (@path, @format, @file_size, @file_mtime, @file_birthtime, @title, @artist, @albumartist,
        @album, @tracknumber, @discnumber, @date, @genre, @duration, @tags_json,
-       @health_score, @has_cover_art, @picture_types, @album_gain, @grid_text, @grid_fold)
+       @health_score, @has_cover_art, @picture_types, @album_gain, @grid_text, @grid_fold, @integrity_json)
     ON CONFLICT(path) DO UPDATE SET
       format         = excluded.format,
       file_size      = excluded.file_size,
@@ -201,8 +207,9 @@ export function upsertTrack(
       album_gain     = excluded.album_gain,
       grid_text      = excluded.grid_text,
       grid_fold      = excluded.grid_fold,
+      integrity_json = COALESCE(excluded.integrity_json, tracks.integrity_json),
       scanned_at     = unixepoch()
-  `).run({ picture_types: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track) })
+  `).run({ picture_types: null, integrity_json: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track) })
   listFileTags(db, track.tags_json)
 }
 
@@ -1383,4 +1390,17 @@ export function getTrackAlbums(db: Database.Database, paths: string[]): Array<Re
     for (const key of ['musicbrainz_releaseid', 'release_id']) if (api[key] !== undefined) out[key] = api[key]
     return [out]
   })
+}
+
+/**
+ * Stores one integrity probe's result for a track and updates its health
+ * score. False when the track is not in the index.
+ */
+export function saveProbeResult(db: Database.Database, filePath: string, probe: ProbeId, record: ProbeRecord & Record<string, unknown>, policy: HealthPolicy): boolean {
+  const row = getTrackByPath(db, filePath)
+  if (!row) return false
+  const integrity = withProbe(row.integrity_json, probe, record)
+  const score = storedTrackHealth({ ...row, integrity_json: integrity }, policy).score
+  db.prepare('UPDATE tracks SET integrity_json = ?, health_score = ? WHERE path = ?').run(integrity, score, filePath)
+  return true
 }

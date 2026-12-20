@@ -86,13 +86,12 @@ const testConfig = {
   bins: {
     metaflac: BINS.metaflac, vorbiscomment: 'vorbiscomment',
     AtomicParsley: 'AtomicParsley', fpcalc: BINS.fpcalc, rsgain: BINS.rsgain,
-    ffprobe: BINS.ffprobe, ffmpeg: BINS.ffmpeg,
+    ffprobe: BINS.ffprobe, ffmpeg: BINS.ffmpeg, flac: BINS.flac,
   },
   batchFlac: true,
   autoProcess: true,
   replaygainStandard: 'r128' as const,
   acoustidConfidenceThreshold: 0.85,
-  fakeLosslessDetection: false,  // disable to speed up tests
 }
 
 describe('processFiles — empty list', () => {

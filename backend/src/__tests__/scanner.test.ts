@@ -333,10 +333,61 @@ describe('scan stores what health needs', () => {
 
     await scanLibrary(dir, driver)
     const row = (p: string) => getDb().prepare('SELECT picture_types, duration, has_cover_art, album_gain, health_score FROM tracks WHERE path = ?').get(p) as Record<string, unknown>
-    // A back cover only: some art, but no front cover
+    // A back cover only: some art, but no front cover. 1 of 8 checks fails
+    // (7 tags and art, track length; FLAC MD5 set is info, so not scored)
     assert.deepEqual(row(flac), { picture_types: '[4]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 88 })
     assert.deepEqual(row(mp3), { picture_types: '[3]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 100 })
     const summary = getHealthSummary(getDb(), healthPolicy({ tagSettings: { cover_art: 'mandatory' } }))
     assert.deepEqual(summary, { tracks: 2, checked: 2, passing: 1, passingPercent: 50, albums: 1, albumsWithIssues: 1 })
+  })
+})
+
+describe('scan runs the structure checks', () => {
+  test('a bit flip in an MP3 and a FLAC without an MD5 show as integrity issues; results are kept while the file is unchanged', async t => {
+    const { fixtures, fixturesProblem, copyTo } = await import('./integrityFixtures.js')
+    const why = await fixturesProblem(); if (why) return t.skip(why)
+    const f = (await fixtures())!
+    const dir = join(tmpLib, 'structure')
+    mkdirSync(dir, { recursive: true })
+    const flip = await copyTo(f.mp3Flip, dir, 'flip.mp3')
+    const good = await copyTo(f.mp3, dir, 'good.mp3')
+    const nomd5 = await copyTo(f.flacNoMd5, dir, 'nomd5.flac')
+    await scanLibrary(dir, driver)
+    const policy = healthPolicy({ tagSettings: {} })
+    const { storedTrackHealth } = await import('../pipeline/health.js')
+    const issues = (p: string) => storedTrackHealth(getDb().prepare('SELECT * FROM tracks WHERE path = ?').get(p) as never, policy).issues.map(i => i.key)
+    assert.deepEqual(issues(flip), ['mp3_crc'])
+    assert.deepEqual(issues(good), [])
+    assert.deepEqual(issues(nomd5), ['flac_md5'])
+    // A probe result from another run (the full decode) survives a rescan of the unchanged file
+    const { saveProbeResult } = await import('../db.js')
+    const row = getDb().prepare('SELECT file_size, file_mtime FROM tracks WHERE path = ?').get(good) as { file_size: number; file_mtime: number }
+    saveProbeResult(getDb(), good, 'decode', { size: row.file_size, mtime: row.file_mtime, at: 1, error: 'boom' }, policy)
+    await rebuildLibrary(dir, driver)
+    assert.deepEqual(issues(good), ['decode'])
+    // The stored score (which the health summary, Library dots and the Grid's
+    // "Fails a health check" preset read) skips info hits but counts warnings
+    const score = (p: string) => {
+      const r = getDb().prepare('SELECT file_size, file_mtime FROM tracks WHERE path = ?').get(p) as { file_size: number; file_mtime: number }
+      saveProbeResult(getDb(), p, 'decode', { size: r.file_size, mtime: r.file_mtime, at: 1 }, policy)
+      return (getDb().prepare('SELECT health_score FROM tracks WHERE path = ?').get(p) as { health_score: number }).health_score
+    }
+    assert.equal(score(nomd5), 100)
+    assert.ok(score(flip) < 100)
+    // Turned off, nothing is read (config.json in a folder of this test's own)
+    const configDir = process.env.GT_CONFIG_DIR
+    process.env.GT_CONFIG_DIR = await mkdtemp(join(tmpdir(), 'gt-scanner-config-'))
+    try {
+      const { readConfig, writeConfig } = await import('../config.js')
+      const cfg = await readConfig()
+      await writeConfig({ ...cfg, healthChecks: { ...cfg.healthChecks!, integrity: { ...cfg.healthChecks!.integrity, mp3_crc: { enabled: false } } } })
+      getDb().prepare('UPDATE tracks SET integrity_json = NULL WHERE path = ?').run(flip)
+      await rebuildLibrary(dir, driver)
+      const stored = JSON.parse((getDb().prepare('SELECT integrity_json FROM tracks WHERE path = ?').get(flip) as { integrity_json: string }).integrity_json)
+      assert.equal(stored.structure.mp3, undefined)
+    } finally {
+      if (configDir === undefined) delete process.env.GT_CONFIG_DIR
+      else process.env.GT_CONFIG_DIR = configDir
+    }
   })
 })

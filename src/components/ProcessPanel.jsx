@@ -11,6 +11,7 @@ import {
 } from './processStatus.js'
 import CancelJobButton from './CancelJobButton.jsx'
 import { getJob, cancelledText } from './jobs.js'
+import { spectrogramUrl } from '../data/health.js'
 
 export { PIPELINE_STEPS, blankFileStatus }
 
@@ -89,6 +90,21 @@ const Details = ({ label = 'details', text }) => (
   </details>
 )
 
+// A fake lossless hit: its spectrogram, on request (ffmpeg draws it, which takes a moment)
+function SpectrogramToggle({ path }) {
+  const [open, setOpen] = React.useState(false)
+  const name = path.split('/').pop()
+  return (
+    <div style={{ margin: '2px 0 4px' }}>
+      <button type="button" className="btn sm" aria-expanded={open} onClick={() => setOpen(o => !o)}>{open ? 'Hide spectrogram' : 'Show spectrogram'}</button>
+      {open && (
+        <img src={spectrogramUrl(path)} alt={`Spectrogram of ${name}: time across, frequency up. A flat ceiling where the treble stops means a lossy source.`}
+          style={{ display: 'block', width: '100%', maxWidth: 640, marginTop: 6, border: '1px solid var(--line)', background: 'var(--bg-3)', minHeight: 60 }} />
+      )}
+    </div>
+  )
+}
+
 const FileStatusRow = ({ path: filePath, status: fs }) => {
   const filename = filePath.split('/').pop()
   const outcome = fileOutcome(fs)
@@ -152,6 +168,7 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
           })}
         </div>
       )}
+      {/lossy-sourced/i.test(fs.steps.audio?.message ?? '') && <SpectrogramToggle path={filePath} />}
       {stepDetails.map(({ step, detail }) => (
         // The file-level error already shows this detail
         detail === fs.errorDetail ? null : <Details key={step.id} label={`${step.label}: details`} text={detail} />

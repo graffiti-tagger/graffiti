@@ -268,7 +268,7 @@ test('health-issues lists exactly what the stored score counts as missing', asyn
   const app = await routeApp(libraryRoutes)
   const issues = (await app.inject(post('/api/library/health-issues', { paths: ['/m/rg.flac', '/m/not-indexed.flac'] }))).json()
   // Before, ReplayGain and the recording ID were listed too, though the score counted them
-  assert.deepEqual(issues, { issues: [{ key: 'cover_art', kind: 'missing_art', missing: 1, total: 1, label: 'Front cover', hint: 'Refetch to download the cover, or add an image.' }], total: 1 })
+  assert.deepEqual(issues, { issues: [{ key: 'cover_art', kind: 'missing_art', missing: 1, total: 1, label: 'Front cover', hint: 'Refetch to download the cover, or add an image.' }], total: 1, tracks: [] })
   assert.equal(getTrackByPath(db, '/m/rg.flac')!.health_score, 75)
   await writeConfig(config)
 })
@@ -296,7 +296,11 @@ test('health-summary and health-checks', async () => {
   assert.deepEqual(albums.albums[0].issues.map((i: { key: string; count: number }) => [i.key, i.count]), [['album_gain_differs', 3], ['title', 1]])
   const checks = (await app.inject({ url: '/api/library/health-checks' })).json()
   assert.equal(checks.art[0].key, 'cover_art')
-  assert.deepEqual(checks.integrity.map((c: { id: string; stage: string }) => [c.id, c.stage]), [['decode', 'process'], ['fake_lossless', 'process'], ['track_length', 'health']])
+  // Every integrity check, with what it costs for Settings to show
+  assert.equal(checks.integrity[0].id, 'track_length')
+  assert.deepEqual(checks.integrity.find((c: { id: string }) => c.id === 'decode').cost.tier, 'slow')
+  assert.deepEqual(checks.integrity.find((c: { id: string }) => c.id === 'acoustid_recording').cost.tier, 'network')
+  assert.equal(checks.integrity.find((c: { id: string }) => c.id === 'fake_lossless').defaults.enabled, false)
   assert.equal(checks.album[0].id, 'album_gain_differs')
   await writeConfig(config)
   db.prepare('DELETE FROM tracks').run()

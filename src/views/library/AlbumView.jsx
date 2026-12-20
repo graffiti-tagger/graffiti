@@ -54,7 +54,8 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
     if (!unhealthy || paths.length === 0) return
     let live = true
     sendJSON('/api/library/health-issues', 'POST', { paths })
-      .then(d => { if (live) setIssues(d?.issues ?? []) })
+      // Info hits are not scored, so they don't make the album one with issues
+      .then(d => { if (live) setIssues((d?.issues ?? []).filter(i => i.severity !== 'info')) })
       .catch(() => {})
     return () => { live = false }
   }, [unhealthy, paths])

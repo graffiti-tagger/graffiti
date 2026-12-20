@@ -12,7 +12,7 @@ test('GET /api/version and /api/tools/status', async () => {
   const app = await routeApp(settingsRoutes)
   assert.match((await app.inject({ url: '/api/version' })).json().version, /\S/)
   const status = (await app.inject({ url: '/api/tools/status' })).json()
-  assert.deepEqual(Object.keys(status).sort(), ['AtomicParsley', 'ffmpeg', 'ffprobe', 'fpcalc', 'metaflac', 'rsgain', 'vorbiscomment'])
+  assert.deepEqual(Object.keys(status).sort(), ['AtomicParsley', 'ffmpeg', 'ffprobe', 'flac', 'fpcalc', 'metaflac', 'rsgain', 'vorbiscomment'])
   assert.equal(typeof status.metaflac.ok, 'boolean')
 })
 

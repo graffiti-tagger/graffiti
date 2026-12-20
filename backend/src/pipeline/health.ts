@@ -1,5 +1,5 @@
 import { toLogicalTags } from '../tagKeys.js'
-import { HEALTH_INTEGRITY_CHECKS, INTEGRITY_CHECKS } from './integrityChecks.js'
+import { HEALTH_INTEGRITY_CHECKS, INTEGRITY_CHECKS, currentProbes, type Probes, type Severity } from './integrityChecks.js'
 
 export { durationSeconds, TRACK_LENGTH } from './integrityChecks.js'
 
@@ -83,6 +83,10 @@ export interface TrackFacts {
   hasCoverArt?: boolean | null
   /** The duration as the drivers give it ("m:ss"). null or "": unknown. undefined: not read, so not checked. */
   duration?: string | null
+  /** Integrity probe results that still describe the file (integrityChecks.ts). */
+  probes?: Probes
+  /** The track's tags by logical key; trackHealth sets them for the integrity checks. */
+  tags?: Record<string, unknown>
 }
 export const ALBUM_GAIN_DIFFERS = 'album_gain_differs'
 
@@ -161,7 +165,8 @@ const albumCheckOn = (policy: HealthPolicy, id: string): boolean => policy.check
 
 // --- Track health ------------------------------------------------------------
 
-export type IssueKind = 'missing_tag' | 'missing_art' | 'track_length' | 'album_gain_differs'
+/** missing_tag, missing_art, album_gain_differs, or the id of an integrity check. */
+export type IssueKind = 'missing_tag' | 'missing_art' | 'album_gain_differs' | (string & {})
 
 export interface HealthIssue {
   kind: IssueKind
@@ -169,16 +174,18 @@ export interface HealthIssue {
   key: string
   /** What is wrong, for integrity checks ("Length unknown"). */
   detail?: string
+  /** Integrity checks: how to read it. */
+  severity?: Severity
 }
 
 export interface TrackHealth {
   /** 0-100: the share of this track's checks that pass, rounded. 100 when nothing is checked. */
   score: number
-  /** The checks run on this track: mandatory tags and art in tagSettings order, then integrity checks. */
+  /** The scored checks run on this track: mandatory tags and art in tagSettings order, then integrity checks (info checks are not scored). */
   mandatory: string[]
-  /** The checks this track fails, in the same order. */
+  /** The scored checks this track fails, in the same order. */
   missing: string[]
-  /** The failing checks with their kind. */
+  /** The failing checks with their kind, info hits included. */
   issues: HealthIssue[]
 }
 
@@ -226,14 +233,18 @@ export function trackHealth(fileTags: Record<string, unknown>, facts: boolean | 
       issues.push({ kind: 'missing_tag', key })
     }
   }
+  const withTags: TrackFacts = { ...known, tags }
   for (const check of HEALTH_INTEGRITY_CHECKS) {
     const settings = policy.checks.integrity[check.id]
-    if (!settings?.enabled || !check.applies(known)) continue
-    mandatory.push(check.id)
-    const detail = check.test(known, settings)
-    if (detail) issues.push({ kind: check.id as IssueKind, key: check.id, detail })
+    if (!settings?.enabled || !check.applies(withTags)) continue
+    // Info checks are shown but not scored: many good files fail them (such as
+    // a FLAC MD5 left unset by the encoder), so they must not flag the album
+    const scored = check.severity !== 'info'
+    if (scored) mandatory.push(check.id)
+    const detail = check.test(withTags, settings)
+    if (detail) issues.push({ kind: check.id, key: check.id, detail, severity: check.severity })
   }
-  const missing = issues.map(i => i.key)
+  const missing = issues.filter(i => i.severity !== 'info').map(i => i.key)
   return { score: healthScore(mandatory.length, missing.length), mandatory, missing, issues }
 }
 
@@ -252,6 +263,10 @@ export interface HealthRow {
   has_cover_art?: number | null
   picture_types?: string | null
   duration?: string | null
+  /** Integrity probe results (integrityChecks.ts), with the size and mtime they were taken at. */
+  integrity_json?: string | null
+  file_size?: number | null
+  file_mtime?: number | null
 }
 
 /**
@@ -268,7 +283,7 @@ export function rowFacts(row: HealthRow): TrackFacts {
     const parsed: unknown = JSON.parse(row.picture_types)
     if (Array.isArray(parsed)) pictureTypes = parsed.filter((n): n is number => typeof n === 'number')
   } catch { /* an unreadable list counts as no pictures */ }
-  return { pictureTypes, hasCoverArt, duration: row.duration ?? null }
+  return { pictureTypes, hasCoverArt, duration: row.duration ?? null, probes: currentProbes(row.integrity_json, row.file_size, row.file_mtime) }
 }
 
 /** A track's health from its database row. */
@@ -401,16 +416,32 @@ export function issueHint(issue: { kind: IssueKind; key: string }): string {
       return issue.key.startsWith('rg_') ? 'Run ReplayGain (rsgain) on the album.' : 'Refetch from MusicBrainz or edit the tag.'
     case 'missing_art':
       return issue.key === COVER_ART ? 'Refetch to download the cover, or add an image.' : 'Add an image of this type to the file.'
-    case 'track_length':
-      return 'The file may be damaged or cut short: check it, then replace or re-rip it.'
     case 'album_gain_differs':
       return 'Run ReplayGain (rsgain) on the whole album.'
+    default:
+      return INTEGRITY_HINTS[issue.kind] ?? 'Check the file, then replace or re-rip it.'
   }
 }
 
-/** { label } for art and checks; {} for tags, which the UI names (their names can be changed). */
-export function issueLabel(issue: { kind: IssueKind; key: string }): { label?: string } {
-  return issue.kind === 'missing_tag' ? {} : { label: checkLabel(issue.key) }
+const INTEGRITY_HINTS: Record<string, string> = {
+  track_length: 'The file may be damaged or cut short: check it, then replace or re-rip it.',
+  decode: 'The file is damaged: replace or re-rip it.',
+  length_mismatch: 'The file is probably cut short: replace or re-rip it.',
+  m4a_structure: 'The file is damaged or cut short: replace or re-rip it.',
+  mp3_crc: 'Listen to it. If it was not run through mp3gain or a similar tool, replace it.',
+  flac_md5: 'Re-encode with flac to add an MD5 (flac -f --keep-foreign-metadata), or re-rip.',
+  silent: 'Listen to it: a silent track may be intended (a hidden track), or a failed rip.',
+  fake_24bit: 'The file holds 16-bit audio: a 16-bit copy loses nothing.',
+  fake_lossless: 'Show its spectrogram. If the cutoff is there, look for a true lossless source.',
+  acoustid_recording: 'Check the recording ID: refetch the album, or fix the tag. If the tag is right, the audio may be another recording.',
+  musicbrainz_length: 'Check that the release matches. A much shorter file may be cut short.',
+}
+
+/** { label } for art and checks (and severity for integrity checks); {} for tags, which the UI names (their names can be changed). */
+export function issueLabel(issue: { kind: IssueKind; key: string }): { label?: string; severity?: Severity } {
+  if (issue.kind === 'missing_tag') return {}
+  const check = INTEGRITY_CHECKS.find(c => c.id === issue.key)
+  return check ? { label: check.label, severity: check.severity } : { label: checkLabel(issue.key) }
 }
 
 /** A label for a check (tags use their own names; this gives the key back for them). */
@@ -426,11 +457,7 @@ export function healthCheckDefinitions() {
   const strip = ({ id, label, description, defaults, params }: CheckDefinition) => ({ id, label, description, defaults, params })
   return {
     art: ART_TYPES.map(({ key, label, pictureTypes, defaultPolicy }) => ({ key, label, pictureTypes, defaultPolicy })),
-    // Every integrity check, so they are listed together; process-stage ones
-    // keep their own switches (configKey) and are not in healthChecks
-    integrity: INTEGRITY_CHECKS.map(c => c.stage === 'health'
-      ? { ...strip(c), stage: c.stage }
-      : { id: c.id, label: c.label, description: c.description, stage: c.stage, configKey: c.configKey ?? null }),
+    integrity: INTEGRITY_CHECKS.map(c => ({ ...strip(c), stage: c.stage, probe: c.probe ?? null, severity: c.severity, cost: c.cost })),
     album: ALBUM_CHECKS.map(strip),
   }
 }

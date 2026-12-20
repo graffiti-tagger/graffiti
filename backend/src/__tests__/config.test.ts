@@ -123,12 +123,12 @@ describe('config — writeConfig / round-trip', () => {
   test('read after write returns the written values', async () => {
     const cfg = await readConfig()
     cfg.acoustidConfidenceThreshold = 0.7
-    cfg.fakeLosslessDetection = false
+    cfg.bins.flac = '/opt/flac'
     await writeConfig(cfg)
 
     const back = await readConfig()
     assert.equal(back.acoustidConfidenceThreshold, 0.7)
-    assert.equal(back.fakeLosslessDetection, false)
+    assert.equal(back.bins.flac, '/opt/flac')
   })
 
   test('writeConfig creates the config directory if it does not exist', async () => {
@@ -150,10 +150,9 @@ describe('config — health checks', () => {
     const p = join(tmpDir, 'config.json')
     await writeFile(p, JSON.stringify({ libraryPath: '/m', tagSettings: { title: 'mandatory', cover_art: 'optional' } }))
     let cfg = await readConfig()
-    assert.deepEqual(cfg.healthChecks, {
-      integrity: { track_length: { enabled: true, minDurationSeconds: 1 } },
-      album: { album_gain_differs: { enabled: true } },
-    })
+    assert.deepEqual(cfg.healthChecks?.integrity.track_length, { enabled: true, minDurationSeconds: 1 })
+    assert.deepEqual(cfg.healthChecks?.integrity.fake_lossless, { enabled: false, minDropDb: 25 })
+    assert.deepEqual(cfg.healthChecks?.album, { album_gain_differs: { enabled: true } })
     // The saved tag policy is kept as it was: other art types are not added
     assert.deepEqual(cfg.tagSettings, { title: 'mandatory', cover_art: 'optional' })
     await writeFile(p, JSON.stringify({ healthChecks: { integrity: { track_length: { minDurationSeconds: 30 } } } }))
@@ -164,6 +163,18 @@ describe('config — health checks', () => {
 })
 
 describe('config — removed settings', () => {
+  test('fakeLosslessDetection is dropped (fake lossless is an integrity check, off by default); bins gain flac', async () => {
+    await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
+      fakeLosslessDetection: true,
+      bins: { metaflac: '/x/metaflac', ffmpeg: 'ffmpeg' },
+    }))
+    const cfg = await readConfig()
+    assert.equal('fakeLosslessDetection' in cfg, false)
+    assert.equal(cfg.healthChecks?.integrity.fake_lossless.enabled, false)
+    assert.equal(cfg.bins.metaflac, '/x/metaflac')
+    assert.equal(cfg.bins.flac, 'flac')
+  })
+
   test('an old config with removed keys still loads, without those keys', async () => {
     await writeFile(join(tmpDir, 'config.json'), JSON.stringify({
       libraryPath: '/old/music',

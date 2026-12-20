@@ -24,6 +24,7 @@ function findBin(name: string): string {
 
 export const BINS = {
   metaflac:  findBin('metaflac'),
+  flac:      findBin('flac'),
   ffmpeg:    findBin('ffmpeg'),
   ffprobe:   findBin('ffprobe'),
   fpcalc:    findBin('fpcalc'),
@@ -133,7 +134,8 @@ const SCHEMA_SQL = `
     picture_types    TEXT,
     album_gain       TEXT,
     grid_text        TEXT,
-    grid_fold        TEXT
+    grid_fold        TEXT,
+    integrity_json   TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_tracks_albumartist ON tracks (albumartist COLLATE NOCASE);
   CREATE INDEX IF NOT EXISTS idx_tracks_album       ON tracks (album COLLATE NOCASE);

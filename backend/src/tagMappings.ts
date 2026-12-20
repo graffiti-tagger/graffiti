@@ -145,7 +145,7 @@ interface Rekeyed {
 function rekeyLibrary(db: Database.Database, from: KeyTables, to: KeyTables, formats: KeyFormat[]): Rekeyed[] {
   if (formats.length === 0) return []
   const fileFormats = ['flac', 'ogg', 'mp3', 'm4a'].filter(f => formats.includes(keyFormatOf(f)!))
-  const rows = db.prepare('SELECT path, format, tags_json, has_cover_art, picture_types, duration FROM tracks WHERE format IN (SELECT value FROM json_each(?))')
+  const rows = db.prepare('SELECT path, format, tags_json, has_cover_art, picture_types, duration, integrity_json, file_size, file_mtime FROM tracks WHERE format IN (SELECT value FROM json_each(?))')
     .all(JSON.stringify(fileFormats)) as Array<HealthRow & { path: string; format: string; tags_json: string }>
   const out: Rekeyed[] = []
   for (const row of rows) {
