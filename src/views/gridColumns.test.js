@@ -57,3 +57,21 @@ test('on a phone Title comes first, pinned', async () => {
   assert.deepEqual(pinTitle(['albumartist', 'title', 'genre']), ['title', 'albumartist', 'genre'])
   assert.deepEqual(pinTitle(['albumartist']), ['albumartist'])
 })
+
+test('the table is as wide as its columns, so fixed layout keeps every column at its width (#14)', async () => {
+  const { columnLayout } = await import('./gridColumns.js')
+  const cols = [{ key: 'title', w: 220 }, { key: 'artist', w: 160 }, { key: 'album', w: 180 }]
+  const { colWidths, tableWidth } = columnLayout(cols, { artist: 200 }, { checkboxWidth: 36 })
+  assert.deepEqual(colWidths, [220, 200, 180])
+  assert.equal(tableWidth, 36 + 220 + 200 + 180)
+})
+
+test('on a phone the pinned Title is capped, so the columns after it stay in view (#14)', async () => {
+  const { columnLayout, PINNED_TITLE_MAX_W } = await import('./gridColumns.js')
+  const cols = [{ key: 'title', w: 220 }, { key: 'artist', w: 160 }]
+  const { colWidths, tableWidth } = columnLayout(cols, { title: 600 }, { checkboxWidth: 36, pinTitle: true })
+  assert.deepEqual(colWidths, [PINNED_TITLE_MAX_W, 160])
+  assert.equal(tableWidth, 36 + PINNED_TITLE_MAX_W + 160)
+  // Room for at least one more column next to the pinned ones on a 390 px phone
+  assert.ok(390 - 36 - PINNED_TITLE_MAX_W >= 160)
+})

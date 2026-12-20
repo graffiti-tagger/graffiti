@@ -80,3 +80,20 @@ export function moveColumn(visible, key, dir) {
 
 /** Phone Grid: Title first, where it stays pinned while the table scrolls sideways. */
 export const pinTitle = visible => visible.includes('title') ? ['title', ...visible.filter(k => k !== 'title')] : visible
+
+/** Widest the pinned Title can be on a phone, so other columns stay in view beside it. */
+export const PINNED_TITLE_MAX_W = 160
+
+/**
+ * Pixel widths for the visible columns and the table. The table gets an
+ * explicit width: with only min-width, browsers ignore table-layout: fixed and
+ * size columns from their content, so one long title can make the pinned
+ * Title column wider than a phone screen and hide every other column.
+ */
+export function columnLayout(cols, widths, { checkboxWidth, pinTitle = false }) {
+  const colWidths = cols.map(c => {
+    const w = widths[c.key] ?? c.w
+    return pinTitle && c.key === 'title' ? Math.min(w, PINNED_TITLE_MAX_W) : w
+  })
+  return { colWidths, tableWidth: checkboxWidth + colWidths.reduce((a, b) => a + b, 0) }
+}

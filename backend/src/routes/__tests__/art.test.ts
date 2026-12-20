@@ -351,3 +351,72 @@ test('POST /api/art/embed with onlyMissing checks inside the file lock: two at o
   assert.deepEqual(b.json().skipped, [track])
   assert.deepEqual((await extractAllArt(track, BINS)).map(x => x.data), [red])
 })
+
+test('POST /api/art/search: releases found by artist and album, with their archive images, best fit first', async () => {
+  const searched: string[] = []
+  const listed: string[] = []
+  const rel = (id: string, date: string, totalTracks: number, score: number) => ({
+    id, title: 'Album', artist: 'Artist', date, country: 'US', format: 'CD', totalTracks, status: 'Official', score, disambiguation: null, releaseGroupId: GID,
+  })
+  const NOART = '00000000-2222-3333-4444-555555555555'
+  const app = await routeApp(artRoutes, {
+    musicbrainz: {
+      searchReleases: async (artist: string, album: string) => { searched.push(`${artist}/${album}`); return [rel(OTHER, '2000', 4, 100), rel(NOART, '2002', 14, 100), rel(RID, '2002', 14, 90)] },
+      getRecording: async () => { throw new Error('unused') },
+      getRelease: async () => { throw new Error('unused') },
+    },
+    listCoverArt: async (kind, id) => {
+      listed.push(`${kind}:${id}`)
+      return id === NOART || kind === 'release-group' ? null : { releaseId: id, images: [{ imageId: '5', types: ['Front'], front: true, comment: '', pictureType: 3 }] }
+    },
+  })
+  const res = await app.inject({ method: 'POST', url: '/api/art/search', payload: { artist: 'Artist', album: 'Album', year: '2002', trackCount: 14 } })
+  assert.equal(res.statusCode, 200)
+  const body = res.json()
+  assert.deepEqual(searched, ['Artist/Album'])
+  // Only the archive is asked about each release; a release without art is left out
+  assert.deepEqual(listed.sort(), [`release-group:${GID}`, `release:${NOART}`, `release:${OTHER}`, `release:${RID}`].sort())
+  // Same track count and year first, then the others
+  assert.deepEqual(body.releases.map((r: { id: string }) => r.id), [RID, OTHER])
+  assert.equal(body.releases[0].images[0].thumbUrl, `/api/art/caa?release=${RID}&image=5&size=250`)
+  assert.equal(body.releases[0].releaseGroupId, GID)
+  assert.equal(body.searched, 3)
+  assert.match(badRequest(await app.inject({ method: 'POST', url: '/api/art/search', payload: {} })), /artist or album required/)
+})
+
+test('POST /api/art/search: a release without art of its own offers its release group\'s, once per group', async () => {
+  const NOART = '00000000-2222-3333-4444-555555555555'
+  const NOART2 = '00000000-3333-3333-4444-555555555555'
+  const listed: string[] = []
+  const rel = (id: string) => ({ id, title: 'Album', artist: 'Artist', date: '2002', country: 'US', format: 'CD', totalTracks: 14, status: 'Official', score: 100, disambiguation: null, releaseGroupId: GID })
+  const app = await routeApp(artRoutes, {
+    musicbrainz: {
+      searchReleases: async () => [rel(NOART), rel(NOART2)],
+      getRecording: async () => { throw new Error('unused') },
+      getRelease: async () => { throw new Error('unused') },
+    },
+    listCoverArt: async (kind, id) => {
+      listed.push(`${kind}:${id}`)
+      return kind === 'release-group' ? { releaseId: OTHER, images: [{ imageId: '9', types: ['Front'], front: true, comment: '', pictureType: 3 }] } : null
+    },
+  })
+  const body = (await app.inject({ method: 'POST', url: '/api/art/search', payload: { artist: 'Artist', album: 'Album' } })).json()
+  assert.equal(body.releases.length, 1)
+  assert.equal(body.releases[0].id, NOART)
+  assert.equal(body.releases[0].artFrom, 'release-group')
+  assert.equal(body.releases[0].images[0].thumbUrl, `/api/art/caa?release=${OTHER}&image=9&size=250`)
+  assert.equal(body.releases[0].imageReleaseId, OTHER)
+  assert.deepEqual(listed, [`release:${NOART}`, `release-group:${GID}`, `release:${NOART2}`])
+})
+
+test('POST /api/art/search: a MusicBrainz failure is a 502', async () => {
+  const app = await routeApp(artRoutes, {
+    musicbrainz: {
+      searchReleases: async () => { throw new Error('down') },
+      getRecording: async () => { throw new Error('unused') },
+      getRelease: async () => { throw new Error('unused') },
+    },
+  })
+  const res = await app.inject({ method: 'POST', url: '/api/art/search', payload: { artist: 'A', album: 'B' } })
+  assert.equal(res.statusCode, 502)
+})

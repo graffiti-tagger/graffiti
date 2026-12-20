@@ -109,3 +109,100 @@ export async function addArtForAcceptedRelease(send, trackPaths, release) {
     trackPaths, releaseId: release.id, ...(release.releaseGroupId ? { releaseGroupId: release.releaseGroupId } : {}),
   })
 }
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/**
+ * The release IDs across the album's tracks (tags, one entry per track): the
+ * release most tracks carry (and its release group), how many tracks carry
+ * one, and how many different releases they name.
+ */
+export function releaseIdStatus(tagsList) {
+  const counts = new Map()
+  let releaseGroupId = ''
+  let withId = 0
+  for (const tags of tagsList) {
+    const id = first(tags?.musicbrainz_releaseid)
+    if (!id) continue
+    withId++
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  let releaseId = ''
+  for (const [id, n] of counts) if (!releaseId || n > counts.get(releaseId)) releaseId = id
+  for (const tags of tagsList) {
+    if (first(tags?.musicbrainz_releaseid) === releaseId || !releaseId) releaseGroupId = releaseGroupId || first(tags?.musicbrainz_releasegroupid)
+  }
+  return { releaseId, releaseGroupId, withId, total: tagsList.length, distinct: counts.size }
+}
+
+/**
+ * Why the album's release should be fixed before the Cover Art Archive can
+ * help, or null: no release ID, some tracks without one, tracks naming
+ * different releases, or a release the archive has no art for (known once
+ * the archive answered).
+ */
+export function releaseFixReason(status, archive) {
+  if (!status) return null
+  if (status.withId === 0) return { kind: 'missing', note: 'The tracks have no MusicBrainz release ID, so the Cover Art Archive can\'t be searched by release.' }
+  if (status.distinct > 1) return { kind: 'differ', note: `The tracks name ${status.distinct} different MusicBrainz releases. The art shown is for the release most tracks name.` }
+  if (status.withId < status.total) return { kind: 'partial', note: `${status.total - status.withId} of ${status.total} tracks have no MusicBrainz release ID.` }
+  if (archive && !archive.release) return { kind: 'no-art', note: 'The Cover Art Archive has nothing for the release these tracks name. It may be the wrong release.' }
+  return null
+}
+
+/**
+ * Embeds into one file at a time (embedOne(path) is one POST /api/art/embed),
+ * so the step can show n of N and stop between files. A file that fails is
+ * listed and the rest go on.
+ */
+export async function embedEach(paths, embedOne, { onProgress, cancelled } = {}) {
+  const out = { embedded: [], skipped: [], unreadable: [], failed: [], done: 0, total: paths.length, stopped: false }
+  for (const p of paths) {
+    if (cancelled?.()) break
+    onProgress?.(out.done, paths.length, p)
+    try {
+      const r = await embedOne(p)
+      out.embedded.push(...(r?.embedded ?? []))
+      out.skipped.push(...(r?.skipped ?? []))
+      out.unreadable.push(...(r?.unreadable ?? []))
+    } catch (e) {
+      out.failed.push({ path: p, error: e?.message ?? String(e) })
+    }
+    out.done++
+  }
+  out.stopped = out.done < paths.length
+  onProgress?.(out.done, paths.length, null)
+  return out
+}
+
+/** "Front cover added to 14 tracks · 2 already had one · saved as cover.jpg". */
+export function applySummary(label, r, savedName = null) {
+  return [
+    r.stopped ? `Stopped after ${r.done} of ${r.total}` : null,
+    `${label} added to ${plural(r.embedded.length, 'track')}`,
+    r.skipped.length ? `${r.skipped.length} already had one` : null,
+    r.failed.length ? `${r.failed.length} failed: ${r.failed[0].error}` : null,
+    savedName ? `saved as ${savedName}` : null,
+  ].filter(Boolean).join(' · ')
+}
+
+/** "Found by search: Title, US, 2002, CD. May be a different edition." */
+export function searchedReleaseLabel(r) {
+  const parts = [r.title, r.country, (r.date ?? '').slice(0, 4), r.format].filter(Boolean)
+  const group = r.artFrom === 'release-group' ? ' Art from another release in its release group.' : ''
+  return `Found by search: ${parts.join(', ')}.${group} May be a different edition.`
+}
+
+/** The tags that point the tracks at a release: its release and release group IDs only. */
+export function releaseIdTags(release) {
+  return { musicbrainz_releaseid: release.id, ...(release.releaseGroupId ? { musicbrainz_releasegroupid: release.releaseGroupId } : {}) }
+}
+
+/**
+ * Which apply buttons to show: add (the count of tracks without art, 0 hides
+ * it) and every (only when it would replace some track's art, since
+ * otherwise it does what add does). No action that changes 0 tracks.
+ */
+export function artActions(addable, plan) {
+  return { add: addable, every: !!plan && plan.replace.length > 0 }
+}

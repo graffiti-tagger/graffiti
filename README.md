@@ -243,6 +243,7 @@ curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
 | `POST /api/art/album` `{trackPaths, pictureType?}` | An album's art track by track: which tracks lack it, the different images the others carry, the folder's images, and tracks whose format can't hold the type |
 | `GET /api/art/candidates?releaseId=&releaseGroupId=&group=` | The Cover Art Archive's images for a release; when it has none, the release group's |
 | `GET /api/art/caa?release=&image=&size=` | One Cover Art Archive image |
+| `POST /api/art/search` | Releases found on MusicBrainz by `artist` and `album` (`year` and `trackCount` rank them), each with its Cover Art Archive images or its release group's. Writes nothing |
 | `POST /api/art/fetch-missing` `{trackPaths, releaseId, releaseGroupId?}` | After a match is accepted: the release's front cover into the tracks without one (Settings: "Add cover art when a match is accepted") |
 | `POST /api/art/file` `{folder, data, filename?, mimeType?, replace?}` / `DELETE /api/art/file` `{filePath}` | Save or delete a folder image. Without `filename`, the Folder image name setting is used. An existing file is only replaced with `replace: true` (409 otherwise) |
 
