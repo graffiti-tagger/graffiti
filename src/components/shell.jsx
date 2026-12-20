@@ -1,9 +1,9 @@
-import React from 'react'
 import { Link } from 'react-router-dom'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useAppVersion } from '../hooks/useAppVersion.js'
 import { useEventMarker } from '../hooks/useEventMarker.js'
 import { navItems } from './navItems.js'
+import { useHealthCount } from '../hooks/useHealthCount.js'
 
 export const Marker = ({ tone }) => tone ? (
   <span role="img" aria-label={markerLabel(tone)} title={markerLabel(tone)} style={{
@@ -31,158 +31,82 @@ export const SprayCan = ({ size = 22 }) => (
   </svg>
 )
 
-const DrawerVersion = () => {
-  const version = useAppVersion()
-  if (!version) return null
-  return (
-    <div style={{ fontFamily: 'var(--f-mono)', fontSize: 11, color: 'var(--ink-3)', textAlign: 'center' }}>
-      Graffiti Tagger {version}
-    </div>
-  )
+// Albums with issues, on the Health nav item
+const Badge = ({ count }) => count ? (
+  <>
+    <span aria-hidden="true" style={{
+      minWidth: 18, padding: '0 5px', marginLeft: 7, background: 'var(--yellow)', color: 'oklch(0.15 0 0)',
+      fontSize: 11, fontWeight: 700, lineHeight: '18px', textAlign: 'center', display: 'inline-block',
+    }}>{count}</span>
+    <span className="sr-only">, {count} album{count !== 1 ? 's' : ''} with issues</span>
+  </>
+) : null
+
+// Line icons for the phone tab bar
+const TAB_ICONS = {
+  dashboard: <><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /></>,
+  tree: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2.5" /></>,
+  grid: <><rect x="3" y="4" width="18" height="16" /><path d="M3 9h18M3 14h18M9 4v16" /></>,
+  health: <path d="M2 12h5l2-5 4 10 2-5h7" />,
+  settings: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" /></>,
 }
 
-const NavDrawer = ({ items, onClose, pendingCount, onCommit, onAddMusic }) => {
-  const closeRef = React.useRef(null)
-  React.useEffect(() => {
-    closeRef.current?.focus()
-    const onKey = e => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+// Phone: the main nav as a bottom tab bar. Rendered once by App, below every page.
+export const BottomTabBar = ({ active }) => {
+  const eventMarker = useEventMarker()
+  const healthCount = useHealthCount()
+  const items = navItems(active, eventMarker, healthCount)
   return (
-  <>
-    {/* Backdrop */}
-    <div
-      onClick={onClose}
-      style={{
-        position: 'fixed', inset: 0, zIndex: 200,
-        background: 'oklch(0 0 0 / 0.55)',
-      }}
-    />
-    {/* Drawer panel */}
-    <div role="dialog" aria-modal="true" aria-label="Menu" style={{
-      position: 'fixed', top: 0, left: 0, bottom: 0, width: 260, zIndex: 201,
-      background: 'var(--bg-1)', borderRight: '2px solid var(--line)',
-      display: 'flex', flexDirection: 'column',
+    <nav aria-label="Main" style={{
+      flex: '0 0 auto', display: 'flex', background: 'var(--bg-1)', borderTop: '1.5px solid var(--line)',
+      paddingBottom: 'env(safe-area-inset-bottom)',
     }}>
-      {/* Header */}
-      <div style={{
-        height: 52, padding: '0 16px',
-        display: 'flex', alignItems: 'center', gap: 10,
-        borderBottom: '1.5px solid var(--line)', flex: '0 0 auto',
-      }}>
-        <SprayCan size={20} />
-        <Wordmark size={18} />
-        <span style={{ flex: 1 }} />
-        <button
-          ref={closeRef}
-          className="icon-btn"
-          aria-label="Close menu"
-          onClick={onClose}
-          style={{ color: 'var(--ink-3)', fontSize: 16, padding: '4px 6px' }}
-        >✕</button>
-      </div>
-
-      {/* Nav links */}
-      <nav aria-label="Main" style={{ flex: 1, padding: '8px 0', overflowY: 'auto' }}>
-        {items.map(it => (
-          <Link
-            key={it.id}
-            to={it.path}
-            className="plain"
-            aria-current={it.active ? 'page' : undefined}
-            onClick={onClose}
-            style={{
-              display: 'block',
-              padding: '12px 20px',
-              fontSize: 13, fontWeight: it.active ? 700 : 500,
-              background: it.active ? 'var(--green)' : 'transparent',
-              color: it.active ? 'oklch(0.15 0 0)' : 'var(--ink-2)',
-              borderLeft: it.active ? '3px solid var(--ink)' : '3px solid transparent',
-              cursor: 'pointer',
-              userSelect: 'none',
-            }}
-          >{it.label}<Marker tone={it.marker} /></Link>
-        ))}
-      </nav>
-
-      {/* Footer actions */}
-      <div style={{ padding: '12px 16px', borderTop: '1.5px solid var(--line)', display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <button className="btn primary sm" onClick={() => { onAddMusic(); onClose() }} style={{ width: '100%' }}>
-          + Add Music
-        </button>
-        {pendingCount > 0 && (
-          <button className="btn primary sm" onClick={() => { onCommit(); onClose() }} style={{ width: '100%' }}>
-            COMMIT CHANGES ({pendingCount})
-          </button>
-        )}
-        <DrawerVersion />
-      </div>
-    </div>
-  </>
+      {items.map(it => (
+        <Link key={it.id} to={it.path} className="plain" aria-current={it.active ? 'page' : undefined} style={{
+          flex: 1, minWidth: 0, minHeight: 56, position: 'relative',
+          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3,
+          color: it.active ? 'var(--green)' : 'var(--ink-3)', fontSize: 11, fontWeight: 600, textDecoration: 'none',
+        }}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">{TAB_ICONS[it.id]}</svg>
+          <span>{it.label}<Marker tone={it.marker} /></span>
+          {it.badge && <span style={{ position: 'absolute', top: 5, left: '50%', transform: 'translateX(2px)' }}><Badge count={it.badge} /></span>}
+        </Link>
+      ))}
+    </nav>
   )
 }
 
 export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
   const isMobile = useIsMobile()
-  const [drawerOpen, setDrawerOpen] = React.useState(false)
-  const menuButtonRef = React.useRef(null)
-  const closeDrawer = React.useCallback(() => {
-    setDrawerOpen(false)
-    menuButtonRef.current?.focus()
-  }, [])
   const eventMarker = useEventMarker()
+  const healthCount = useHealthCount()
 
-  const items = navItems(active, eventMarker)
-
+  // Phones: the nav is the bottom tab bar; the top bar keeps + Add (and Commit)
   if (isMobile) {
     return (
-      <>
-        <div style={{
-          height: 52, padding: '0 14px',
-          display: 'flex', alignItems: 'center', gap: 10,
-          background: 'var(--bg-1)',
-          borderBottom: '1.5px solid var(--line)',
-          flex: '0 0 auto',
-        }}>
-          {/* Hamburger */}
-          <button
-            ref={menuButtonRef}
-            className="icon-btn"
-            aria-label={pendingCount > 0 ? `Menu, ${pendingCount} pending changes` : 'Menu'}
-            aria-expanded={drawerOpen}
-            onClick={() => setDrawerOpen(true)}
-            style={{
-              position: 'relative',
-              color: 'var(--ink)', fontSize: 20, padding: '4px 6px',
-            }}
-          >
-            <span aria-hidden="true">☰</span>
-            {pendingCount > 0 && (
-              <span style={{
-                position: 'absolute', top: 2, right: 0,
-                width: 8, height: 8, borderRadius: '50%',
-                background: 'var(--pink)', border: '1.5px solid var(--bg-1)',
-              }} />
-            )}
+      <div style={{
+        height: 52, padding: '0 14px',
+        display: 'flex', alignItems: 'center', gap: 10,
+        background: 'var(--bg-1)',
+        borderBottom: '1.5px solid var(--line)',
+        flex: '0 0 auto',
+      }}>
+        <SprayCan size={20} />
+        <Wordmark size={17} />
+        <span style={{ flex: 1 }} />
+        {pendingCount > 0 && (
+          <button className="btn sm" onClick={onCommit} style={{ fontSize: 12, padding: '4px 10px' }}>
+            Commit ({pendingCount})
           </button>
-          <SprayCan size={20} />
-          <Wordmark size={17} />
-          <span style={{ flex: 1 }} />
-          <button className="btn primary sm" onClick={onAddMusic} aria-label="Add music" style={{ fontSize: 12, padding: '4px 12px' }}>
-            + Add
-          </button>
-        </div>
-        {drawerOpen && (
-          <NavDrawer
-            items={items}
-            onClose={closeDrawer}
-            pendingCount={pendingCount} onCommit={onCommit} onAddMusic={onAddMusic}
-          />
         )}
-      </>
+        <button className="btn primary sm" onClick={onAddMusic} aria-label="Add music" style={{ fontSize: 12, padding: '4px 12px' }}>
+          + Add
+        </button>
+      </div>
     )
   }
+
+  const items = navItems(active, eventMarker, healthCount)
 
   return (
     <div style={{
@@ -208,7 +132,7 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
             border: it.active ? "1.5px solid var(--ink)" : "1.5px solid transparent",
             boxShadow: it.active ? "2px 2px 0 var(--pink)" : "none",
             cursor: "pointer",
-          }}>{it.label}<Marker tone={it.marker} /></Link>
+          }}>{it.label}<Badge count={it.badge} /><Marker tone={it.marker} /></Link>
         ))}
       </nav>
       <div style={{ flex: 1 }} />

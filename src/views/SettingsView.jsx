@@ -1,5 +1,5 @@
 import React from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar, Marker } from '../components/shell.jsx'
 import { FileBrowser } from '../components/FileBrowser.jsx'
 import { PATH_PLACEHOLDER_TAGS, TAG_GROUPS, TAGS_BY_GROUP, TAG_BY_KEY, useTagSchemaVersion, refreshTagSchema } from '../data/tags.js'
@@ -9,12 +9,12 @@ import { canMergeFrom, hasMappedKeys } from './tagMapping.js'
 import SameTagDialog from '../components/SameTagDialog.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useEventMarker } from '../hooks/useEventMarker.js'
+import { useAppVersion } from '../hooks/useAppVersion.js'
 import { previewPath } from './pathPreview.js'
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
-import { readSSEStream } from '../components/ProcessPanel.jsx'
 import { toast } from '../components/Toast.jsx'
 import CancelJobButton from '../components/CancelJobButton.jsx'
-import { getJob, cancelledText } from '../components/jobs.js'
+import { cancelledText } from '../components/jobs.js'
 import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
 
 // Gives controls inside a SettingRow the row's label as their accessible name.
@@ -273,12 +273,15 @@ const SettingsView = ({ onAddMusic }) => {
   useTagSchemaVersion()
   const isMobile = useIsMobile()
   const navigate = useNavigate()
+  const location = useLocation()
   const eventMarker = useEventMarker()
+  const appVersion = useAppVersion()
   const [config, setConfig] = React.useState(null)
   const [saveState, setSaveState] = React.useState("idle") // idle | saving | saved | error
   const [saveError, setSaveError] = React.useState(null)
-  const [section, setSection] = React.useState("folders")
-  const [mobileShowContent, setMobileShowContent] = React.useState(false)
+  // Another page can open a section: navigate('/settings', { state: { section: 'tags' } })
+  const [section, setSection] = React.useState(() => location.state?.section ?? "folders")
+  const [mobileShowContent, setMobileShowContent] = React.useState(() => Boolean(location.state?.section))
 
   const userChanged = React.useRef(false)
   const saveTimer = React.useRef(null)
@@ -400,11 +403,8 @@ const SettingsView = ({ onAddMusic }) => {
   const [toolStatus, setToolStatus] = React.useState(null)
   const recheckTimer = React.useRef(null)
   const [recomputingHealth, setRecomputingHealth] = React.useState(false)
-  const [removeIgnoredRunning, setRemoveIgnoredRunning] = React.useState(false)
   // "Same tag as…": { from } to merge a tag, { reset } to undo
   const [sameTag, setSameTag] = React.useState(null)
-  const [removeIgnoredResult, setRemoveIgnoredResult] = React.useState(null)
-  const [removeIgnoredJob, setRemoveIgnoredJob] = React.useState(null)
   const tagSettingsChanged = React.useRef(false)
 
   const recheckTools = React.useCallback(() => {
@@ -513,6 +513,10 @@ const SettingsView = ({ onAddMusic }) => {
                 </button>
               ))}
             </div>
+            {/* Phones have no status bar; the version shows here */}
+            {isMobile && appVersion && (
+              <div style={{ padding: "14px 20px", fontFamily: "var(--f-mono)", fontSize: 11, color: "var(--ink-3)" }}>Graffiti Tagger {appVersion}</div>
+            )}
           </div>
         )}
 
@@ -837,66 +841,10 @@ const SettingsView = ({ onAddMusic }) => {
                 )
               })}
 
-              {/* Remove ignored tags */}
-              {(() => {
-                const ts = config.tagSettings ?? {}
-                const ignoredCount = Object.values(ts).filter(v => v === 'ignored').length
-                if (ignoredCount === 0) return null
-                return (
-                  <div style={{ marginTop: 8, padding: "12px 16px", background: "color-mix(in oklch, var(--yellow) 6%, transparent)", border: "1.5px solid var(--line)", display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
-                    <span style={{ color: "var(--yellow)", fontSize: 14, flexShrink: 0 }}>⚠</span>
-                    <span style={{ fontSize: 13, flex: 1 }}>
-                      {ignoredCount} tag{ignoredCount !== 1 ? 's' : ''} set to Ignored
-                    </span>
-                    <button
-                      className="btn"
-                      onClick={async () => {
-                        setRemoveIgnoredRunning(true)
-                        setRemoveIgnoredResult(null)
-                        try {
-                          const r = await fetch('/api/library/remove-ignored-tags', { method: 'POST' })
-                          if (!r.ok) {
-                            const d = await r.json().catch(() => ({}))
-                            throw new Error(d.error ?? `Request failed (${r.status})`)
-                          }
-                          let lastData = null
-                          const id = r.headers.get('X-Job-Id')
-                          if ((r.headers.get('Content-Type') ?? '').includes('text/event-stream')) {
-                            setRemoveIgnoredJob(id)
-                            for await (const event of readSSEStream(r)) lastData = event
-                          } else {
-                            // No ignored tags configured: plain JSON, nothing processed
-                            lastData = { total: 0 }
-                          }
-                          const job = id ? await getJob(id).catch(() => null) : null
-                          if (job?.status === 'cancelled') setRemoveIgnoredResult({ cancelled: cancelledText(job) })
-                          else setRemoveIgnoredResult({ ok: true, total: lastData?.total ?? '?' })
-                          window.dispatchEvent(new CustomEvent('gt:library-refresh'))
-                        } catch (e) {
-                          setRemoveIgnoredResult({ error: e.message })
-                        } finally {
-                          setRemoveIgnoredJob(null)
-                          setRemoveIgnoredRunning(false)
-                        }
-                      }}
-                      disabled={removeIgnoredRunning}
-                      style={{ flexShrink: 0 }}
-                    >
-                      {removeIgnoredRunning ? "Removing…" : "Remove Ignored Tags from Library"}
-                    </button>
-                    {removeIgnoredRunning && removeIgnoredJob && <CancelJobButton key={removeIgnoredJob} jobId={removeIgnoredJob} className="btn" />}
-                    {removeIgnoredResult && (
-                      <span style={{ fontSize: 12, flexShrink: 0, color: removeIgnoredResult.error ? "var(--pink)" : removeIgnoredResult.cancelled ? "var(--yellow)" : "var(--green)" }}>
-                        {removeIgnoredResult.error
-                          ? `Error: ${removeIgnoredResult.error}`
-                          : removeIgnoredResult.cancelled
-                          ? removeIgnoredResult.cancelled
-                          : `Done — ${removeIgnoredResult.total} files processed`}
-                      </span>
-                    )}
-                  </div>
-                )
-              })()}
+              {/* Removing ignored tags from files is a Health tool */}
+              <div style={{ marginTop: 8, fontSize: 12, color: "var(--ink-3)" }}>
+                To delete tags set to Ignored from your files, use Remove ignored tags in <Link to="/health">Health → Tools</Link>.
+              </div>
 
               <div style={{ height: 40 }} />
             </div>
