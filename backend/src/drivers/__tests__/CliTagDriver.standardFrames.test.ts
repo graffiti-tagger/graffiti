@@ -258,6 +258,79 @@ describe('MP3 — standard ID3 frames', () => {
     assert.equal(after.tracktotal, '12')
   })
 
+  // TRCK and TPOS hold "n/total". ID3 has no form for a total with no number,
+  // so that is written as 0/N, as M4A stores it, and 0 reads as no number.
+  test('track and disc totals are kept apart from their numbers', async t => {
+    if (!(await have(BINS.ffmpeg, BINS.ffprobe))) { t.skip('ffmpeg and ffprobe required'); return }
+    const fresh = async (tags: Record<string, string>) => {
+      const f = file('.mp3')
+      await makeSilentMp3(f)
+      if (Object.keys(tags).length) await driver.writeTags(f, tags)
+      return f
+    }
+    // TRCK and TPOS as the frame parser reads them, checked against ffprobe
+    const frames = async (f: string) => {
+      const all = await id3Frames(f)
+      const text = (id: string) => { const fr = all.find(x => x.id === id); return fr ? textOf(fr) : undefined }
+      const probe = await ffprobeTags(f)
+      assert.equal(probe.track, text('TRCK'), 'ffprobe track')
+      assert.equal(probe.disc, text('TPOS'), 'ffprobe disc')
+      return { TRCK: text('TRCK'), TPOS: text('TPOS') }
+    }
+    const numbers = async (f: string) => {
+      const tags = await driver.readTags(f)
+      return { tracknumber: tags.tracknumber, tracktotal: tags.tracktotal, discnumber: tags.discnumber, disctotal: tags.disctotal }
+    }
+    const full = { tracknumber: '3', tracktotal: '12', discnumber: '1', disctotal: '2' }
+    const totalsOnly = { tracknumber: undefined, tracktotal: '12', discnumber: undefined, disctotal: '2' }
+
+    // Writing only a total keeps the number already in the file
+    let f = await fresh({ tracknumber: '3', discnumber: '1' })
+    await driver.writeTags(f, { tracktotal: '12', disctotal: '2' })
+    assert.deepEqual(await frames(f), { TRCK: '3/12', TPOS: '1/2' })
+
+    // Writing only a total to a file with no number writes 0/N
+    f = await fresh({})
+    await driver.writeTags(f, { tracktotal: '12', disctotal: '2' })
+    assert.deepEqual(await frames(f), { TRCK: '0/12', TPOS: '0/2' })
+    assert.deepEqual(await numbers(f), totalsOnly)
+
+    // Removing the number keeps the total
+    f = await fresh(full)
+    await driver.removeTags(f, ['tracknumber', 'discnumber'])
+    assert.deepEqual(await frames(f), { TRCK: '0/12', TPOS: '0/2' })
+    assert.deepEqual(await numbers(f), totalsOnly)
+
+    // Writing an empty number is a removal too
+    f = await fresh(full)
+    await driver.writeTags(f, { tracknumber: '', discnumber: '' })
+    assert.deepEqual(await frames(f), { TRCK: '0/12', TPOS: '0/2' })
+
+    // Removing the total keeps the number
+    f = await fresh(full)
+    await driver.removeTags(f, ['tracktotal', 'disctotal'])
+    assert.deepEqual(await frames(f), { TRCK: '3', TPOS: '1' })
+    assert.deepEqual(await numbers(f), { tracknumber: '3', tracktotal: undefined, discnumber: '1', disctotal: undefined })
+
+    // Removing both removes the frame
+    f = await fresh(full)
+    await driver.removeTags(f, ['tracknumber', 'tracktotal', 'discnumber', 'disctotal'])
+    assert.deepEqual(await frames(f), { TRCK: undefined, TPOS: undefined })
+    f = await fresh(full)
+    await driver.writeTags(f, { tracknumber: '', tracktotal: '', discnumber: '', disctotal: '' })
+    assert.deepEqual(await frames(f), { TRCK: undefined, TPOS: undefined })
+
+    // Removing the total from a 0/N frame leaves no frame
+    f = await fresh({ tracktotal: '12', disctotal: '2' })
+    await driver.removeTags(f, ['tracktotal', 'disctotal'])
+    assert.deepEqual(await frames(f), { TRCK: undefined, TPOS: undefined })
+
+    // A new number replaces the 0
+    f = await fresh({ tracktotal: '12' })
+    await driver.writeTags(f, { tracknumber: '5' })
+    assert.deepEqual((await frames(f)).TRCK, '5/12')
+  })
+
   test('producer, engineer and mixer go to TIPL; performer to TMCL', async t => {
     if (!(await have(BINS.ffmpeg))) { t.skip('ffmpeg required'); return }
     const f = file('.mp3')
