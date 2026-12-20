@@ -5,8 +5,9 @@ import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from
 import { formatKeysOf, getMappingRows, keyTablesFromRows, mergedInto } from './tagMappings.js'
 import { ensureEventTable } from './eventLog.js'
 import { withProbe, type ProbeId, type ProbeRecord } from './pipeline/integrityChecks.js'
-import { ALBUM_ARTIST_SQL, ALBUM_CHECK_COLUMNS, ALBUM_TITLE_SQL, albumCheckFailsSql, albumIdentity, albumCheckSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthContext, type HealthPolicy, type IssueKind } from './pipeline/health.js'
-import { DUPLICATE_TRACKS, duplicateKeys, duplicateSets } from './pipeline/duplicates.js'
+import { ALBUM_ARTIST_SQL, ALBUM_CHECK_COLUMNS, ALBUM_TITLE_SQL, albumCheckFailsSql, albumHealth, albumIdentity, albumCheckSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthContext, type HealthPolicy, type IssueKind } from './pipeline/health.js'
+import { duplicateKeys } from './pipeline/duplicates.js'
+import { releaseFactsOf } from './pipeline/releaseTracks.js'
 import { albumSqlContext, ensureHealthIgnores, loadHealthIgnores, moveTrackIgnores, trackIgnores } from './healthIgnores.js'
 import fs from 'fs'
 import os from 'os'
@@ -131,6 +132,11 @@ function migrate(db: Database.Database): void {
     db.exec(`ALTER TABLE tracks ADD COLUMN dup_audio_key TEXT`)
   } catch { /* already exist */ }
   fillDuplicateKeys(db)
+  // What a track says about its release, for the missing and surplus tracks checks (pipeline/releaseTracks.ts)
+  try {
+    db.exec(`ALTER TABLE tracks ADD COLUMN release_facts TEXT`)
+    fillReleaseFacts(db)
+  } catch { /* already exists */ }
   fillGridColumns(db)
   rereadTagsOnce(db)
 }
@@ -193,25 +199,27 @@ export interface TrackRow {
   dup_number_key?: string | null
   dup_name_key?: string | null
   dup_audio_key?: string | null
+  /** Written by upsertTrack: releaseFactsOf (pipeline/releaseTracks.ts). */
+  release_facts?: string | null
 }
 
 /** Writes a track's row. integrity_json left out (or null) keeps the stored probe results. */
 export function upsertTrack(
   db: Database.Database,
-  track: Omit<TrackRow, 'id' | 'scanned_at' | 'grid_text' | 'grid_fold' | 'album_gain' | 'dup_number_key' | 'dup_name_key' | 'dup_audio_key'>
+  track: Omit<TrackRow, 'id' | 'scanned_at' | 'grid_text' | 'grid_fold' | 'album_gain' | 'dup_number_key' | 'dup_name_key' | 'dup_audio_key' | 'release_facts'>
 ): void {
   db.prepare(`
     INSERT INTO tracks
       (path, format, file_size, file_mtime, file_birthtime, title, artist, albumartist,
        album, tracknumber, discnumber, date, genre, duration, tags_json,
        health_score, has_cover_art, picture_types, has_folder_cover, album_gain, grid_text, grid_fold, integrity_json, first_seen,
-       dup_number_key, dup_name_key, dup_audio_key)
+       dup_number_key, dup_name_key, dup_audio_key, release_facts)
     VALUES
       (@path, @format, @file_size, @file_mtime, @file_birthtime, @title, @artist, @albumartist,
        @album, @tracknumber, @discnumber, @date, @genre, @duration, @tags_json,
        @health_score, @has_cover_art, @picture_types, @has_folder_cover, @album_gain, @grid_text, @grid_fold, @integrity_json,
        COALESCE(@first_seen, unixepoch()),
-       @dup_number_key, @dup_name_key, @dup_audio_key)
+       @dup_number_key, @dup_name_key, @dup_audio_key, @release_facts)
     ON CONFLICT(path) DO UPDATE SET
       format         = excluded.format,
       file_size      = excluded.file_size,
@@ -239,8 +247,9 @@ export function upsertTrack(
       dup_number_key = excluded.dup_number_key,
       dup_name_key   = excluded.dup_name_key,
       dup_audio_key  = excluded.dup_audio_key,
+      release_facts  = excluded.release_facts,
       scanned_at     = unixepoch()
-  `).run({ picture_types: null, has_folder_cover: null, integrity_json: null, first_seen: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track), ...duplicateKeys(track) })
+  `).run({ picture_types: null, has_folder_cover: null, integrity_json: null, first_seen: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track), ...duplicateKeys(track), release_facts: releaseFactsOf(track) })
   listFileTags(db, track.tags_json)
 }
 
@@ -863,14 +872,14 @@ export function getUnhealthyAlbums(db: Database.Database, policy: HealthPolicy, 
   return albums.map(row => {
     const a = Object.fromEntries(Object.entries(row).filter(([k]) => !k.startsWith('album_check_'))) as Omit<UnhealthyAlbum, 'issues'>
     const byCheck = counts.get(keyOf(a.albumartist, a.album)) ?? new Map()
-    albumChecks.forEach((id, i) => {
-      if (!row[`album_check_${i}`]) return
-      // Duplicates count the copies; other album checks the whole album
-      const count = id === DUPLICATE_TRACKS
-        ? duplicateSets(tracksOf.get(keyOf(a.albumartist, a.album)) ?? []).reduce((n, s) => n + s.paths.length, 0)
-        : a.n_tracks
-      byCheck.set(id, { kind: id, count })
-    })
+    // Album checks count the tracks they concern (duplicates: the copies;
+    // surplus: the extra files), else the whole album
+    const failing = albumChecks.filter((_, i) => row[`album_check_${i}`])
+    if (failing.length) {
+      const albumTracks = tracksOf.get(keyOf(a.albumartist, a.album)) ?? []
+      const found = albumHealth(albumTracks, policy, ignores.albums.get(keyOf(a.albumartist, a.album)), ignores.tracks).issues
+      for (const id of failing) byCheck.set(id, { kind: id, count: found.find(x => x.key === id)?.tracks ?? a.n_tracks })
+    }
     const issues = [...byCheck].map(([key, c]) => ({ key, kind: c.kind, ...issueLabel({ kind: c.kind, key }), count: c.count })).sort((x, y) => y.count - x.count)
     return { ...a, issues }
   })
@@ -1035,6 +1044,13 @@ function fillDuplicateKeys(db: Database.Database): void {
   if (rows.length === 0) return
   const update = db.prepare('UPDATE tracks SET dup_number_key = @dup_number_key, dup_name_key = @dup_name_key, dup_audio_key = @dup_audio_key WHERE id = @id')
   db.transaction(() => { for (const row of rows) update.run({ id: row.id, ...duplicateKeys(row) }) })()
+}
+
+/** Writes release_facts for tracks indexed before it existed. */
+function fillReleaseFacts(db: Database.Database): void {
+  const rows = db.prepare('SELECT id, tracknumber, discnumber, tags_json FROM tracks').all() as TrackRow[]
+  const update = db.prepare('UPDATE tracks SET release_facts = ? WHERE id = ?')
+  db.transaction(() => { for (const row of rows) update.run(releaseFactsOf(row), row.id) })()
 }
 
 /** Writes grid_text and grid_fold for tracks indexed before they existed. */

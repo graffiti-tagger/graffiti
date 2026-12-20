@@ -8,7 +8,7 @@ import { deleteLibraryFiles } from '../libraryDelete.js'
 import { libraryArtists, artistAlbums, albumTracks, artistFiles, searchTree } from '../libraryTree.js'
 import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
-import { ALBUM_GAIN_DIFFERS, albumGainOf, albumIdentity, healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, storedTrackHealth } from '../pipeline/health.js'
+import { ALBUM_GAIN_DIFFERS, albumGainOf, albumHealth, albumIdentity, healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, storedTrackHealth } from '../pipeline/health.js'
 import { albumGainExplanation } from '../pipeline/replaygain.js'
 import { fixGroups, issueActions, issueFix, issueHint } from '../pipeline/healthFixes.js'
 import { duplicateDetails, resolveDuplicates, ResolveRefused } from '../pipeline/resolveDuplicates.js'
@@ -20,6 +20,7 @@ import type { CoreDeps } from './types.js'
 import { conflictReply, isRunning } from './sse.js'
 import { noBodyIsEmpty, object, digits, optionalPathList, pathList, pathString, requiredString, MAX_PATHS } from './schemas.js'
 import { ignoreIssue, ignoreNotes, unignoreIssue } from '../pipeline/ignoreIssues.js'
+import { moveSurplus } from '../pipeline/surplusTracks.js'
 import { loadHealthIgnores } from '../healthIgnores.js'
 
 export interface LibraryRouteDeps extends CoreDeps {
@@ -379,6 +380,14 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     const tracks = rows.flatMap(row => storedTrackHealth(row, policy, ignores.tracks.get(row.path)).issues
       .filter(i => i.detail !== undefined)
       .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), detail: i.detail, actions: issueActions(i) })))
+    // Album checks about some files (surplus tracks): each file, with what makes it so
+    const byAlbum = new Map<string, typeof rows>()
+    for (const row of rows) byAlbum.set(albumIdentity(row), [...(byAlbum.get(albumIdentity(row)) ?? []), row])
+    for (const [identity, albumRows] of byAlbum) {
+      for (const issue of albumHealth(albumRows, policy, ignores.albums.get(identity), ignores.tracks).issues) {
+        for (const f of issue.files ?? []) tracks.push({ path: f.path, key: issue.key, ...issueLabel(issue), detail: f.detail, actions: issueActions(issue) })
+      }
+    }
     // The art step needs a release ID for the Cover Art Archive
     const hasReleaseId = rows.some(row => {
       const ids = fileIdentifiers(JSON.parse(row.tags_json || '{}'))
@@ -406,6 +415,28 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   app.post<{ Body: { paths: string[]; key: string; reason?: string | null } }>('/api/library/health-ignores', {
     schema: { body: ignoreBody },
   }, async req => ignoreIssue(deps.db(), healthPolicy(await deps.config()), req.body))
+
+  // Moves surplus tracks out to the holding folder, once the user confirmed
+  // the list. Each must be one the surplus check names now.
+  app.post<{ Body: { paths: string[]; confirmed: true } }>('/api/library/surplus/move', {
+    schema: { body: object({ paths: pathList, confirmed: { type: 'boolean', const: true } }, ['paths', 'confirmed']) },
+  }, async (req, reply) => {
+    await deps.guardPaths(req.body.paths)
+    const config = await deps.config()
+    const readError = refuseOnConfigReadError(config, 'Moving surplus tracks')
+    if (readError) { reply.code(500); return { error: readError } }
+    let result
+    try {
+      result = await moveSurplus(deps.db(), config, healthPolicy(config), req.body.paths)
+    } catch (err) {
+      if (!(err instanceof ResolveRefused)) throw err
+      reply.code(400); return { error: err.message }
+    }
+    for (const m of result.moved) deps.log.info('library', 'Moved a surplus track to the holding folder', { path: m.to, details: { from: m.path } })
+    for (const e of result.errors) deps.log.error('library', `Surplus track not moved: ${e.error}`, { path: e.path })
+    if (result.errors.length && !result.moved.length) { reply.code(500); return { error: result.errors[0].error, ...result } }
+    return result
+  })
 
   app.post<{ Body: { paths: string[]; key: string } }>('/api/library/health-ignores/remove', {
     schema: { body: object({ paths: pathList, key: requiredString }, ['paths', 'key']) },

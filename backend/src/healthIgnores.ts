@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3'
-import { healthContext, registerHealthSql, type HealthContext, type HealthIgnores, type HealthPolicy, type IgnoredIssues } from './pipeline/health.js'
+import { PER_FILE_ALBUM_CHECKS, healthContext, registerHealthSql, type HealthContext, type HealthIgnores, type HealthPolicy, type IgnoredIssues } from './pipeline/health.js'
 
 // Health issues the user chose to ignore, one row per issue instance:
 // - track: a track (its path) and a check. The path follows the track when
@@ -76,7 +76,8 @@ export function trackIgnores(db: Database.Database, path: string): IgnoredIssues
 /** The health context for album SQL on this connection: the policy and the album ignores. */
 export function albumSqlContext(db: Database.Database, policy: HealthPolicy): HealthContext {
   registerHealthSql(db)
-  return healthContext(policy, byTarget(listIgnores(db, 'album')))
+  const fileIgnores = listIgnores(db, 'track').filter(r => PER_FILE_ALBUM_CHECKS.includes(r.key))
+  return healthContext(policy, byTarget(listIgnores(db, 'album')), byTarget(fileIgnores))
 }
 
 /** Adds or replaces ignores (one per scope, target and key). */

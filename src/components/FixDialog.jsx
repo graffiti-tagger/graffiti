@@ -9,7 +9,8 @@ import DuplicatesDialog from './DuplicatesDialog.jsx'
 import { artTargets } from '../views/library/coverArt.js'
 import { spectrogramUrl } from '../data/health.js'
 import { SEVERITY_WORD } from './integrityRuns.js'
-import { ACTION_LABEL, FIX_INFO, RELEASE_ID_KEYS, groupButtons, loadFixes, runFixAction } from './healthFixes.js'
+import { ACTION_LABEL, FIX_INFO, RELEASE_ID_KEYS, groupButtons, loadFixes, moveSurplusOut, runFixAction, surplusFiles } from './healthFixes.js'
+import { ignoreIssue } from '../data/health.js'
 import { jobClient } from '../lib/jobClient.js'
 import { BusyOverlay, JobBar } from './JobProgress.jsx'
 import { replayGainTag } from './replayGainJob.js'
@@ -60,8 +61,42 @@ function FileHit({ hit }) {
   )
 }
 
+// A surplus file: what makes it surplus, and the user's choice for it
+function SurplusFile({ file, onChanged, onRetag }) {
+  const [busy, setBusy] = React.useState(false)
+  const run = async fn => {
+    setBusy(true)
+    try { await fn() } catch (e) { toast(`${fileName(file.path)}: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 }) } finally { setBusy(false) }
+  }
+  const keep = () => run(async () => {
+    await ignoreIssue(sendJSON, [file.path], file.key, null)
+    toast(`Kept ${fileName(file.path)}`, { tone: 'success' })
+    onChanged()
+  })
+  const moveOut = () => run(async () => {
+    const r = await moveSurplusOut(sendJSON, [file.path], msg => window.confirm(msg))
+    if (!r) return
+    if (r.moved.length) toast(`Moved ${fileName(file.path)} to the holding folder`, { tone: 'success' })
+    if (r.errors.length) toast(`${fileName(file.path)}: ${r.errors[0].error}`, { tone: 'error', timeout: 8000 })
+    onChanged()
+  })
+  return (
+    <li style={{ fontSize: 11, padding: '4px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <span>
+        <span className="mono" style={{ color: 'var(--ink-3)', overflowWrap: 'anywhere' }}>{fileName(file.path)}</span>
+        {' · '}{file.detail}
+      </span>
+      <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <button type="button" className="btn sm" disabled={busy} onClick={keep}>{ACTION_LABEL.keep_surplus}</button>
+        <button type="button" className="btn sm" disabled={busy} onClick={moveOut}>{ACTION_LABEL.move_surplus}</button>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => onRetag(file.path)}>{ACTION_LABEL.retag_surplus}</button>
+      </span>
+    </li>
+  )
+}
+
 // One fix: the issues it addresses, what it does, and its buttons
-function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActions, paths, onIgnored }) {
+function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActions, paths, onIgnored, surplus, onRetag }) {
   const info = FIX_INFO[group.fix] ?? { title: group.fix, text: '' }
   const buttons = groupButtons(group)
   return (
@@ -82,6 +117,7 @@ function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActi
         })}
       </ul>
       {hits.length > 0 && <ul style={{ listStyle: 'none', margin: 0, padding: '0 0 0 18px' }}>{hits.map(h => <FileHit key={`${h.path}\u0000${h.key}`} hit={h} />)}</ul>}
+      {surplus?.length > 0 && <ul aria-label="Surplus files" style={{ listStyle: 'none', margin: 0, padding: '0 0 0 18px' }}>{surplus.map(f => <SurplusFile key={f.path} file={f} onChanged={onIgnored} onRetag={onRetag} />)}</ul>}
       <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{info.text}</div>
       {group.note && <div role="note" style={{ fontSize: 12, color: 'var(--yellow)' }}>{group.note}</div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -128,6 +164,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
   const [busyJob, setBusyJob] = React.useState(null) // its job, for progress
   const [done, setDone] = React.useState({}) // fix → what was done
   const [activePaths, setActivePaths] = React.useState(new Set(paths))
+  const [retag, setRetag] = React.useState(null) // a surplus file to pick a release for
 
   const load = React.useCallback(() => {
     setLoadError(null)
@@ -203,7 +240,8 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
           {data.fixes.map(group => (
             <FixGroup key={group.fix} group={group} issues={issues} busy={busy === group.fix || (group.fix === 'replaygain' && rgElsewhere)} job={busy === group.fix ? busyJob : null} done={done[group.fix]}
               hits={group.fix === 'file' ? data.tracks.filter(t => group.keys.includes(t.key)) : []}
-              disabledActions={disabledActions} onAction={onAction} paths={paths} onIgnored={changed} />
+              disabledActions={disabledActions} onAction={onAction} paths={paths} onIgnored={changed}
+              surplus={group.fix === 'surplus' ? surplusFiles(group, data.tracks) : null} onRetag={setRetag} />
           ))}
         </>
       )}
@@ -294,6 +332,11 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
           } : {})}
           onClose={() => setOpened(null)}
           onApplied={() => { if (opened === 'find_release' && artGroup) setDone(d => ({ ...d, art: 'Release ID written' })); changed() }} />
+      )}
+      {retag && (
+        <LibraryReleaseDialog paths={[retag]} artist={artist} album={albumName}
+          onClose={() => setRetag(null)}
+          onApplied={() => { setRetag(null); changed() }} />
       )}
     </div>
   )

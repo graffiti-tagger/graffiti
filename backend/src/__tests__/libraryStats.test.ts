@@ -117,7 +117,8 @@ function seedMixed(db: Db, size = 400, blanks = true) {
   }
 }
 
-const P = healthPolicy({})
+// The random track numbers ("2/9") would flag missing tracks; these tests are about the track scores
+const P = healthPolicy({ healthChecks: { album: { missing_tracks: { enabled: false }, surplus_tracks: { enabled: false } } } })
 
 describe('getLibraryStats', () => {
   let db: Db

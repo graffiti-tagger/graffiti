@@ -93,3 +93,15 @@ test('musicBrainzCanFix: only albums with an issue a lookup fills', () => {
   assert.equal(musicBrainzCanFix([gain, tag('date')]), true)
   assert.equal(musicBrainzCanFix([]), false)
 })
+
+test('surplus: keep it, move it out or retag it; missing: information only', () => {
+  const surplus = { kind: 'surplus_tracks', key: 'surplus_tracks' }
+  const missing = { kind: 'missing_tracks', key: 'missing_tracks' }
+  assert.equal(issueFix(surplus), 'surplus')
+  assert.deepEqual(issueActions(surplus), ['keep_surplus', 'move_surplus', 'retag_surplus'])
+  assert.equal(issueFix(missing), 'missing')
+  assert.deepEqual(issueActions(missing), [])
+  assert.doesNotMatch(issueHint(surplus), /mistake|wrong|remove/i)
+  assert.deepEqual(fixGroups([missing, surplus, { kind: 'missing_tag', key: 'date' }], { hasReleaseId: true }).map(g => g.fix), ['surplus', 'musicbrainz', 'missing'])
+  assert.equal(musicBrainzCanFix([surplus, missing]), false)
+})

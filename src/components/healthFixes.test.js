@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ACTION_LABEL, FIX_INFO, directFix, fixButtonLabel, groupButtons, loadFixes, musicBrainzCanFix, recheckTarget, runFixAction,
+  surplusFiles, moveSurplusOut,
 } from './healthFixes.js'
 
 // Issues and groups as POST /api/library/health-issues sends them (healthFixes.ts)
@@ -147,4 +148,24 @@ test('ignored issues decide no fix', () => {
   assert.equal(fixButtonLabel([gain, date]), 'Run ReplayGain')
   assert.equal(musicBrainzCanFix([gain, date]), false)
   assert.equal(directFix([date]), null)
+})
+
+test('surplus files: each with its own choices; moving out only once confirmed', async () => {
+  const group = { fix: 'surplus', keys: ['surplus_tracks'], actions: ['keep_surplus', 'move_surplus', 'retag_surplus'] }
+  assert.deepEqual(groupButtons(group), [], 'the choices are per file')
+  const tracks = [
+    { path: '/a/2.flac', key: 'surplus_tracks', detail: 'From the 2003 5-track release' },
+    { path: '/a/1.flac', key: 'decode', detail: 'x' },
+  ]
+  assert.deepEqual(surplusFiles(group, tracks).map(f => f.path), ['/a/2.flac'])
+  assert.equal(ACTION_LABEL.keep_surplus, 'Keep it')
+  assert.ok(FIX_INFO.missing.text)
+
+  const calls = []
+  const send = async (url, method, body) => { calls.push([url, method, body]); return { moved: [{ path: '/a/2.flac', to: '/h/a/2.flac' }], errors: [] } }
+  assert.equal(await moveSurplusOut(send, ['/a/2.flac'], () => false), null, 'not confirmed: nothing sent')
+  assert.deepEqual(calls, [])
+  const r = await moveSurplusOut(send, ['/a/2.flac'], () => true)
+  assert.deepEqual(r.moved, [{ path: '/a/2.flac', to: '/h/a/2.flac' }])
+  assert.deepEqual(calls, [['/api/library/surplus/move', 'POST', { paths: ['/a/2.flac'], confirmed: true }]])
 })

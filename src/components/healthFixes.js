@@ -28,6 +28,14 @@ export const FIX_INFO = {
     title: 'Duplicates',
     text: 'Compare the copies side by side and pick the one to keep. The others are moved to the holding folder, or deleted, only after you confirm the list.',
   },
+  surplus: {
+    title: 'Surplus tracks',
+    text: 'Files beyond the release the other files agree on. They may be bonus tracks you want: for each, keep it, move it to the holding folder, or retag it with its own release.',
+  },
+  missing: {
+    title: 'Missing tracks',
+    text: 'Track numbers of the release with no file, from the totals in the tags. For information: ignore it if you don\'t want them.',
+  },
   file: {
     title: 'Files',
     text: 'No tag fixes these: they are about the audio files. Re-check after replacing a file, or to confirm a hit.',
@@ -46,10 +54,13 @@ export const ACTION_LABEL = {
   review_match: 'Review the match…',
   open_library: 'Open in Library',
   review_duplicates: 'Compare copies…',
+  keep_surplus: 'Keep it',
+  move_surplus: 'Move out…',
+  retag_surplus: 'Retag…',
 }
 
 // Shown per file, not as a button of the group
-const FILE_ROW_ACTIONS = new Set(['spectrogram'])
+const FILE_ROW_ACTIONS = new Set(['spectrogram', 'keep_surplus', 'move_surplus', 'retag_surplus'])
 
 /** The group's buttons, the main one first. */
 export const groupButtons = group => (group?.actions ?? []).filter(a => !FILE_ROW_ACTIONS.has(a))
@@ -127,4 +138,17 @@ export async function runFixAction(action, ctx) {
       ctx.open(action)
       return null
   }
+}
+
+/** The surplus files of a fix group, each with what makes it surplus. */
+export const surplusFiles = (group, tracks) => (tracks ?? []).filter(t => group.keys.includes(t.key) && t.key === 'surplus_tracks')
+
+/**
+ * Moves surplus files out to the holding folder, once confirm() says yes.
+ * null when not confirmed; else the server's { moved, errors }.
+ */
+export async function moveSurplusOut(sendJSON, paths, confirm) {
+  const names = paths.map(p => p.split('/').pop()).join(', ')
+  if (!confirm(`Move ${names} out of the album, to the holding folder? It leaves the library; nothing is deleted.`)) return null
+  return sendJSON('/api/library/surplus/move', 'POST', { paths, confirmed: true })
 }

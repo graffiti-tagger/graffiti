@@ -128,7 +128,7 @@ export interface ResolveResult {
 /** Thrown when a request to remove copies is not safe to carry out (400). */
 export class ResolveRefused extends Error {}
 
-const isWithin = (root: string, p: string) => {
+export const isWithin = (root: string, p: string) => {
   const rel = path.relative(root, p)
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
 }
@@ -146,7 +146,7 @@ function numbered(p: string, n: number): string {
 const exists = (p: string) => fs.lstat(p).then(() => true, () => false)
 
 /** Moves a file to the holding folder; a taken name gets a number, nothing is replaced. */
-async function moveToHolding(file: string, root: string, holding: string, db: Database.Database): Promise<string> {
+export async function moveToHolding(file: string, root: string, holding: string, db: Database.Database): Promise<string> {
   const wanted = path.join(holding, path.relative(root, file))
   await ensureSafeDirectory(root, path.dirname(wanted))
   for (let n = 1; n <= 1000; n++) {
@@ -168,7 +168,7 @@ async function moveToHolding(file: string, root: string, holding: string, db: Da
 }
 
 /** Why a file is not on disk as the index has it (size and mtime), or null. */
-async function changedOnDisk(row: TrackRow): Promise<string | null> {
+export async function changedOnDisk(row: TrackRow): Promise<string | null> {
   let st
   try { st = await fs.lstat(row.path) } catch { return `${path.basename(row.path)} is no longer on disk` }
   if (!st.isFile()) return `${path.basename(row.path)} is not a file`
@@ -199,7 +199,7 @@ async function removalProblem(db: Database.Database, file: string, keep: Set<str
 // Resolves run one at a time, so two requests can't each keep the copy the
 // other removes
 let queue: Promise<unknown> = Promise.resolve()
-function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+export function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
   const run = queue.then(fn)
   queue = run.catch(() => {})
   return run

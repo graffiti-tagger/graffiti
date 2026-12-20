@@ -132,6 +132,8 @@ The **Dashboard** surfaces albums with incomplete or inconsistent metadata. Each
 
 Any issue can be ignored, with an optional reason: **Ignore…** on the issue in the Health list, the album drawer or the Fix dialog. An ignored issue counts as passing everywhere (scores, the Health percentage and badge, the Dashboard, the Library and the Grid's "Fails a health check"). It is hidden unless **Show ignored issues** is on, where it can be un-ignored. An ignore holds while the issue's facts stay the same: if they change (another track is now the copy, say), the issue shows again. Ignores survive rescans and follow a track when it moves.
 
+Two album checks work from the tags alone (release IDs, track and disc numbers and totals), with nothing looked up. **Missing tracks** names the track numbers of the release the files agree on that have no file ("Missing 2 of 9: tracks 4, 7"); it is for information. **Surplus tracks** names files beyond that release: files of another release in the same folder (the mix is spelled out, as in "9 files from the 2007 9-track release, 1 from the 2003 5-track release"), a number beyond the total, more files than the total, or a release track ID twice. For each surplus file you choose: **Keep it**, **Move out…** to the holding folder (after confirming), or **Retag…** with its own release. Two editions in folders of their own are checked separately. Both checks can be turned off in Settings.
+
 ### Settings
 
 Under **Settings** you can:

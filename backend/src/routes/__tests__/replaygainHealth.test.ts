@@ -147,7 +147,8 @@ test('resolve duplicates keeping a copy from another release, then ReplayGain: t
   // Health counts the 10 tracks left, with their album gains as indexed
   const listed = getUnhealthyAlbums(getDb(), healthPolicy({})).find(x => x.album === album)!
   assert.equal(listed.n_tracks, 10)
-  assert.deepEqual(listed.issues.map(i => [i.key, i.count]), [['album_gain_differs', 10]])
+  // The copy kept is from another release: a surplus track, the user's to keep or move
+  assert.deepEqual(listed.issues.map(i => [i.key, i.count]), [['album_gain_differs', 10], ['surplus_tracks', 1]])
 
   // A page loaded before the resolve sends the old paths, without album:
   // true (as before this fix). rsgain runs 9 + 1; the job says so, and why
@@ -170,8 +171,8 @@ test('resolve duplicates keeping a copy from another release, then ReplayGain: t
   assert.equal(fixed.status, 'done', fixed.error)
   assert.equal(fixed.warning, undefined)
   assert.deepEqual(await runSizes(before + 2), [10])
-  // No issue left (the test files score below 100 for tags they lack, so the album itself stays listed)
-  assert.deepEqual(getUnhealthyAlbums(getDb(), healthPolicy({})).find(x => x.album === album)?.issues, [])
+  // Only the surplus track is left (the test files score below 100 for tags they lack, so the album itself stays listed)
+  assert.deepEqual(getUnhealthyAlbums(getDb(), healthPolicy({})).find(x => x.album === album)?.issues.map(i => i.key), ['surplus_tracks'])
 })
 
 test('ReplayGain on files that are all gone fails, saying so', async () => {
