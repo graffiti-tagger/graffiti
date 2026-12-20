@@ -7,6 +7,7 @@ import { libraryRoutes } from '../library.js'
 import { readConfig, writeConfig } from '../../config.js'
 import { getDb, getTrackByPath, upsertTrack } from '../../db.js'
 import { driverFor } from '../../drivers/index.js'
+import { computeHealth } from '../../pipeline/health.js'
 import { setupEnv, routeApp, flacFile, canTagFlac, badRequest } from './routeHelpers.js'
 
 const env = await setupEnv('library')
@@ -183,6 +184,28 @@ test('recompute-health and health-issues', async t => {
   assert.equal(issues.total, 1)
   assert.deepEqual(issues.issues.find((i: { key: string }) => i.key === 'genre'), { key: 'genre', missing: 1, total: 1 })
   assert.deepEqual((await app.inject(post('/api/library/health-issues', { paths: [] }))).json().total, 0)
+})
+
+test('health-issues lists exactly what the stored score counts as missing', async () => {
+  const db = getDb()
+  db.prepare('DELETE FROM tracks').run()
+  const config = await readConfig()
+  const tagSettings = { title: 'mandatory', rg_track_gain: 'mandatory', musicbrainz_recordingid: 'mandatory', cover_art: 'mandatory' } as const
+  await writeConfig({ ...config, tagSettings })
+  // Stored as the files hold them: ReplayGain under its file key, the
+  // recording ID under Picard's name for it
+  const fileTags = { title: 'T', replaygain_track_gain: '-7 dB', MUSICBRAINZ_TRACKID: 'rec' }
+  upsertTrack(db, {
+    path: '/m/rg.flac', format: 'flac', file_size: 1, file_mtime: 1, file_birthtime: 1, title: 'T', artist: null,
+    albumartist: null, album: null, tracknumber: null, discnumber: null, date: null, genre: null,
+    duration: null, tags_json: JSON.stringify(fileTags), health_score: computeHealth(JSON.stringify(fileTags), false, tagSettings), has_cover_art: 0,
+  })
+  const app = await routeApp(libraryRoutes)
+  const issues = (await app.inject(post('/api/library/health-issues', { paths: ['/m/rg.flac', '/m/not-indexed.flac'] }))).json()
+  // Before, ReplayGain and the recording ID were listed too, though the score counted them
+  assert.deepEqual(issues, { issues: [{ key: 'cover_art', missing: 1, total: 1 }], total: 1 })
+  assert.equal(getTrackByPath(db, '/m/rg.flac')!.health_score, 75)
+  await writeConfig(config)
 })
 
 test('health-issues refuses invalid input', async () => {

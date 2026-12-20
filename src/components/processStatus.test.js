@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import {
   cancelFile,
-  blankFileStatus, applyProcessEvent, failFile, fileOutcome, statusBadge, summarizeOutcomes, stepText,
+  blankFileStatus, applyProcessEvent, failFile, fileOutcome, statusBadge, summarizeOutcomes, stepText, resultHealth, acceptedResult,
 } from './processStatus.js'
 
 const run = (...events) => events.reduce((fs, e) => applyProcessEvent(fs, e), { ...blankFileStatus(), phase: 'running' })
@@ -124,4 +124,17 @@ test('a file cancelled part way is idle again, with a note, and its running step
   assert.equal(fs.note, 'Cancelled before this file finished')
   assert.equal(fs.steps.fingerprint.status, 'skipped')
   assert.equal(cancelFile({ ...blankFileStatus(), phase: 'running' }).phase, 'idle')
+})
+
+test('the health score is the backend\'s, from the tag settings', () => {
+  assert.equal(resultHealth({ tagIssues: ['genre'], artPresent: true, health: 50, healthOnceTagged: 100 }), 50)
+  assert.equal(resultHealth({ tagIssues: [], artPresent: true }), null, 'no score: the panel falls back to the steps')
+  assert.equal(resultHealth(undefined), null)
+  assert.equal(resultHealth({ health: 0 }), 0)
+})
+
+test('accepting a release clears the missing tags and takes the tagged score', () => {
+  const result = { tagIssues: ['title', 'genre'], artPresent: false, health: 0, healthOnceTagged: 67 }
+  assert.deepEqual(acceptedResult(result), { tagIssues: [], artPresent: false, health: 67, healthOnceTagged: 67 })
+  assert.equal(acceptedResult(undefined), undefined)
 })

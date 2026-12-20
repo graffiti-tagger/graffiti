@@ -4,6 +4,7 @@ import { customName } from './drivers/standardTags.js'
 import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from './tagNames.js'
 import { formatKeysOf, getMappingRows, keyTablesFromRows, mergedInto } from './tagMappings.js'
 import { ensureEventTable } from './eventLog.js'
+import { ALBUM_BELOW_FULL_HEALTH_SQL } from './pipeline/health.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -108,7 +109,7 @@ function migrate(db: Database.Database): void {
       SUM(CASE WHEN discnumber IS NULL THEN 1 ELSE 0 END) AS missing_discnumber
     FROM tracks
     GROUP BY COALESCE(albumartist, artist, 'Unknown Artist'), COALESCE(album, 'Unknown Album')
-    HAVING MIN(health_score) < 100
+    HAVING ${ALBUM_BELOW_FULL_HEALTH_SQL}
     ORDER BY health_score ASC;
   `)
   // Additive migrations for existing databases
@@ -1216,13 +1217,15 @@ function libraryStats(db: Database.Database, libraryPath: string): LibraryStats 
     ) AS a JOIN library_stats AS f ON f.pos = a.first
     ORDER BY a.first LIMIT 10`).map(r => r.path)
 
-  // Average health of the checked tracks, rounded down
+  // Albums below full health (the same rule as getUnhealthyAlbums), shown
+  // with the average health of the checked tracks, rounded down
   const unhealthy = all<{ albumartist: string; album: string; path: string; avgHealth: number }>(`
     SELECT a.who AS albumartist, a.album, f.path, CAST(a.total * 1.0 / a.checked AS INTEGER) AS avgHealth FROM (
-      SELECT who, album, MIN(pos) AS first, SUM(health_score) AS total, COUNT(health_score) AS checked
+      SELECT who, album, MIN(pos) AS first, SUM(health_score) AS total, COUNT(health_score) AS checked,
+        ${ALBUM_BELOW_FULL_HEALTH_SQL} AS below
       FROM library_stats GROUP BY who, album
     ) AS a JOIN library_stats AS f ON f.pos = a.first
-    WHERE a.checked > 0 AND avgHealth < 100
+    WHERE a.below
     ORDER BY avgHealth, a.first`)
   const albumPaths = db.prepare('SELECT path FROM library_stats WHERE who = ? AND album = ? ORDER BY pos').pluck()
 
