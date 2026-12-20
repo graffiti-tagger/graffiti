@@ -4,6 +4,8 @@
  * nothing moved, and no `promoted` key then); everything else was moved.
  * `warnings` lists files that made it into the library but whose original
  * could not be removed from the inbox: a success, with an FYI (`notice`).
+ * `folderImages.left` lists album folder images left in the inbox
+ * (`imagesNotice`), except while part of the album is still there.
  */
 export function promoteOutcome(ok, data, paths) {
   const listed = Array.isArray(data?.errors) ? data.errors : []
@@ -24,5 +26,11 @@ export function promoteOutcome(ok, data, paths) {
     ? `${leftBehind.length} file${leftBehind.length === 1 ? ' is' : 's are'} in the library, but ` +
       `${leftBehind.length === 1 ? 'its original' : 'their originals'} could not be removed from the inbox: ${reason}`
     : null
-  return { promoted, failed, message, leftBehind, notice }
+  const imagesLeft = (Array.isArray(data?.folderImages?.left) ? data.folderImages.left : [])
+    .filter(l => !/still in the inbox/.test(l.reason))
+  const imagesNotice = imagesLeft.length
+    ? `${imagesLeft.length} folder image${imagesLeft.length === 1 ? ' was' : 's were'} left in the inbox: ${imagesLeft[0].reason}` +
+      (imagesLeft.length > 1 ? ` (and ${imagesLeft.length - 1} more)` : '')
+    : null
+  return { promoted, failed, message, leftBehind, notice, imagesNotice }
 }

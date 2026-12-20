@@ -97,6 +97,7 @@ const BatchJobs = ({ onFinished }) => {
               {j.needsReview.length > 0 && <span style={{ color: 'var(--yellow)' }}> · {j.needsReview.length} need review (left in inbox)</span>}
               {j.skipped?.length > 0 && <span style={{ color: 'var(--ink-3)' }} title={j.skipped.join('\n')}> · {j.skipped.length} skipped (already in another job)</span>}
               {j.warnings?.length > 0 && <span style={{ color: 'var(--yellow)' }} title={j.warnings.map(w => w.warning).join('\n')}> · {j.warnings.length} original{j.warnings.length !== 1 ? 's' : ''} left in inbox (couldn’t be removed)</span>}
+              {j.imagesLeft?.length > 0 && <span style={{ color: 'var(--yellow)' }} title={j.imagesLeft.map(l => `${l.path}: ${l.reason}`).join('\n')}> · {j.imagesLeft.length} folder image{j.imagesLeft.length !== 1 ? 's' : ''} left in inbox</span>}
               {j.failed.length > 0 && <span style={{ color: 'var(--pink)' }} title={j.failed.map(f => `${f.path}: ${f.error}`).join('\n')}> · {j.failed.length} failed</span>}
               {j.error && <span style={{ color: 'var(--pink)' }}> · {j.error}</span>}
             </div>

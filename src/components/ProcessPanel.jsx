@@ -553,7 +553,7 @@ const ProcessPanel = ({
       })
       const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
       // Files promote could not move stay in the inbox, marked with the reason
-      const { promoted, failed, message, leftBehind, notice } = promoteOutcome(res.ok, data, rgPaths)
+      const { promoted, failed, message, leftBehind, notice, imagesNotice } = promoteOutcome(res.ok, data, rgPaths)
       setFileStatuses(prev => {
         const next = { ...prev }
         for (const f of failed) if (next[f.path]) next[f.path] = failFile(next[f.path], f.error)
@@ -564,6 +564,7 @@ const ProcessPanel = ({
       for (const w of leftBehind) patchFile(w.path, { note: w.warning })
       if (message) toast(message, { tone: 'error' })
       if (notice) toast(notice, { tone: 'warn', timeout: 12000 })
+      if (imagesNotice) toast(imagesNotice, { tone: 'warn', timeout: 12000 })
       // Only leave the dialog for the library when the whole album made it
       if (promoted.length && !failed.length && onPromoted) onPromoted(promoted)
     } catch (e) {

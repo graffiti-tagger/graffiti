@@ -129,12 +129,12 @@ export const inboxRoutes: FastifyPluginAsync<InboxRouteDeps> = async (app, deps)
     const config = await deps.config()
     if (!config.libraryPath) { reply.code(400); return { error: 'libraryPath not configured' } }
 
-    const { promoted, errors, warnings } = await promoteFiles(filePaths, config, { copy })
+    const { promoted, errors, warnings, folderImages } = await promoteFiles(filePaths, config, { copy })
     if (errors.length > 0 && promoted.length === 0) {
       reply.code(500)
-      return { error: errors[0].error, errors, warnings }
+      return { error: errors[0].error, errors, warnings, folderImages }
     }
-    return { promoted, errors, warnings }
+    return { promoted, errors, warnings, folderImages }
   })
 
   // --- Background batch jobs (process → ReplayGain → promote) ---
