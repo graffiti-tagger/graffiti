@@ -7,7 +7,7 @@ import {
   getTagPrefs, upsertTagPrefs, deleteTagPrefs,
   insertPendingSubmissions, getPendingSubmissions, hasPathInQueue,
   resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions,
-  getLibraryTree, trackToApiRow, getUnhealthyAlbums, getTagsJsonByPaths, rereadTagsOnce,
+  getLibraryTree, trackToApiRow, getUnhealthyAlbums, getTagsJsonByPaths, rereadTagsOnce, getTagSchema, deleteTagDefinition,
 } from '../db.js'
 import type { Database } from 'better-sqlite3'
 
@@ -524,5 +524,48 @@ describe('db — tag names changed: files are read again', () => {
     upsertTrack(db, makeTrack({ path: '/music/a.flac' }))
     rereadTagsOnce(db)
     assert.equal(getTrackByPath(db, '/music/a.flac')?.file_mtime, 1700000000)
+  })
+})
+
+describe('db — tags found in files are listed in the tag schema', () => {
+  beforeEach(() => { db = makeTestDb() })
+
+  const def = (key: string) => getTagSchema(db).tags.find(t => t.key === key)
+
+  test('a tag with no definition gets one in the Other group, labelled with its name', () => {
+    upsertTrack(db, makeTrack({ tags_json: JSON.stringify({
+      title: 'x', musicbrainz_recordingid: 'new', 'name:musicbrainz_recordingid': 'old', 'some custom tag': 'c',
+      replaygain_track_gain: '-1 dB',
+    }) }))
+    const old = def('name:musicbrainz_recordingid')
+    assert.equal(old?.label, 'MUSICBRAINZ_RECORDINGID')
+    assert.equal(old?.group, 'other')
+    assert.equal(def('some custom tag')?.label, 'SOME CUSTOM TAG')
+    assert.ok(getTagSchema(db).groups.some(g => g.key === 'other'))
+    // Known keys keep their own definition
+    assert.equal(def('musicbrainz_recordingid')?.label, 'MB Recording ID')
+    assert.equal(def('replaygain_track_gain'), undefined, 'listed as rg_track_gain')
+    assert.equal(def('title')?.group, 'core')
+  })
+
+  test('a definition the user changed or deleted is not overwritten by the next scan', () => {
+    upsertTrack(db, makeTrack({ tags_json: JSON.stringify({ mytag: 'a' }) }))
+    db.prepare("UPDATE tag_definitions SET label = 'Mine', group_key = 'content' WHERE key = 'mytag'").run()
+    upsertTrack(db, makeTrack({ tags_json: JSON.stringify({ mytag: 'b' }) }))
+    assert.equal(def('mytag')?.label, 'Mine')
+
+    deleteTagDefinition(db, 'mytag')
+    assert.equal(def('mytag'), undefined)
+    // Still in a file, so listed again at the next scan of that file
+    upsertTrack(db, makeTrack({ tags_json: JSON.stringify({ mytag: 'b' }) }))
+    assert.equal(def('mytag')?.label, 'MYTAG')
+  })
+
+  test('databases read with the earlier names are read again once more', () => {
+    upsertTrack(db, makeTrack({ path: '/music/a.flac' }))
+    db.pragma('user_version = 1')
+    rereadTagsOnce(db)
+    assert.equal(getTrackByPath(db, '/music/a.flac')?.file_mtime, null)
+    assert.equal(db.pragma('user_version', { simple: true }), 2)
   })
 })

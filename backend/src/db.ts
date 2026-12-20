@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3'
 import { logicalTagKey } from './tagKeys.js'
+import { customName } from './drivers/standardTags.js'
 import { ensureEventTable } from './eventLog.js'
 import fs from 'fs'
 import os from 'os'
@@ -117,17 +118,21 @@ function migrate(db: Database.Database): void {
   rereadTagsOnce(db)
 }
 
+// Raised each time the drivers start reading tags under different keys
+const TAG_READ_VERSION = 2
+
 /**
- * The drivers now return each tag under one key, read from the name Picard
- * uses (MUSICBRAINZ_TRACKID, not MUSICBRAINZ_RECORDINGID, in FLAC and OGG).
- * tags_json from earlier scans may hold the old keys, so the next scan reads
- * every file again. Runs once per database (user_version 0 -> 1).
+ * The drivers read each of Graffiti's keys from the name Picard uses
+ * (MUSICBRAINZ_TRACKID in FLAC and OGG), and a tag under any other name as a
+ * tag of its own ("name:musicbrainz_recordingid"). tags_json from earlier
+ * scans may hold other keys, or lack those tags, so the next scan reads every
+ * file again. Runs once per database for each TAG_READ_VERSION (user_version).
  */
 export function rereadTagsOnce(db: Database.Database): void {
-  if ((db.pragma('user_version', { simple: true }) as number) >= 1) return
+  if ((db.pragma('user_version', { simple: true }) as number) >= TAG_READ_VERSION) return
   db.transaction(() => {
     db.exec('UPDATE tracks SET file_mtime = NULL')
-    db.pragma('user_version = 1')
+    db.pragma(`user_version = ${TAG_READ_VERSION}`)
   })()
 }
 
@@ -185,6 +190,37 @@ export function upsertTrack(
       has_cover_art  = excluded.has_cover_art,
       scanned_at     = unixepoch()
   `).run(track)
+  listFileTags(db, track.tags_json)
+}
+
+// Keys that have a tag definition, per database, so a scan only writes new ones
+const definedTagKeys = new WeakMap<Database.Database, Set<string>>()
+
+/**
+ * Adds a definition, in the Other group, for each tag in tags_json that has
+ * none (custom tags, and tags under names that aren't where Graffiti keeps
+ * its own fields), so every tag in the library is listed in Settings, the
+ * editor's fields and the grid's columns, and can be set mandatory or
+ * ignored. Existing definitions are left as they are.
+ */
+function listFileTags(db: Database.Database, tagsJson: string): void {
+  let tags: Record<string, unknown>
+  try { tags = JSON.parse(tagsJson || '{}') } catch { return }
+  let defined = definedTagKeys.get(db)
+  if (!defined) {
+    seedTagSchema(db)
+    defined = new Set((db.prepare('SELECT key FROM tag_definitions').all() as Array<{ key: string }>).map(r => r.key))
+    definedTagKeys.set(db, defined)
+  }
+  for (const fileKey of Object.keys(tags)) {
+    const key = logicalTagKey(fileKey)
+    if (!key || defined.has(key)) continue
+    db.prepare(
+      `INSERT OR IGNORE INTO tag_definitions (key, label, group_key, sort_order, placeholder, multi_json, standard_json, native_json, notes)
+       VALUES (?, ?, 'other', ?, NULL, '{}', '{}', '{}', ?)`
+    ).run(key, customName(key), nextTagSortOrder(db), 'Found in files under this name.')
+    defined.add(key)
+  }
 }
 
 export function getTrackByPath(db: Database.Database, filePath: string): TrackRow | undefined {
@@ -461,6 +497,8 @@ const DEFAULT_TAG_GROUPS: TagGroupRecord[] = [
   { key: 'musicbrainz', label: 'MusicBrainz', sortOrder: 6 },
   { key: 'acoustid', label: 'AcoustID', sortOrder: 7 },
   { key: 'technical', label: 'Technical', sortOrder: 8 },
+  // Tags found in files that Graffiti has no definition for (see listFileTags)
+  { key: 'other', label: 'Other', sortOrder: 9 },
 ]
 
 const DEFAULT_TAG_DEFS: Omit<TagDefinitionRecord, 'sortOrder'>[] = [
@@ -695,6 +733,7 @@ export function deleteTagDefinition(db: Database.Database, key: string): void {
   // Built-ins are re-seeded on every schema read, so deleting one can't work.
   if (DEFAULT_TAG_DEFS.some(t => t.key === key)) throw new TagSchemaError(`"${key}" is a built-in tag and can't be deleted`)
   db.prepare('DELETE FROM tag_definitions WHERE key = ?').run(key)
+  definedTagKeys.delete(db)
 }
 
 export function upsertTagVocabularyValue(db: Database.Database, vocabKey: string, value: string): void {

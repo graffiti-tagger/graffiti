@@ -23,3 +23,11 @@ test('mandatory tags count as present under the names files actually use', () =>
 test('a missing mandatory tag still counts as missing', () => {
   assert.equal(computeHealth(fileTags, true, { rg_track_gain: 'mandatory', composer: 'mandatory' }), 50)
 })
+
+test('a tag under another name can be mandatory on its own', () => {
+  const both = JSON.stringify({ musicbrainz_recordingid: 'new', 'name:musicbrainz_recordingid': 'old' })
+  const standardOnly = JSON.stringify({ musicbrainz_recordingid: 'new' })
+  const settings = { 'name:musicbrainz_recordingid': 'mandatory' as const }
+  assert.equal(computeHealth(both, true, settings), 100)
+  assert.equal(computeHealth(standardOnly, true, settings), 0)
+})

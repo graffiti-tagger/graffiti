@@ -48,3 +48,18 @@ test('ignored tags are removed from the files, not set to empty, and the run is 
   const row = getDb().prepare('SELECT tags_json FROM tracks WHERE path = ?').get(a) as { tags_json: string }
   assert.equal('mood' in JSON.parse(row.tags_json), false)
 })
+
+test('an ignored tag under another name is removed, and the standard field stays', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('metaflac and ffmpeg required')
+  initDrivers({ metaflac: BINS.metaflac })
+  const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+  const f = join(dir, 'both.flac')
+  await makeSilentFlac(f)
+  await driver.writeTags(f, { musicbrainz_recordingid: 'new', 'name:musicbrainz_recordingid': 'old' })
+
+  const result = await removeIgnoredTags([f], ['name:musicbrainz_recordingid'])
+  assert.deepEqual(result, { total: 1, changed: 1, failed: 0 })
+  const tags = await driver.readTags(f)
+  assert.equal(tags['name:musicbrainz_recordingid'], undefined)
+  assert.equal(tags.musicbrainz_recordingid, 'new')
+})

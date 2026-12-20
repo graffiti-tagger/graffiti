@@ -132,8 +132,8 @@ for (const fmt of FORMATS) {
         'REMIXER=A Remixer',
         'KEY=Am',
         'REPLAYGAIN_TRACK_GAIN=-7.23 dB',
-        'TOTALTRACKS=12',
-        'TOTALDISCS=2',
+        'TRACKTOTAL=12',
+        'DISCTOTAL=2',
         'CUSTOMTAG=kept',
       ])
       const tags = await driver.readTags(f)
@@ -148,7 +148,7 @@ for (const fmt of FORMATS) {
       assert.equal(tags.disctotal, '2')
       assert.equal(tags.customtag, 'kept')
       // Only the internal key, not Picard's name as well
-      for (const k of ['musicbrainz_trackid', 'musicbrainz_albumid', 'remixer', 'totaltracks', 'totaldiscs']) {
+      for (const k of ['musicbrainz_trackid', 'musicbrainz_albumid', 'remixer']) {
         assert.equal(tags[k], undefined, k)
       }
       // The batch reader (library scans) gives the same
@@ -156,14 +156,16 @@ for (const fmt of FORMATS) {
       assert.deepEqual(batch.get(f), tags)
     })
 
-    test('TRACKTOTAL wins over TOTALTRACKS', async t => {
+    test('TOTALTRACKS is a tag of its own next to TRACKTOTAL', async t => {
       const f = await newFile(t)
       if (!f) return
       await fmt.add(f, ['TOTALTRACKS=10', 'TRACKTOTAL=12'])
-      assert.equal((await driver.readTags(f)).tracktotal, '12')
+      const tags = await driver.readTags(f)
+      assert.equal(tags.tracktotal, '12')
+      assert.equal(tags['name:totaltracks'], '10')
     })
 
-    test('old names are not read, and stay in the file', async t => {
+    test('old names are read as tags of their own, and stay in the file', async t => {
       const f = await newFile(t)
       if (!f) return
       const old = [
@@ -177,8 +179,11 @@ for (const fmt of FORMATS) {
       await fmt.add(f, old)
       const tags = await driver.readTags(f)
       for (const k of ['musicbrainz_recordingid', 'musicbrainz_releaseid', 'remixedby', 'key', 'replaygain_track_gain', 'rg_track_gain', 'initialkey', 'encoded_by']) {
-        assert.equal(tags[k], undefined, `${k} not read`)
+        assert.equal(tags[k], undefined, `${k} not read as a known key`)
       }
+      assert.equal(tags['name:musicbrainz_recordingid'], OLD)
+      assert.equal(tags['name:remixedby'], 'Old Remixer')
+      assert.equal(tags['name:initialkey'], 'Dm')
       // A write of other tags leaves them alone
       await driver.writeTags(f, { title: 'New title' })
       const c = await fmt.comments(f)
@@ -186,7 +191,7 @@ for (const fmt of FORMATS) {
       for (const o of old) assert.ok(has(c, o), `${o} kept`)
     })
 
-    test('writing a key removes its old-named duplicate, and only that one', async t => {
+    test('writing a key leaves tags under other names alone', async t => {
       const f = await newFile(t)
       if (!f) return
       await fmt.add(f, [`MUSICBRAINZ_RECORDINGID=${OLD}`, `MUSICBRAINZ_RELEASEID=${OLD}`, 'REMIXEDBY=Old', 'TOTALTRACKS=10'])
@@ -195,11 +200,9 @@ for (const fmt of FORMATS) {
       assert.ok(has(c, `MUSICBRAINZ_TRACKID=${RECORDING}`))
       assert.ok(has(c, 'REMIXER=New'))
       assert.ok(has(c, 'TRACKTOTAL=12'))
-      for (const gone of ['MUSICBRAINZ_RECORDINGID', 'REMIXEDBY', 'TOTALTRACKS']) {
-        assert.ok(!names(c).includes(gone), `${gone} removed: ${JSON.stringify(c)}`)
+      for (const kept of [`MUSICBRAINZ_RECORDINGID=${OLD}`, 'REMIXEDBY=Old', 'TOTALTRACKS=10', `MUSICBRAINZ_RELEASEID=${OLD}`]) {
+        assert.ok(has(c, kept), `${kept} kept: ${JSON.stringify(c)}`)
       }
-      // Not written, so not touched
-      assert.ok(has(c, `MUSICBRAINZ_RELEASEID=${OLD}`))
     })
 
     test('removeTags removes Picard\'s names and leaves old ones', async t => {

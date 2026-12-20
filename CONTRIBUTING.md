@@ -9,6 +9,7 @@ Graffiti helps you manage your own tags, with optional help from sources like Mu
 Check your PR against these rules:
 
 - **The user's tags are the source of truth.** MusicBrainz and AcoustID are helpers that suggest tags. They are never the authority.
+- **Graffiti doesn't dictate tag names.** Graffiti writes its own fields where Picard does, but never hides, deletes or renames tags it didn't write — every tag name is visible and configurable.
 - **Health means missing mandatory tags.** The user chooses which tags are mandatory (Settings → Tag policy). A tag that differs from MusicBrainz is not a health problem. If we ever show "differs from MusicBrainz" as a problem, it is behind a setting that is off by default.
 - **Show changes before writing them.** Nothing overwrites a tag the user already has without showing them the change first. Filling in a tag that is empty is fine; replacing one needs a preview or a review step.
 - **Automatic modes are opt-in.** Anything that writes tags or moves files without the user looking first is off by default: processing files as soon as they are added, watch folder processing, background ReplayGain and promote, automatic refetch, submitting fingerprints to AcoustID, and anything like them. Changing such a default must not change a setting an existing user has already saved.

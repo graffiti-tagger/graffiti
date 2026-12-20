@@ -12,6 +12,7 @@ import { getDb, getAllTracks } from '../db.js'
 import type { Config } from '../config.js'
 import { errorDetails, log } from '../eventLog.js'
 import { logicalTagKey } from '../tagKeys.js'
+import { otherNameKey } from '../drivers/standardTags.js'
 import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
 
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
@@ -58,10 +59,21 @@ export interface FileIdentifiers {
   releaseGroupIds: string[]
 }
 
+/**
+ * The file's MusicBrainz IDs. When the standard field is empty, the recording
+ * and release IDs under the names older Graffiti versions wrote
+ * (MUSICBRAINZ_RECORDINGID, MUSICBRAINZ_RELEASEID) are used instead, so files
+ * tagged by those versions still steer the match and are found as
+ * duplicates. Those tags are only read: Graffiti fills the standard field.
+ */
 export function fileIdentifiers(tags: Record<string, unknown>): FileIdentifiers {
+  const withOldName = (key: string) => {
+    const values = fileValues(tags, key)
+    return values.length ? values : fileValues(tags, otherNameKey(key))
+  }
   return {
-    recordingIds:    fileValues(tags, 'musicbrainz_recordingid'),
-    releaseIds:      fileValues(tags, 'musicbrainz_releaseid'),
+    recordingIds:    withOldName('musicbrainz_recordingid'),
+    releaseIds:      withOldName('musicbrainz_releaseid'),
     releaseTrackIds: fileValues(tags, 'musicbrainz_releasetrackid'),
     releaseGroupIds: fileValues(tags, 'musicbrainz_releasegroupid'),
   }
