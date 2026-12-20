@@ -5,6 +5,7 @@ import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, FileInfo } from './ITagDriver.js'
 import { SUPPORTED_AUDIO_EXTS } from '../audioFormats.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS, TAG_TOOL_PER_FILE_MS } from '../runTool.js'
+import { log } from '../eventLog.js'
 
 // One metaflac call over a whole folder gets more time per file
 const batchTimeout = (files: string[]) => TAG_TOOL_TIMEOUT_MS + files.length * TAG_TOOL_PER_FILE_MS
@@ -31,6 +32,17 @@ const KEY_TO_NODE_ID3: Record<string, string> = {
   mood:          'mood',
   originalalbum: 'originalTitle',
   originalartist:'originalArtist',
+}
+
+// Internal key → the ID3 frames that hold it (for removal). Keys not listed
+// are stored in TXXX frames named after the key.
+const MP3_FRAMES: Record<string, string[]> = {
+  title: ['TIT2'], artist: ['TPE1'], albumartist: ['TPE2'], album: ['TALB'],
+  tracknumber: ['TRCK'], discnumber: ['TPOS'], date: ['TDRC', 'TYER', 'TDAT'],
+  genre: ['TCON'], bpm: ['TBPM'], composer: ['TCOM'], isrc: ['TSRC'], label: ['TPUB'],
+  compilation: ['TCMP'], key: ['TKEY'], grouping: ['TIT1'], lyricist: ['TEXT'],
+  conductor: ['TPE3'], remixedby: ['TPE4'], mood: ['TMOO'], originalalbum: ['TOAL'],
+  originalartist: ['TOPE'], comment: ['COMM'],
 }
 
 // iTunes MP4 atom ↔ internal key
@@ -126,6 +138,18 @@ export class CliTagDriver extends BaseTagDriver {
     }
   }
 
+  async removeTags(filePath: string, keys: string[]): Promise<void> {
+    const names = [...new Set(keys.map(k => k.toLowerCase()))]
+    if (names.length === 0) return
+    switch (this.ext(filePath)) {
+      case '.flac': return this.removeFlac(filePath, names)
+      case '.ogg':  return this.removeOgg(filePath, names)
+      case '.mp3':  return this.removeMp3(filePath, names)
+      case '.m4a':  return this.removeM4a(filePath, names)
+      default: throw new Error(`Unsupported format: ${filePath}`)
+    }
+  }
+
   async readFileInfo(filePath: string): Promise<FileInfo> {
     const ext = this.ext(filePath)
     const format = ext === '.flac' ? 'flac' : ext === '.mp3' ? 'mp3'
@@ -172,11 +196,9 @@ export class CliTagDriver extends BaseTagDriver {
 
         if (!tagMaps) {
           // Output not understood: read files one by one instead.
-          console.warn(`metaflac batch output not understood in ${path.dirname(files[0])}. Falling back to per-file reads.`)
-          const fallback = await Promise.all(
-            files.map(f => this.readFlac(f).catch(() => ({}) as TagMap))
-          )
-          files.forEach((f, i) => result.set(f, fallback[i]))
+          log.warn('tags', 'metaflac batch output not understood; reading the files one by one', { path: path.dirname(files[0]) })
+          const fallback = await Promise.all(files.map(f => this.readTagsOrWarn(f)))
+          files.forEach((f, i) => { if (fallback[i]) result.set(f, fallback[i]) })
         } else {
           files.forEach((f, i) => result.set(f, tagMaps[i]))
         }
@@ -187,10 +209,8 @@ export class CliTagDriver extends BaseTagDriver {
     const CONCURRENCY = 8
     for (let i = 0; i < otherFiles.length; i += CONCURRENCY) {
       const chunk = otherFiles.slice(i, i + CONCURRENCY)
-      const maps = await Promise.all(
-        chunk.map(p => this.readTags(p).catch(() => ({}) as TagMap))
-      )
-      chunk.forEach((p, j) => result.set(p, maps[j]))
+      const maps = await Promise.all(chunk.map(p => this.readTagsOrWarn(p)))
+      chunk.forEach((p, j) => { if (maps[j]) result.set(p, maps[j]) })
     }
 
     return result
@@ -263,7 +283,7 @@ export class CliTagDriver extends BaseTagDriver {
     const tags = this.parseFlacCommentList(await this.listFlacComments([filePath], TAG_TOOL_TIMEOUT_MS, filePath), [filePath])
     if (tags) return tags[0]
     // Not expected; keep the old line-based read rather than fail the file.
-    console.warn(`metaflac --list output not understood for ${filePath}; multi-line values may be cut`)
+    log.warn('tags', 'metaflac --list output not understood; multi-line values may be cut', { path: filePath })
     const { stdout } = await runTool(
       this.bins.metaflac, ['--export-tags-to=-', filePath],
       { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: filePath }
@@ -312,7 +332,19 @@ export class CliTagDriver extends BaseTagDriver {
     }))
   }
 
+  private async removeFlac(filePath: string, names: string[]): Promise<void> {
+    // metaflac matches field names case-insensitively
+    await runTool(this.bins.metaflac, [...names.map(k => `--remove-tag=${k.toUpperCase()}`), filePath],
+      { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: filePath })
+  }
+
   // --- OGG (vorbiscomment) ---
+
+  private async removeOgg(filePath: string, names: string[]): Promise<void> {
+    // -e -R as for writes, so the comments that stay keep line breaks and UTF-8
+    await runTool(this.bins.vorbiscomment, ['-e', '-R', ...names.flatMap(k => ['-d', k.toUpperCase()]), filePath],
+      { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, file: filePath })
+  }
 
   private async readOgg(filePath: string): Promise<TagMap> {
     // -e escapes line breaks and backslashes so each comment is one line.
@@ -417,20 +449,55 @@ export class CliTagDriver extends BaseTagDriver {
     NodeID3.update(nodeTags as Parameters<typeof NodeID3.update>[0], filePath)
   }
 
+  private async removeMp3(filePath: string, names: string[]): Promise<void> {
+    // Same read-modify-write as NodeID3.update, minus the removed frames
+    const raw = NodeID3.read(filePath, { onlyRaw: true }) as Record<string, unknown>
+    let changed = false
+    for (const id of names.flatMap(k => MP3_FRAMES[k] ?? [])) {
+      if (id in raw) { delete raw[id]; changed = true }
+    }
+    if (raw.TXXX) {
+      const frames = (Array.isArray(raw.TXXX) ? raw.TXXX : [raw.TXXX]) as Array<{ description?: string }>
+      const kept = frames.filter(f => !names.includes(String(f.description ?? '').toLowerCase()))
+      if (kept.length !== frames.length) {
+        changed = true
+        if (kept.length) raw.TXXX = kept
+        else delete raw.TXXX
+      }
+    }
+    if (!changed) return
+    const result = NodeID3.write(raw as Parameters<typeof NodeID3.write>[0], filePath)
+    if (result instanceof Error) throw result
+  }
+
   // --- M4A (AtomicParsley) ---
 
-  private async readM4a(filePath: string): Promise<TagMap> {
-    const { stdout } = await runTool(this.bins.AtomicParsley, [filePath, '-t'], { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, file: filePath })
-    // Each atom prints as `Atom "©nam" contains: value`, or for freeform atoms
-    // `Atom "----" [com.apple.iTunes;NAME] contains: value`. A multi-line value
-    // carries on over the following lines, so any line that does not start a
-    // new atom belongs to the value before it.
-    const atoms: Array<{ name: string; freeform?: string; value: string }> = []
-    for (const line of stdout.replace(/^\uFEFF/, '').split('\n')) {
-      const m = line.match(/^Atom "(.{4})" (?:\[([^\]]*)\] )?contains: (.*)$/)
-      if (m) atoms.push({ name: m[1], freeform: m[2], value: m[3] })
-      else if (atoms.length > 0) atoms[atoms.length - 1].value += '\n' + line
+  private async removeM4a(filePath: string, names: string[]): Promise<void> {
+    const args: string[] = [filePath]
+    for (const atom of await this.listM4aAtoms(filePath)) {
+      const freeform = atom.name === '----' ? atom.freeform?.match(/^com\.apple\.iTunes;(.+)$/)?.[1] : undefined
+      if (freeform) {
+        if (names.includes(freeform.toLowerCase())) args.push('--manualAtomRemove', `moov.udta.meta.ilst.----.name:[${freeform}]`)
+        continue
+      }
+      const key = atom.name === 'gnre' ? 'genre' : MP4_TO_KEY[atom.name]
+      if (key && names.includes(key)) args.push('--manualAtomRemove', `moov.udta.meta.ilst.${atom.name}`)
     }
+    // Totals live in the same atom as the number: rewrite the number alone
+    const existing = await this.readM4a(filePath)
+    for (const [numberKey, totalKey, flag] of [['tracknumber', 'tracktotal', '--tracknum'], ['discnumber', 'disctotal', '--disk']]) {
+      const number = existing[numberKey]
+      if (names.includes(totalKey) && !names.includes(numberKey) && existing[totalKey] && number) {
+        args.push(flag, Array.isArray(number) ? number[0] : number)
+      }
+    }
+    if (args.length === 1) return
+    args.push('--overWrite')
+    await runTool(this.bins.AtomicParsley, args, { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, file: filePath })
+  }
+
+  private async readM4a(filePath: string): Promise<TagMap> {
+    const atoms = await this.listM4aAtoms(filePath)
     const tags: TagMap = {}
     for (const atom of atoms) {
       if (atom.freeform !== undefined) continue
@@ -451,6 +518,21 @@ export class CliTagDriver extends BaseTagDriver {
       if (!(key in tags)) tags[key] = atom.value.trim()
     }
     return tags
+  }
+
+  private async listM4aAtoms(filePath: string): Promise<Array<{ name: string; freeform?: string; value: string }>> {
+    const { stdout } = await runTool(this.bins.AtomicParsley, [filePath, '-t'], { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, file: filePath })
+    // Each atom prints as `Atom "©nam" contains: value`, or for freeform atoms
+    // `Atom "----" [com.apple.iTunes;NAME] contains: value`. A multi-line value
+    // carries on over the following lines, so any line that does not start a
+    // new atom belongs to the value before it.
+    const atoms: Array<{ name: string; freeform?: string; value: string }> = []
+    for (const line of stdout.replace(/^\uFEFF/, '').split('\n')) {
+      const m = line.match(/^Atom "(.{4})" (?:\[([^\]]*)\] )?contains: (.*)$/)
+      if (m) atoms.push({ name: m[1], freeform: m[2], value: m[3] })
+      else if (atoms.length > 0) atoms[atoms.length - 1].value += '\n' + line
+    }
+    return atoms
   }
 
   private async writeM4a(filePath: string, tags: TagMap): Promise<void> {

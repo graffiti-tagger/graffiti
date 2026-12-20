@@ -5,13 +5,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
 import { CliTagDriver } from '../CliTagDriver.js'
+import { getDb } from '../../db.js'
+
+// The driver logs batch-read fallbacks; keep those events out of the real database
+process.env.GT_DATA_DIR = await mkdtemp(join(tmpdir(), 'gt-batch-db-'))
 
 const driver = new CliTagDriver({ metaflac: BINS.metaflac })
 
 let tmpDir: string
 
 before(async () => { tmpDir = await mkdtemp(join(tmpdir(), 'gt-batch-test-')) })
-after(async () => { await rm(tmpDir, { recursive: true, force: true }) })
+after(async () => { getDb().close(); await rm(tmpDir, { recursive: true, force: true }) })
 
 async function newFlac(name: string): Promise<string> {
   const p = join(tmpDir, name)

@@ -11,14 +11,21 @@ export function intervalMsFor(cfg: Pick<Config, 'watchIntervalSec'>): number {
   return Math.min(3600, Math.max(5, sec)) * 1000
 }
 
-// Supported audio files (path -> size:mtime), and audio files Graffiti can't tag
-async function walkAudio(dir: string, out: Map<string, string> = new Map(), unsupported: string[] = []): Promise<{ audio: Map<string, string>; unsupported: string[] }> {
+// Supported audio files (path -> size:mtime), audio files Graffiti can't tag,
+// and folders that can't be read (folder -> error), so an unreadable inbox
+// isn't mistaken for an empty one.
+async function walkAudio(
+  dir: string, out: Map<string, string> = new Map(), unsupported: string[] = [], unreadable: Map<string, string> = new Map(),
+): Promise<{ audio: Map<string, string>; unsupported: string[]; unreadable: Map<string, string> }> {
   let entries: import('fs').Dirent[]
-  try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return { audio: out, unsupported } }
+  try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch (e) {
+    unreadable.set(dir, (e as Error).message)
+    return { audio: out, unsupported, unreadable }
+  }
   for (const e of entries) {
     if (e.name.startsWith('.')) continue
     const full = path.join(dir, e.name)
-    if (e.isDirectory()) await walkAudio(full, out, unsupported)
+    if (e.isDirectory()) await walkAudio(full, out, unsupported, unreadable)
     else if (isUnsupportedAudio(e.name)) unsupported.push(full)
     else if (isSupportedAudio(e.name)) {
       try {
@@ -27,7 +34,7 @@ async function walkAudio(dir: string, out: Map<string, string> = new Map(), unsu
       } catch { /* vanished */ }
     }
   }
-  return { audio: out, unsupported }
+  return { audio: out, unsupported, unreadable }
 }
 
 // Polls the inbox recursively. A file is handed to `process` once while it
@@ -39,15 +46,19 @@ async function walkAudio(dir: string, out: Map<string, string> = new Map(), unsu
 export function startInboxWatcher(
   getConfig: () => Promise<Config>,
   process: (paths: string[], cfg: Config) => Promise<unknown>,
-  warn: (msg: string, err: string) => void,
+  warn: (msg: string, err: string, path?: string) => void,
   /** Called with the files about to be handed to `process`. */
   onHandOver: (paths: string[]) => void = () => {},
   /** Called once with audio files in the inbox that Graffiti can't tag. */
   onUnsupported: (paths: string[]) => void = () => {},
+  /** Called when watching the inbox starts or stops (watchFolders or inboxPath changed, or stop()). */
+  onWatching: (watching: boolean, inboxPath: string) => void = () => {},
 ): () => void {
   const pending = new Map<string, string>() // path -> signature last seen
   const handled = new Set<string>()          // paths already handed over
   const reported = new Set<string>()         // unsupported paths already reported
+  const reportedUnreadable = new Set<string>() // unreadable folders already warned about
+  let watchingPath: string | null = null
 
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -57,8 +68,20 @@ export function startInboxWatcher(
     try {
       const cfg = await getConfig()
       delay = intervalMsFor(cfg)
-      if (!cfg.watchFolders || !cfg.inboxPath) { pending.clear(); return }
-      const { audio: current, unsupported } = await walkAudio(cfg.inboxPath)
+      const active = cfg.watchFolders && cfg.inboxPath ? cfg.inboxPath : null
+      if (active !== watchingPath) {
+        if (watchingPath) onWatching(false, watchingPath)
+        if (active) onWatching(true, active)
+        watchingPath = active
+      }
+      if (!active) { pending.clear(); return }
+      const { audio: current, unsupported, unreadable } = await walkAudio(active)
+      // Warn once per unreadable folder, again only after it was readable in between
+      for (const [dir, error] of unreadable) {
+        if (!reportedUnreadable.has(dir)) warn('Inbox folder not readable', error, dir)
+      }
+      for (const dir of [...reportedUnreadable]) if (!unreadable.has(dir)) reportedUnreadable.delete(dir)
+      for (const dir of unreadable.keys()) reportedUnreadable.add(dir)
       const unsupportedNow = new Set(unsupported)
       for (const p of [...reported]) if (!unsupportedNow.has(p)) reported.delete(p)
       const newlyUnsupported = unsupported.filter(p => !reported.has(p))
@@ -93,5 +116,10 @@ export function startInboxWatcher(
   }
   timer = setTimeout(tick, 0)
   timer.unref?.()
-  return () => { stopped = true; clearTimeout(timer) }
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    if (watchingPath) onWatching(false, watchingPath)
+    watchingPath = null
+  }
 }

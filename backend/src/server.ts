@@ -30,6 +30,7 @@ import { refetchAlbums, type RefetchEvent } from './pipeline/refetchAlbums.js'
 import { runReplayGain, libraryReplayGainGroups } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
 import { auditTags } from './pipeline/tagAudit.js'
+import { removeIgnoredTags } from './pipeline/removeIgnoredTags.js'
 import { organizeLibrary, reviewLibraryPaths } from './pipeline/organizeLibrary.js'
 import { startBatchJob, waitForBatchJob, snapshotJob, listBatchJobs, getBatchJob, dismissBatchJob } from './batch.js'
 import { computeHealth } from './pipeline/health.js'
@@ -39,11 +40,13 @@ import { fetchReleaseTracklist, lookupRecording, lookupReleasesText } from './pi
 import { fetchCoverArt } from './pipeline/coverart.js'
 import { startInboxWatcher } from './watcher.js'
 import { applyPuidPgid } from './privileges.js'
-import { log, setLogLevel, getLogLevel, errorDetails, isLogLevel, queryEvents, eventSources, clearEvents, errorsSince } from './eventLog.js'
+import { log, LOG_LEVELS, setLogLevel, getLogLevel, errorDetails, isLogLevel, queryEvents, eventSources, clearEvents, errorsSince } from './eventLog.js'
 import { folderProblems } from './folderAccess.js'
 import { assertWithinRoots, assertAllWithinRoots, configRoots, PathAccessError, type PathAccess } from './pathGuard.js'
 import { registerSecurity } from './security.js'
 import { redactSettings, settingsFromUpdate, SettingsError } from './settingsApi.js'
+import { HttpError, handleError } from './httpError.js'
+import { settingsChanges } from './settingsChanges.js'
 import multipart from '@fastify/multipart'
 
 const PORT = Number(process.env.PORT ?? 3001)
@@ -53,8 +56,21 @@ type RebuildResult = { added: number; skipped: number; durationMs: number } | { 
 let rgBatchStatus = { running: false, total: 0, done: 0, failed: 0, errors: [] as string[] }
 let rebuildStatus: { running: boolean; result: RebuildResult | null } = { running: false, result: null }
 
+/** Logs a cover art change made to several files, and fails the request if any file failed. */
+function artOutcome(action: string, paths: string[], results: PromiseSettledResult<unknown>[]): void {
+  const done = paths.filter((_, i) => results[i].status === 'fulfilled')
+  const failed = paths.flatMap((p, i) => {
+    const r = results[i]
+    return r.status === 'rejected' ? [{ path: p, error: (r.reason as Error)?.message ?? String(r.reason) }] : []
+  })
+  if (done.length) log.info('art', `${action}: ${done.length} file(s)`, { path: done.length === 1 ? done[0] : path.dirname(done[0]), details: { files: done } })
+  if (failed.length) {
+    throw new HttpError(500, `Failed for ${failed.length} track(s): ${failed[0].error}`, { source: 'art', path: failed[0].path, details: { failed } })
+  }
+}
+
 async function start() {
-  applyPuidPgid()
+  const ownershipProblems = applyPuidPgid()
   const config = await readConfig()
   initDrivers(config.bins)
   setLogLevel(config.logLevel)
@@ -62,16 +78,14 @@ async function start() {
     uid: process.getuid?.(), gid: process.getgid?.(), groups: process.getgroups?.(),
     library: config.libraryPath, inbox: config.inboxPath, logLevel: getLogLevel(),
   } })
+  for (const p of ownershipProblems) log.warn('system', p.problem, { path: p.path })
   for (const p of await folderProblems(config)) log.error('system', p.problem, { path: p.path })
 
   const app = Fastify({ logger: true })
-  // Any request that fails with an unexpected error is in the event log
-  app.addHook('onError', async (req, _reply, err) => {
-    if (err instanceof PathAccessError) return // a refusal, logged as a security warning
-    log.error('api', `${req.method} ${req.url.split('?')[0]} failed: ${err.message}`, { details: errorDetails(err) })
-  })
   // No CORS: the UI is served from the same origin. See security.ts.
-  registerSecurity(app)
+  // Any request that fails (thrown HttpError or unexpected error) is in the
+  // event log; path refusals are logged as security warnings instead.
+  registerSecurity(app, { onError: handleError })
   await app.register(multipart, { limits: { fileSize: MAX_INGEST_BYTES } })
 
   // Client-supplied paths must be inside the library, inbox or backup folder,
@@ -157,10 +171,18 @@ async function start() {
     }
     await writeConfig(next)
     initDrivers(next.bins)
+    // What was saved, compared with what was there (secrets show as "changed" only)
+    const changes = settingsChanges(before, await readConfig())
+    const logChanges = () => {
+      const keys = Object.keys(changes)
+      if (keys.length) log.info('settings', `Settings changed: ${keys.join(', ')}`, { details: { changes } })
+    }
+    // Log at whichever of the old and new log levels is more verbose
+    const lowering = isLogLevel(next.logLevel) && LOG_LEVELS.indexOf(next.logLevel) < LOG_LEVELS.indexOf(getLogLevel())
+    if (!lowering) logChanges()
     setLogLevel(next.logLevel)
-    if (before.logLevel !== next.logLevel && isLogLevel(next.logLevel)) log.info('settings', `Log level set to ${next.logLevel}`)
+    if (lowering) logChanges()
     if (['libraryPath', 'inboxPath'].some(k => before[k as keyof Config] !== next[k as keyof Config])) {
-      log.info('settings', 'Folders changed', { details: { library: next.libraryPath, inbox: next.inboxPath } })
       for (const p of await folderProblems(next)) log.error('settings', p.problem, { path: p.path })
     }
     reply.code(204).send()
@@ -322,11 +344,7 @@ async function start() {
     const results = await Promise.allSettled(
       trackPaths.map(p => addEmbeddedArt(p, imageData, mimeType, pictureType, config.bins))
     )
-    const failed = results.filter(r => r.status === 'rejected') as PromiseRejectedResult[]
-    if (failed.length > 0) {
-      reply.code(500)
-      return { error: `Failed for ${failed.length} track(s): ${failed[0].reason?.message ?? 'Unknown error'}` }
-    }
+    artOutcome('Cover art embedded', trackPaths, results)
     reply.code(204).send()
   })
 
@@ -334,14 +352,15 @@ async function start() {
     const { releaseId, releaseGroupId, size } = req.query
     if (!releaseId && !releaseGroupId) return reply.code(400).send({ error: 'releaseId or releaseGroupId required' })
     const sz = size === 'original' ? '' : size === '500' ? '-500' : size === '250' ? '-250' : '-1200'
+    let cover: Awaited<ReturnType<typeof fetchCoverArt>>
     try {
-      const cover = await fetchCoverArt({ releaseId, releaseGroupId }, sz)
-      if (!cover) return reply.code(404).send({ error: 'No cover art found' })
-      reply.header('X-Cover-Source', cover.source)
-      return reply.type(cover.mimeType).send(cover.data)
+      cover = await fetchCoverArt({ releaseId, releaseGroupId }, sz)
     } catch (e) {
-      return reply.code(502).send({ error: (e as Error).message })
+      throw HttpError.wrap(e, 'art', { status: 502, message: 'Cover art download failed', details: { releaseId, releaseGroupId } })
     }
+    if (!cover) return reply.code(404).send({ error: 'No cover art found' })
+    reply.header('X-Cover-Source', cover.source)
+    return reply.type(cover.mimeType).send(cover.data)
   })
 
   app.delete<{ Body: { trackPaths: string[] } }>('/api/art/embed', async (req, reply) => {
@@ -352,11 +371,7 @@ async function start() {
     const results = await Promise.allSettled(
       trackPaths.map(p => removeEmbeddedArt(p, config.bins))
     )
-    const failed = results.filter(r => r.status === 'rejected') as PromiseRejectedResult[]
-    if (failed.length > 0) {
-      reply.code(500)
-      return { error: `Failed for ${failed.length} track(s): ${failed[0].reason?.message ?? 'Unknown error'}` }
-    }
+    artOutcome('Cover art removed', trackPaths, results)
     reply.code(204).send()
   })
 
@@ -387,7 +402,12 @@ async function start() {
     const base64 = data.replace(/^data:[^;]+;base64,/, '')
     const filePath = path.join(folder, safeName)
     await guardPath(filePath)
-    await fs.writeFile(filePath, Buffer.from(base64, 'base64'))
+    try {
+      await fs.writeFile(filePath, Buffer.from(base64, 'base64'))
+    } catch (err) {
+      throw HttpError.wrap(err, 'art', { message: 'Image not saved', path: filePath })
+    }
+    log.info('art', 'Image saved', { path: filePath })
     reply.code(201).send({ filePath, name: safeName })
   })
 
@@ -395,7 +415,12 @@ async function start() {
     const { filePath } = req.body
     if (!filePath) return reply.code(400).send({ error: 'filePath required' })
     await guardPath(filePath)
-    await fs.unlink(filePath)
+    try {
+      await fs.unlink(filePath)
+    } catch (err) {
+      throw HttpError.wrap(err, 'art', { message: 'Image not deleted', path: filePath })
+    }
+    log.info('art', 'Image deleted', { path: filePath })
     reply.code(204).send()
   })
 
@@ -417,6 +442,7 @@ async function start() {
       if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
       throw e
     }
+    log.info('tags', `Tag definition saved: ${b.key}`, { details: { key: b.key, label: b.label, group: b.group } })
     reply.code(204).send()
   })
 
@@ -426,6 +452,7 @@ async function start() {
       if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
       throw e
     }
+    log.info('tags', `Tag definition deleted: ${req.body.key}`)
     reply.code(204).send()
   })
 
@@ -433,6 +460,7 @@ async function start() {
     const b = req.body
     if (!b?.vocabKey || !b?.value) return reply.code(400).send({ error: 'vocabKey, value required' })
     upsertTagVocabularyValue(getDb(), b.vocabKey, b.value)
+    log.info('tags', `Value added to ${b.vocabKey}: ${b.value}`)
     reply.code(204).send()
   })
 
@@ -459,15 +487,20 @@ async function start() {
       if (blocked.length > 0) {
         return reply.code(400).send({ error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') })
       }
-      const driver = driverFor(filePath)
-      // Vorbis comments (FLAC, OGG) are free-form names: write each edit to the
-      // name the file already uses for it, to avoid duplicate tags.
-      const ext = path.extname(filePath).toLowerCase()
-      const writes = ext === '.flac' || ext === '.ogg'
-        ? toFileKeys(req.body, await driver.readTags(filePath))
-        : req.body
-      await driver.writeTags(filePath, writes)
-      await rescanFile(filePath, driver)
+      try {
+        const driver = driverFor(filePath)
+        // Vorbis comments (FLAC, OGG) are free-form names: write each edit to the
+        // name the file already uses for it, to avoid duplicate tags.
+        const ext = path.extname(filePath).toLowerCase()
+        const writes = ext === '.flac' || ext === '.ogg'
+          ? toFileKeys(req.body, await driver.readTags(filePath))
+          : req.body
+        await driver.writeTags(filePath, writes)
+        log.info('tags', 'Tags written', { path: filePath, details: { keys: Object.keys(writes) } })
+        await rescanFile(filePath, driver)
+      } catch (err) {
+        throw HttpError.wrap(err, 'tags', { message: 'Tags not written', path: filePath })
+      }
       reply.code(204).send()
     }
   )
@@ -597,10 +630,10 @@ async function start() {
         if (v !== '' && v !== null && v !== undefined) merged[k] = v
       }
       await driver.writeTags(filePath, merged)
+      log.info('tags', 'Tags written', { path: filePath, details: { keys: Object.keys(tags).filter(k => tags[k] !== '' && tags[k] != null) } })
       return { ok: true }
     } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
+      throw HttpError.wrap(err, 'tags', { message: 'Tags not written', path: filePath })
     }
   })
 
@@ -626,6 +659,7 @@ async function start() {
     try {
       await processFiles(paths, await readConfig(), send)
     } catch (err: unknown) {
+      log.error('process', `Processing stopped: ${(err as Error).message}`, { details: errorDetails(err) })
       send({ path: '', phase: 'error', error: (err as Error).message })
     } finally {
       if (!raw.writableEnded) raw.end()
@@ -648,14 +682,18 @@ async function start() {
         byDir.get(dir)!.push(p)
       }
       const driver = driverFor(filePaths[0])
-      for (const groupPaths of byDir.values()) {
-        await runReplayGain(groupPaths, config.bins.rsgain, config.replaygainStandard)
+      for (const [dir, groupPaths] of byDir) {
+        try {
+          await runReplayGain(groupPaths, config.bins.rsgain, config.replaygainStandard)
+        } catch (err) {
+          throw HttpError.wrap(err, 'replaygain', { message: 'ReplayGain failed', path: dir })
+        }
+        log.info('replaygain', `ReplayGain written to ${groupPaths.length} file(s)`, { path: dir })
         await Promise.all(groupPaths.map(p => rescanFile(p, driver)))
       }
       return { ok: true }
     } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
+      throw HttpError.wrap(err, 'replaygain', { message: 'ReplayGain failed' })
     }
   })
 
@@ -716,7 +754,7 @@ async function start() {
       // retrieve and write the acoustid_id immediately without submitting anything.
       const mbidPaths = [...pendingPaths].filter(p => recordingIds?.[p])
       if (mbidPaths.length > 0) {
-        req.log.info({ count: mbidPaths.length }, 'acoustid-submit: checking list_by_mbid for existing acoustid_ids')
+        log.debug('acoustid', `Checking AcoustID for ${mbidPaths.length} known recording(s)`)
         const mbidToPath = new Map(mbidPaths.map(p => [recordingIds![p], p]))
         const existing = await listAcoustIDsByMbid([...mbidToPath.keys()], ACOUSTID_APP_KEY)
         for (const [mbid, acoustidId] of existing) {
@@ -728,28 +766,25 @@ async function start() {
             await rescanFile(filePath, driver)
             acoustidTagsWritten++
             pendingPaths.delete(filePath)
-            req.log.info({ file: path.basename(filePath), acoustidId }, 'acoustid-submit: existing acoustid_id written from list_by_mbid')
+            log.info('acoustid', 'AcoustID ID written', { path: filePath, details: { acoustidId } })
           } catch (err) {
-            req.log.warn({ file: path.basename(filePath), err: (err as Error).message }, 'acoustid-submit: tag write failed')
+            log.warn('acoustid', `Could not write the AcoustID tag: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
           }
         }
-        req.log.info({ found: existing.size, remaining: pendingPaths.size }, 'acoustid-submit: list_by_mbid done')
+        log.debug('acoustid', `AcoustID already knew ${existing.size} recording(s); ${pendingPaths.size} left to submit`)
       }
 
       if (pendingPaths.size === 0) {
-        req.log.info({ acoustidTagsWritten }, 'acoustid-submit: all resolved via list_by_mbid or already queued')
         return { ok: true, submitted: 0, acoustidTagsWritten }
       }
 
       // Step 2: generate fingerprints and batch-submit all remaining paths
-      req.log.info({ count: pendingPaths.size }, 'acoustid-submit: generating fingerprints')
       const pathList = [...pendingPaths]
 
       const tagsByPath = new Map([...getTagsJsonByPaths(db, pathList)].map(([p, json]) => [p, JSON.parse(json || '{}') as Record<string, string>]))
 
       const batchInputs: Array<{ filePath: string; submission: import('./pipeline/acoustid.js').AcoustIDSubmission }> = []
       for (const filePath of pathList) {
-        req.log.info({ file: path.basename(filePath) }, 'acoustid-submit: generating fingerprint')
         const fp = await generateFingerprint(filePath, config.bins.fpcalc)
         const tags = tagsByPath.get(filePath) ?? {}
         const normalise = (v: unknown) => (Array.isArray(v) ? v[0] : v) as string | undefined
@@ -770,7 +805,6 @@ async function start() {
         })
       }
 
-      req.log.info({ count: batchInputs.length }, 'acoustid-submit: batch submitting')
       const results = await batchSubmitAcoustID(batchInputs.map(b => b.submission), ACOUSTID_APP_KEY, userKey)
 
       // Store submissions in the queue — background job will poll and write tags
@@ -779,13 +813,11 @@ async function start() {
         .map(r => ({ submissionId: r.id, path: batchInputs[r.index].filePath }))
       insertPendingSubmissions(db, queueItems)
 
-      const statusUrl = `https://api.acoustid.org/v2/submission_status?client=${ACOUSTID_APP_KEY}&${queueItems.map(s => `id=${s.submissionId}`).join('&')}`
-      req.log.info({ count: queueItems.length, statusUrl }, 'acoustid-submit: queued, background job will write tags when imported')
+      log.info('acoustid', `Submitted ${queueItems.length} fingerprint(s) to AcoustID`, { details: { submissions: queueItems.map(s => s.submissionId) } })
 
       return { ok: true, submitted: queueItems.length, acoustidTagsWritten }
     } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
+      throw HttpError.wrap(err, 'acoustid', { message: 'AcoustID submission failed' })
     }
   })
 
@@ -843,6 +875,7 @@ async function start() {
             }
           }
         } catch (err) {
+          log.warn('musicbrainz', `Lookup failed: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
           perPath.push({ path: filePath, acoustidId: null, recordingId: null, artistId: null, recordingTitle: null, recordingArtist: null, releases: [], error: (err as Error).message })
         }
       }
@@ -852,8 +885,7 @@ async function start() {
 
       return { perPath, releases, totalPaths: filePaths.length }
     } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
+      throw HttpError.wrap(err, 'musicbrainz', { message: 'MusicBrainz lookup failed' })
     }
   })
 
@@ -869,8 +901,7 @@ async function start() {
       const releases = await lookupReleasesText(artist ?? '', album ?? '', creds, 25)
       return { releases }
     } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
+      throw HttpError.wrap(err, 'musicbrainz', { message: 'MusicBrainz search failed', details: { artist, album } })
     }
   })
 
@@ -889,8 +920,7 @@ async function start() {
       const assignments = files?.length ? matchFilesToTracks(files, release.tracks) : {}
       return { ...release, assignments }
     } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
+      throw HttpError.wrap(err, 'musicbrainz', { message: 'Could not load the MusicBrainz release', details: { releaseId } })
     }
   })
 
@@ -1063,8 +1093,7 @@ async function start() {
         identifiers: enriched.map(({ path, identTags: tags }) => ({ path, tags })),
       }
     } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
+      throw HttpError.wrap(err, 'musicbrainz', { message: 'Could not load the MusicBrainz release', details: { releaseId } })
     }
   })
 
@@ -1080,20 +1109,23 @@ async function start() {
       const blocked = blockedReadOnlyKeys(getDb(), Object.keys(w.tags ?? {}))
       if (blocked.length) { reply.code(400); return { error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') } }
     }
+    let current: string | undefined
     try {
       for (const { path: filePath, tags } of writes ?? []) {
+        current = filePath
         const driver = driverFor(filePath)
         const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
         await driver.writeTags(filePath, { ...existing as Record<string, string>, ...tags })
+        log.info('tags', 'MusicBrainz tags written', { path: filePath, details: { keys: Object.keys(tags ?? {}) } })
         await rescanFile(filePath, driver)
       }
+      current = undefined
       const db = getDb()
       upsertTagPrefs(db, prefsToSet ?? [])
       deleteTagPrefs(db, prefsToClear ?? [])
       return { ok: true }
     } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
+      throw HttpError.wrap(err, 'tags', { message: 'MusicBrainz tags not written', path: current })
     }
   })
 
@@ -1107,9 +1139,7 @@ async function start() {
       log.info('replaygain', `ReplayGain written to ${filePaths.length} file(s)`, { path: path.dirname(filePaths[0]) })
       return { ok: true }
     } catch (err: unknown) {
-      log.error('replaygain', `ReplayGain failed: ${(err as Error).message}`, { path: path.dirname(filePaths[0]), details: errorDetails(err) })
-      reply.code(500)
-      return { error: (err as Error).message }
+      throw HttpError.wrap(err, 'replaygain', { message: 'ReplayGain failed', path: path.dirname(filePaths[0]) })
     }
   })
 
@@ -1357,12 +1387,26 @@ async function start() {
       if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(event)}\n\n`)
     }
 
+    log.info('fix', `Fix started for ${paths.length} file(s)`, { path: path.dirname(paths[0]) })
+    const outcomes = { done: 0, review: 0, failed: 0 }
+    const countAndSend = (event: ProcessEvent) => {
+      if ('phase' in event) {
+        if (event.phase === 'done') outcomes.done++
+        else if (event.phase === 'needs-review') outcomes.review++
+        else if (event.phase === 'error') outcomes.failed++
+      }
+      send(event)
+    }
     try {
       const config = await readConfig()
-      await processFiles(paths, config, send)
+      await processFiles(paths, config, countAndSend)
 
       await refreshFixedTracks(paths)
+      const summary = `Fix finished: ${outcomes.done} done, ${outcomes.review} need review, ${outcomes.failed} failed`
+      if (outcomes.failed) log.warn('fix', summary, { path: path.dirname(paths[0]) })
+      else log.info('fix', summary, { path: path.dirname(paths[0]) })
     } catch (err: unknown) {
+      log.error('fix', `Fix stopped: ${(err as Error).message}`, { details: errorDetails(err) })
       send({ path: '', phase: 'error', error: (err as Error).message })
     } finally {
       if (!raw.writableEnded) raw.end()
@@ -1386,6 +1430,7 @@ async function start() {
       return updated
     })
     const updated = update()
+    log.info('library', `Health recomputed for ${updated} track(s)`)
     return { updated }
   })
 
@@ -1452,22 +1497,10 @@ async function start() {
       if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(data)}\n\n`)
     }
 
-    const db = getDb()
-    const rows = getAllTracks(db)
-    const total = rows.length
-
     try {
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i]
-        try {
-          const driver = driverFor(row.path)
-          const tagsToRemove: Record<string, string> = {}
-          for (const key of ignoredKeys) tagsToRemove[key] = ''
-          await driver.writeTags(row.path, tagsToRemove)
-          await rescanFile(row.path, driver)
-        } catch { /* skip unreadable files */ }
-        send({ done: i + 1, total, path: row.path })
-      }
+      await removeIgnoredTags(getAllTracks(getDb()).map(r => r.path), ignoredKeys, (done, total, p) => send({ done, total, path: p }))
+    } catch (err) {
+      log.error('tags', `Removing ignored tags stopped: ${(err as Error).message}`, { details: errorDetails(err) })
     } finally {
       if (!raw.writableEnded) raw.end()
     }
@@ -1500,11 +1533,11 @@ async function start() {
   async function pollAcoustIDQueue() {
     const db = getDb()
     const removed = removeStaleSubmissions(db)
-    if (removed > 0) app.log.info({ removed }, 'acoustid-queue: removed stale submissions')
+    if (removed > 0) log.info('acoustid', `Dropped ${removed} AcoustID submission(s) still pending after 24 hours`)
 
     const pending = getPendingSubmissions(db)
     if (pending.length === 0) return
-    app.log.info({ count: pending.length }, 'acoustid-queue: checking pending submissions')
+    log.debug('acoustid', `Checking ${pending.length} pending AcoustID submission(s)`)
 
     for (let i = 0; i < pending.length; i += ACOUSTID_BATCH_SIZE) {
       const batch = pending.slice(i, i + ACOUSTID_BATCH_SIZE)
@@ -1541,12 +1574,12 @@ async function start() {
   }
 
   setInterval(
-    () => pollAcoustIDQueue().catch(err => app.log.warn({ err: err.message }, 'acoustid-queue: poll error')),
+    () => pollAcoustIDQueue().catch(err => log.warn('acoustid', `AcoustID queue check failed: ${err.message}`, { details: errorDetails(err) })),
     ACOUSTID_POLL_INTERVAL
   )
   // Check once 30s after startup to pick up any submissions from a previous session
   setTimeout(
-    () => pollAcoustIDQueue().catch(err => app.log.warn({ err: err.message }, 'acoustid-queue: startup poll error')),
+    () => pollAcoustIDQueue().catch(err => log.warn('acoustid', `AcoustID queue check failed: ${err.message}`, { details: errorDetails(err) })),
     30_000
   )
 
@@ -1556,9 +1589,10 @@ async function start() {
       const job = startBatchJob(paths, cfg, { replaygain: true, promote: !!cfg.libraryPath })
       await waitForBatchJob(job.id)
     },
-    (msg, err) => log.error('watcher', `${msg}: ${err}`),
+    (msg, err, p) => log.warn('watcher', `${msg}: ${err}`, { path: p ?? null }),
     paths => log.info('watcher', `${paths.length} new file(s) in the inbox; starting a job`, { path: paths.length ? path.dirname(paths[0]) : null, details: { files: paths } }),
     paths => log.warn('watcher', `${paths.length} file(s) in the inbox can't be tagged and were left alone. Graffiti tags ${SUPPORTED_FORMATS_TEXT}`, { path: path.dirname(paths[0]), details: { files: paths } }),
+    (watching, inboxPath) => log.info('watcher', watching ? 'Watching the inbox for new files' : 'Stopped watching the inbox', { path: inboxPath }),
   )
 
   await app.listen({ port: PORT, host: '0.0.0.0' })

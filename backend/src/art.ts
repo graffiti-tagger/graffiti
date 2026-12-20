@@ -4,6 +4,7 @@ import os from 'os'
 import { randomUUID } from 'crypto'
 import NodeID3 from 'node-id3'
 import { runTool, tagWriteTimeout } from './runTool.js'
+import { errorDetails, log } from './eventLog.js'
 
 export interface ArtImage {
   data: Buffer
@@ -77,7 +78,9 @@ export async function extractAllFlacArt(filePath: string): Promise<ArtImage[]> {
     }
 
     return results
-  } catch {
+  } catch (err) {
+    // Callers treat [] as "no art"; say that it couldn't be read
+    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
     return []
   } finally {
     await handle?.close()
@@ -177,7 +180,9 @@ export async function extractAllMp3Art(filePath: string): Promise<ArtImage[]> {
     }
 
     return results
-  } catch {
+  } catch (err) {
+    // Callers treat [] as "no art"; say that it couldn't be read
+    log.warn('art', `Could not read embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
     return []
   } finally {
     await handle?.close()

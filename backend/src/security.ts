@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { PathAccessError } from './pathGuard.js'
 import { log } from './eventLog.js'
 
@@ -34,9 +34,13 @@ export function crossSiteReason(req: Pick<FastifyRequest, 'method' | 'headers'>)
  * - only JSON (and multipart, where a route reads it) bodies are parsed, so
  *   text/plain and form posts get 415;
  * - writes from another site (Sec-Fetch-Site / Origin) get 403.
- * Also turns PathAccessError into a 400/403 `{error}` reply.
+ * Also turns PathAccessError into a 400/403 `{error}` reply. Other errors go
+ * to `onError` (the app's error handler), or Fastify's default.
  */
-export function registerSecurity(app: FastifyInstance, opts: { warn?: Warn } = {}): void {
+export function registerSecurity(app: FastifyInstance, opts: {
+  warn?: Warn
+  onError?: (err: FastifyError, req: FastifyRequest, reply: FastifyReply) => unknown
+} = {}): void {
   const warn: Warn = opts.warn ?? log.warn
 
   app.removeContentTypeParser('text/plain')
@@ -56,6 +60,7 @@ export function registerSecurity(app: FastifyInstance, opts: { warn?: Warn } = {
       })
       return reply.code(err.statusCode).send({ error: err.message })
     }
+    if (opts.onError) return opts.onError(err as FastifyError, req, reply)
     throw err
   })
 }
