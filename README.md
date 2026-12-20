@@ -68,6 +68,8 @@ The image is published to both Docker Hub and the GitHub Container Registry, and
 - Docker Hub: `graffititagger/graffiti-tagger` (the default in `docker-compose.yml`)
 - GHCR: `ghcr.io/graffiti-tagger/graffiti`
 
+Tags: `latest` is the newest release, `X.Y.Z` and `X.Y` pin a release, and `edge` is the newest unreleased work on `main` (for testing; it may change the database in ways an older release can't read).
+
 **2. Start the app**
 
 ```bash

@@ -61,7 +61,7 @@ To try one, run it as a separate app: give it its own port and config folder, an
 
 ## Releases (maintainers)
 
-A release is a `vX.Y.Z` tag on `main`, for example made with GitHub's "Draft a new release". The tag is the only version: CD publishes the images as `X.Y.Z` and `X.Y`, and the UI shows `vX.Y.Z`. The `version` in `package.json` is a fixed `0.0.0` placeholder; don't bump it. Every push to `main` also publishes `latest`, shown in the UI as `main-<commit>`.
+A release is a `vX.Y.Z` tag on `main`, for example made with GitHub's "Draft a new release". The tag is the only version: CD publishes the images as `X.Y.Z` and `X.Y`, and the UI shows `vX.Y.Z`. The `version` in `package.json` is a fixed `0.0.0` placeholder; don't bump it. A release also moves `latest`, so `latest` is always the newest release. Every push to `main` publishes `edge` (unreleased work, shown in the UI as `main-<commit>`). To point `latest` back at an earlier release, run the "Point latest at a release" workflow.
 
 ## Licence
 

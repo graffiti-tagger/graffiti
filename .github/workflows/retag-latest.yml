@@ -1,0 +1,47 @@
+name: Point latest at a release
+
+# Manual: makes `latest` (GHCR and Docker Hub) point at an already-published
+# release image, e.g. to roll latest back. Nothing is rebuilt.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version already published, without the v (e.g. 0.3.0)"
+        required: true
+
+env:
+  GHCR_IMAGE: ghcr.io/graffiti-tagger/graffiti
+  DOCKERHUB_IMAGE: graffititagger/graffiti-tagger
+
+jobs:
+  retag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version must look like 0.3.0"; exit 1
+          fi
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Point latest at the release
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          docker buildx imagetools create -t "$GHCR_IMAGE:latest" "$GHCR_IMAGE:$VERSION"
+          docker buildx imagetools create -t "$DOCKERHUB_IMAGE:latest" "$DOCKERHUB_IMAGE:$VERSION"
+          docker buildx imagetools inspect "$GHCR_IMAGE:latest"
+          docker buildx imagetools inspect "$DOCKERHUB_IMAGE:latest"
