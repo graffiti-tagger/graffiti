@@ -2,6 +2,7 @@ import React from 'react'
 import { readSSEStream } from './ProcessPanel.jsx'
 import { initialDryRun, albumStatusLabel, isResolved } from './batchRefetch.js'
 import CancelJobButton from './CancelJobButton.jsx'
+import LibraryReleaseDialog from './LibraryReleaseDialog.jsx'
 import { getJob, cancelledText } from './jobs.js'
 
 const STATUS_COLOR = {
@@ -28,6 +29,8 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
   // The server job behind the run, for Cancel; and how a cancelled run ended
   const [jobId, setJobId] = React.useState(null)
   const [cancelNote, setCancelNote] = React.useState(null)
+  // The album whose release the user is choosing (its row's path)
+  const [choosing, setChoosing] = React.useState(null)
 
   const callbackRef = React.useRef(onComplete)
   React.useEffect(() => { callbackRef.current = onComplete }, [onComplete])
@@ -55,7 +58,11 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
         if (event.phase === 'album') {
           setStatuses(previous => ({
             ...previous,
-            [event.path]: { ...previous[event.path], album: event.album, status: event.status, message: event.message },
+            [event.path]: {
+              ...previous[event.path], album: event.album, status: event.status, message: event.message,
+              ...(event.paths ? { paths: event.paths } : {}),
+              ...(event.albumartist ? { albumartist: event.albumartist } : {}),
+            },
           }))
         } else if (event.phase === 'done') {
           setStatuses(previous => ({
@@ -142,7 +149,27 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
     setStarted(false)
   }
 
+  const chosen = choosing && statuses[choosing]
+  const chosenWritten = () => {
+    setStatuses(previous => ({
+      ...previous,
+      [choosing]: { ...previous[choosing], status: 'done', previewed: false, healthAfter: null, message: 'Tags written from the release you chose' },
+    }))
+    window.dispatchEvent(new CustomEvent('gt:library-refresh'))
+    callbackRef.current?.()
+  }
+
   return (
+    <>
+    {chosen && (
+      <LibraryReleaseDialog
+        paths={chosen.paths}
+        artist={chosen.albumartist ?? ''}
+        album={chosen.album ?? ''}
+        onClose={() => setChoosing(null)}
+        onApplied={chosenWritten}
+      />
+    )}
     <div className="dialog-backdrop" style={{ zIndex: 200 }} onClick={() => !running && onClose()}>
       <div onClick={e => e.stopPropagation()} className="dialog" style={{ boxShadow: '4px 4px 0 var(--cyan)', width: 700, maxHeight: '85dvh' }}>
         <div className="dialog-bar" style={{ padding: '14px 20px', borderBottom: '1.5px solid var(--line)', background: 'var(--bg-2)' }}>
@@ -170,6 +197,10 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
                 <span style={{ color: STATUS_COLOR[item.status] || 'var(--ink-4)', fontSize: 10, textTransform: 'uppercase' }}>{albumStatusLabel(item)}</span>
                 {item.healthAfter != null && <span style={{ color: item.diff > 0 ? 'var(--green)' : 'var(--ink-3)', fontSize: 10 }}>{item.healthBefore}% → {item.healthAfter}% · {item.nWritten} updated · {item.nSkipped} skipped</span>}
                 {dryRun && item.previewed && item.paths?.length > 0 && <button className="btn primary" disabled={running} onClick={() => applyAlbum(path, item.paths)} style={{ padding: '3px 8px', fontSize: 10 }}>Apply album</button>}
+                {!running && item.paths?.length > 0 && ['done', 'skipped', 'warn', 'error'].includes(item.status) && (
+                  <button className="btn" onClick={() => setChoosing(path)} style={{ padding: '3px 8px', fontSize: 10 }}
+                    title="Pick the MusicBrainz release yourself and choose which tags to write">Choose release…</button>
+                )}
                 {item.message && <span style={{ color: item.status === 'error' ? 'var(--pink)' : item.status === 'warn' ? 'var(--yellow)' : 'var(--ink-4)', fontSize: 10 }}>{item.message}</span>}
               </div>
             )
@@ -194,5 +225,6 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
         </div>
       </div>
     </div>
+    </>
   )
 }

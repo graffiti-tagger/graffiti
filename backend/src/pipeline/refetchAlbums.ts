@@ -18,7 +18,7 @@ export type RefetchEvent =
   // 'warn': some files were written and some failed; 'error' covers an album
   // where no file could be written. `failed` lists the files that failed.
   // 'cancelled': the job was cancelled before this album was written; nothing in it changed.
-  | { path: string; phase: 'album'; album: string; status: 'running' | 'done' | 'warn' | 'skipped' | 'error' | 'cancelled'; message?: string; failed?: FailedWrite[] }
+  | { path: string; phase: 'album'; album: string; albumartist?: string; paths?: string[]; status: 'running' | 'done' | 'warn' | 'skipped' | 'error' | 'cancelled'; message?: string; failed?: FailedWrite[] }
   | { path: string; step: RefetchStep; status: 'running' | 'ok' | 'warn' | 'error'; message?: string }
   | { path: string; phase: 'done'; album: string; albumartist: string; paths: string[]; healthBefore: number; healthAfter: number; nWritten: number; nSkipped: number; diff: number }
 
@@ -208,7 +208,7 @@ export async function refetchAlbums(
 
   for (const group of groups) {
     if (signal?.aborted) break
-    emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'running' })
+    emit({ path: group.paths[0], phase: 'album', album: group.album, albumartist: group.albumartist, paths: group.paths, status: 'running' })
 
     let result: RefetchResult = {
       album: group.album,
@@ -271,7 +271,7 @@ export async function refetchAlbums(
 
       if (signal?.aborted) {
         emit({ path: group.paths[0], step: 'resolve', status: 'warn', message: 'Cancelled' })
-        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'cancelled', message: 'Cancelled before any file was written' })
+        emit({ path: group.paths[0], phase: 'album', album: group.album, albumartist: group.albumartist, paths: group.paths, status: 'cancelled', message: 'Cancelled before any file was written' })
         break
       }
 
@@ -279,7 +279,7 @@ export async function refetchAlbums(
         emit({ path: group.paths[0], step: 'resolve', status: 'error', message: resolveMessage })
         result.skippedPaths = group.paths
         result.nSkipped = group.paths.length
-        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'skipped', message: resolveMessage })
+        emit({ path: group.paths[0], phase: 'album', album: group.album, albumartist: group.albumartist, paths: group.paths, status: 'skipped', message: resolveMessage })
         results.push(result)
         opts.onProgress?.(results.length, groups.length)
         continue
@@ -318,7 +318,7 @@ export async function refetchAlbums(
       }
       if (signal?.aborted) {
         emit({ path: group.paths[0], step: 'coverart', status: 'warn', message: 'Cancelled' })
-        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'cancelled', message: 'Cancelled before any file was written' })
+        emit({ path: group.paths[0], phase: 'album', album: group.album, albumartist: group.albumartist, paths: group.paths, status: 'cancelled', message: 'Cancelled before any file was written' })
         break
       }
       // From here the album is written in full, even if the job is cancelled
@@ -423,21 +423,21 @@ export async function refetchAlbums(
           const message = `No files written: ${nSkipped} of ${total} failed`
           result.error = message
           emit({ path: group.paths[0], step: 'write', status: 'error', message })
-          emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'error', message, failed })
+          emit({ path: group.paths[0], phase: 'album', album: group.album, albumartist: group.albumartist, paths: group.paths, status: 'error', message, failed })
         } else if (nSkipped > 0) {
           const message = `${nWritten} of ${total} files written; ${nSkipped} failed`
           emit({ path: group.paths[0], step: 'write', status: 'warn', message })
           emit({ path: group.paths[0], phase: 'done', album: group.album, albumartist: group.albumartist, paths: group.paths, healthBefore: result.healthBefore, healthAfter: result.healthAfter, nWritten, nSkipped, diff: result.diff })
-          emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'warn', message, failed })
+          emit({ path: group.paths[0], phase: 'album', album: group.album, albumartist: group.albumartist, paths: group.paths, status: 'warn', message, failed })
         } else {
           emit({ path: group.paths[0], step: 'write', status: 'ok', message: `${nWritten} written, ${nSkipped} skipped` })
           emit({ path: group.paths[0], phase: 'done', album: group.album, albumartist: group.albumartist, paths: group.paths, healthBefore: result.healthBefore, healthAfter: result.healthAfter, nWritten, nSkipped, diff: result.diff })
-          emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'done' })
+          emit({ path: group.paths[0], phase: 'album', album: group.album, albumartist: group.albumartist, paths: group.paths, status: 'done' })
         }
       })
 
     } catch (e) {
-      emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'error', message: (e as Error).message })
+      emit({ path: group.paths[0], phase: 'album', album: group.album, albumartist: group.albumartist, paths: group.paths, status: 'error', message: (e as Error).message })
     }
 
     results.push(result)

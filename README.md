@@ -225,7 +225,9 @@ curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/library/musicbrainz/search` `{artist?, album?}` | Search MusicBrainz releases |
-| `POST /api/library/musicbrainz/release-tracklist` `{releaseId}` | Fetch a release tracklist |
+| `POST /api/library/musicbrainz/lookup` `{paths}` | Release candidates for an album: fingerprint matches and the album's own release |
+| `POST /api/library/musicbrainz/preview` `{releaseId, paths, matches?}` | Each file's current and proposed tags for one release (read-only) |
+| `POST /api/library/musicbrainz/apply-tags` `{writes, prefsToSet?, prefsToClear?}` | Write the tags chosen in the release picker |
 | `GET /api/art?path=` / `GET /api/art/list?folder=` | Read embedded or folder cover art |
 | `GET /api/art/fetch?releaseId=&releaseGroupId=&size=` | Fetch front cover from the Cover Art Archive (release, then release group); returns the image. Embed it via `POST /api/art/embed` |
 | `POST /api/art/embed`, `DELETE /api/art/embed` `{trackPaths}` | Embed or remove cover art |

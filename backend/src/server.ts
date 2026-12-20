@@ -12,10 +12,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 import { readConfig, writeConfig, configReadError, Config } from './config.js'
 import { getVersion } from './version.js'
-import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
 import { initDrivers, driverFor } from './drivers/index.js'
 import { updateTags } from './tagWriter.js'
-import { defaultLabel } from './tagNames.js'
 import { getDb, getAllTracks, getLibraryTree, getTagsJsonByPaths, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagVocabularyValue } from './db.js'
 import { rescanFile } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
@@ -27,6 +25,7 @@ import { runTool, ToolTimeoutError, VERSION_TIMEOUT_MS } from './runTool.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, MAX_INGEST_BYTES, type IngestEvent } from './inbox-ingest.js'
 import { type ProcessEvent } from './pipeline/process.js'
 import { logRefetchEvent, type RefetchEvent } from './pipeline/refetchAlbums.js'
+import { registerMusicBrainzRoutes } from './musicbrainzRoutes.js'
 import { runReplayGain } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
 import { auditTags } from './pipeline/tagAudit.js'
@@ -38,7 +37,7 @@ import { startProcessRun, startRefetchRun, startLibraryReplayGain, startScan, st
 import { computeHealth } from './pipeline/health.js'
 import { lookupAcoustID, batchSubmitAcoustID, getSubmissionStatus, listAcoustIDsByMbid } from './pipeline/acoustid.js'
 import { ACOUSTID_APP_KEY } from './constants.js'
-import { musicbrainz, musicbrainzCredentials, type MBRelease } from './musicbrainz/client.js'
+import { musicbrainz, musicbrainzCredentials } from './musicbrainz/client.js'
 import { fetchCoverArt } from './pipeline/coverart.js'
 import { startInboxWatcher } from './watcher.js'
 import { applyPuidPgid } from './privileges.js'
@@ -802,226 +801,14 @@ async function start() {
     }
   })
 
-  // MusicBrainz lookup: fingerprint → AcoustID → MB → return candidate releases per path
-  app.post<{ Body: { paths: string[] } }>('/api/library/musicbrainz/lookup', async (req, reply) => {
-    const { paths: filePaths } = req.body
-    if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
-    await guardPaths(filePaths)
-    try {
-      const config = await readConfig()
-      const creds = musicbrainzCredentials(config)
-
-      type PerPath = {
-        path: string
-        acoustidId: string | null
-        recordingId: string | null
-        artistId: string | null
-        recordingTitle: string | null
-        recordingArtist: string | null
-        releases: MBRelease[]
-        error?: string
-      }
-
-      const perPath: PerPath[] = []
-      const releaseMap = new Map<string, MBRelease & { matchCount: number }>()
-
-      for (const filePath of filePaths) {
-        try {
-          const fp = await generateFingerprint(filePath, config.bins.fpcalc)
-          const matches = await lookupAcoustID(fp.fingerprint, fp.duration, ACOUSTID_APP_KEY)
-          if (!matches.length || !matches[0].recordingId) {
-            perPath.push({ path: filePath, acoustidId: matches[0]?.acoustidId ?? null, recordingId: null, artistId: null, recordingTitle: null, recordingArtist: null, releases: [] })
-            continue
-          }
-          const recording = await musicbrainz.getRecording(matches[0].recordingId, creds)
-          perPath.push({
-            path: filePath,
-            acoustidId: matches[0].acoustidId,
-            recordingId: recording.id,
-            artistId: recording.artistId,
-            recordingTitle: recording.title,
-            recordingArtist: recording.artist,
-            releases: recording.releases,
-          })
-          for (const rel of recording.releases) {
-            if (releaseMap.has(rel.id)) {
-              releaseMap.get(rel.id)!.matchCount++
-            } else {
-              releaseMap.set(rel.id, { ...rel, matchCount: 1 })
-            }
-          }
-        } catch (err) {
-          log.warn('musicbrainz', `Lookup failed: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
-          perPath.push({ path: filePath, acoustidId: null, recordingId: null, artistId: null, recordingTitle: null, recordingArtist: null, releases: [], error: (err as Error).message })
-        }
-      }
-
-      const releases = Array.from(releaseMap.values())
-        .sort((a, b) => b.matchCount - a.matchCount || a.date.localeCompare(b.date))
-
-      return { perPath, releases, totalPaths: filePaths.length }
-    } catch (err: unknown) {
-      throw HttpError.wrap(err, 'musicbrainz', { message: 'MusicBrainz lookup failed' })
-    }
-  })
-
-  // MusicBrainz text search: query by artist + album name
-  app.post<{ Body: { artist?: string; album?: string } }>('/api/library/musicbrainz/search', async (req, reply) => {
-    const { artist, album } = req.body
-    if (!artist && !album) { reply.code(400); return { error: 'artist or album required' } }
-    try {
-      const config = await readConfig()
-      const releases = await musicbrainz.searchReleases(artist ?? '', album ?? '', { limit: 25, creds: musicbrainzCredentials(config) })
-      return { releases }
-    } catch (err: unknown) {
-      throw HttpError.wrap(err, 'musicbrainz', { message: 'MusicBrainz search failed', details: { artist, album } })
-    }
-  })
-
-  // MusicBrainz release-tracklist: a release's tracklist for the review dialog (read-only).
-  // With `files`, also returns which track each file matches (by recording, disc/track
-  // number or unique title; never by list order). Unmatched files map to null.
-  app.post<{ Body: { releaseId: string; files?: FileTrackInfo[] } }>('/api/library/musicbrainz/release-tracklist', async (req, reply) => {
-    const { releaseId, files } = req.body
-    if (!releaseId) { reply.code(400); return { error: 'releaseId required' } }
-    try {
-      const config = await readConfig()
-      const release = await musicbrainz.getRelease(releaseId, musicbrainzCredentials(config))
-      const assignments = files?.length ? matchFilesToTracks(files, release.tracks) : {}
-      return { ...release, assignments }
-    } catch (err: unknown) {
-      throw HttpError.wrap(err, 'musicbrainz', { message: 'Could not load the MusicBrainz release', details: { releaseId } })
-    }
-  })
-
-  // MusicBrainz enrich: fetch release metadata and build a per-track tag diff vs current DB tags
-  app.post<{ Body: {
-    paths: string[]
-    releaseId: string
-    assignments?: Array<{ path: string; acoustidId: string; recordingId: string; artistId: string }>
-  } }>('/api/library/musicbrainz/enrich', async (req, reply) => {
-    const { paths, releaseId, assignments } = req.body
-    if (!paths?.length || !releaseId) { reply.code(400); return { error: 'paths and releaseId required' } }
-    try {
-      const config = await readConfig()
-      const release = await musicbrainz.getRelease(releaseId, musicbrainzCredentials(config))
-      const releaseTitle     = release.title
-      const releaseArtist    = release.artist
-      const releaseArtistId  = release.artistId
-      const releaseGroupId   = release.releaseGroupId
-      const releaseDate      = release.date
-      const releaseLabel     = release.labelName ?? ''
-      const releaseCatalogNo = release.labelCatalogNo ?? ''
-
-      type TrackInfo = {
-        recordingId: string; trackId: string; title: string
-        artist: string; artistId: string
-        trackNumber: string; trackCount: number; discNumber: number; discCount: number
-      }
-      const allTracks: TrackInfo[] = release.tracks.map(t => ({
-        recordingId: t.recordingId,
-        trackId:     t.trackId,
-        title:       t.title,
-        artist:      t.artist || releaseArtist,
-        artistId:    t.artistId || releaseArtistId,
-        trackNumber: t.number,
-        trackCount:  t.trackCount,
-        discNumber:  t.discNumber,
-        discCount:   t.discCount,
-      }))
-
-      const assignmentByPath = new Map((assignments ?? []).map(a => [a.path, a]))
-      const trackByRecordingId = new Map(allTracks.map(t => [t.recordingId, t]))
-
-      const db = getDb()
-      const tagsByPath = new Map(
-        [...getTagsJsonByPaths(db, paths)].map(([p, json]) => [p, JSON.parse(json || '{}') as Record<string, string | string[]>])
-      )
-      const prefsMap = getTagPrefs(db, paths)
-
-      // Each tag's display name, as Settings → Tags shows it
-      const labelOf = new Map(getTagSchema(db).tags.map(t => [t.key, t.label]))
-
-      const normalise = (v: unknown): string => {
-        if (v == null) return ''
-        const s = Array.isArray(v) ? v[0] : v
-        return String(s ?? '').trim()
-      }
-
-      const enriched = paths.map((filePath, pos) => {
-        const assignment     = assignmentByPath.get(filePath)
-        const assignedRecId  = assignment?.recordingId ?? ''
-        const acoustidId     = assignment?.acoustidId  ?? ''
-        const assignArtistId = assignment?.artistId    ?? ''
-
-        const trackInfo: TrackInfo | undefined =
-          (assignedRecId ? trackByRecordingId.get(assignedRecId) : undefined) ?? allTracks[pos]
-
-        // Prefer the assignment's recording ID (from fingerprint match), fall back to
-        // the position-matched track's ID (used when coming from manual MB search)
-        const recordingId = assignedRecId || trackInfo?.recordingId || ''
-
-        const currentTags = tagsByPath.get(filePath) ?? {}
-        const pathPrefs   = prefsMap.get(filePath)  ?? new Set<string>()
-
-        const proposed: Record<string, string> = {}
-        if (trackInfo) {
-          proposed.title       = trackInfo.title
-          proposed.artist      = trackInfo.artist
-          proposed.albumartist = releaseArtist
-          proposed.album       = releaseTitle
-          proposed.tracknumber = trackInfo.trackNumber
-          proposed.tracktotal  = String(trackInfo.trackCount)
-          proposed.discnumber  = String(trackInfo.discNumber)
-          proposed.disctotal   = String(trackInfo.discCount)
-          proposed.date        = releaseDate
-          if (releaseLabel)     proposed.label         = releaseLabel
-          if (releaseCatalogNo) proposed.catalognumber = releaseCatalogNo
-        }
-
-        const diffs = Object.entries(proposed)
-          .filter(([key, proposedVal]) => {
-            const cur = normalise(currentTags[key])
-            const pro = proposedVal.trim()
-            if (!pro) return false
-            // Normalise tracknumber/discnumber for comparison (strip /total suffix)
-            if (key === 'tracknumber' || key === 'discnumber') {
-              return (cur.split('/')[0].trim() || '0') !== (pro.split('/')[0].trim() || '0')
-            }
-            return cur !== pro
-          })
-          .map(([key, proposedVal]) => ({
-            key,
-            label: labelOf.get(key) ?? defaultLabel(key),
-            current: normalise(currentTags[key]),
-            proposed: proposedVal,
-            preferLocal: pathPrefs.has(key),
-          }))
-
-        const artistId = trackInfo?.artistId || assignArtistId || releaseArtistId
-        const identTags: Record<string, string> = {
-          musicbrainz_releaseid:      releaseId,
-          musicbrainz_artistid:       artistId,
-          musicbrainz_releasegroupid: releaseGroupId,
-          musicbrainz_releasetrackid: trackInfo?.trackId ?? '',
-        }
-        if (recordingId) identTags.musicbrainz_recordingid = recordingId
-        if (acoustidId)  identTags.acoustid_id             = acoustidId
-
-        return { path: filePath, filename: filePath.split('/').pop() ?? filePath, diffs, identTags }
-      })
-
-      return {
-        releaseTitle,
-        releaseArtist,
-        releaseDate,
-        releaseLabel,
-        tracks:      enriched.map(({ path, filename, diffs }) => ({ path, filename, diffs })),
-        identifiers: enriched.map(({ path, identTags: tags }) => ({ path, tags })),
-      }
-    } catch (err: unknown) {
-      throw HttpError.wrap(err, 'musicbrainz', { message: 'Could not load the MusicBrainz release', details: { releaseId } })
-    }
+  registerMusicBrainzRoutes(app, {
+    guardPaths,
+    musicbrainz,
+    credentials: async () => musicbrainzCredentials(await readConfig()),
+    fingerprint: async filePath => generateFingerprint(filePath, (await readConfig()).bins.fpcalc),
+    acoustid: (fingerprint, duration) => lookupAcoustID(fingerprint, duration, ACOUSTID_APP_KEY),
+    readTags: filePath => driverFor(filePath).readTags(filePath),
+    tagPrefs: paths => getTagPrefs(getDb(), paths),
   })
 
   // MusicBrainz apply-tags: write approved metadata + identifier tags, persist tag preferences
