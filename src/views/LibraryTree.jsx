@@ -17,6 +17,8 @@ import { findSelectedTrack, isMultiDisc, trackLabel } from '../components/librar
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
 import { deleteOutcome } from './deleteOutcome.js'
 import { toast } from '../components/Toast.jsx'
+import CancelJobButton from '../components/CancelJobButton.jsx'
+import { findRunningJob, cancelledText } from '../components/jobs.js'
 import { pressable, treeKeyAction } from '../lib/a11y.js'
 
 const MIN_PANEL = 220
@@ -189,7 +191,9 @@ const LibraryTree = ({ onAddMusic }) => {
       setScanResult(result)
       fetchTree()
     } catch (e) {
-      setScanResult({ error: e.message })
+      // A cancelled scan answers 409 with the job; folders done so far are updated
+      if (e.body?.cancelled) { setScanResult({ cancelled: cancelledText(e.body.job) }); fetchTree() }
+      else setScanResult({ error: e.message })
     } finally {
       setScanning(false)
     }
@@ -220,7 +224,7 @@ const LibraryTree = ({ onAddMusic }) => {
       const data = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(data.error || 'Unable to start ReplayGain')
       if (!data.total) { setBatchError('No tracks need ReplayGain.'); return }
-      setRg({ running: true, total: data.total, done: 0, failed: 0, errors: [] })
+      setRg({ running: true, total: data.total, done: 0, failed: 0, errors: [], jobId: data.jobId, status: 'running' })
     } catch (e) { setBatchError(e.message) }
   }
 
@@ -320,7 +324,9 @@ const LibraryTree = ({ onAddMusic }) => {
   const albumObj  = artistObj && sel?.album ? artistObj.albums.find(al => al.name === sel.album) : null
 
   const statusLeft = scanResult
-    ? scanResult.error
+    ? scanResult.cancelled
+      ? `Scan ${scanResult.cancelled.charAt(0).toLowerCase()}${scanResult.cancelled.slice(1)}`
+      : scanResult.error
       ? `Scan error: ${scanResult.error}`
       : `Scan complete — ${scanResult.added} added, ${scanResult.updated} updated, ${scanResult.skipped} unchanged in ${(scanResult.durationMs / 1000).toFixed(1)}s`
     : sel
@@ -356,6 +362,7 @@ const LibraryTree = ({ onAddMusic }) => {
               aria-disabled={scanning || undefined}
               style={{ cursor: scanning ? "default" : "pointer", fontSize: 18, color: scanning ? "var(--green)" : "var(--ink-3)", userSelect: "none" }}
             ><span aria-hidden="true" style={{ display: "inline-block", animation: scanning ? "spin 1s linear infinite" : "none" }}>↻</span></button>
+            {scanning && <CancelJobButton jobId={() => findRunningJob('scan').then(j => j?.id)} label="Cancel scan" />}
           </div>
 
           <label style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: "1px solid var(--line-soft)", fontSize: 12, cursor: "pointer" }}>
@@ -371,8 +378,14 @@ const LibraryTree = ({ onAddMusic }) => {
             <button className="btn sm" onClick={refetchUnhealthy}>Auto-refetch unhealthy albums</button>
             <button className="btn sm" disabled={rg?.running} onClick={() => startReplayGain('missing')}>ReplayGain: missing</button>
             <button className="btn sm" disabled={rg?.running} onClick={() => { if (window.confirm('Re-scan ReplayGain for the entire library? This can take a long time.')) startReplayGain('all') }}>ReplayGain: all</button>
-            {rg && <div style={{ fontSize: 11, color: rg.failed ? 'var(--pink)' : 'var(--ink-3)' }} title={rg.errors?.join('\n')}>
-              ReplayGain {rg.running ? 'running' : 'done'}: {rg.done}/{rg.total}{rg.failed ? ` · ${rg.failed} failed` : ''}
+            {rg && <div style={{ fontSize: 11, color: rg.failed ? 'var(--pink)' : 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }} title={rg.errors?.join('\n')}>
+              <span>
+                {rg.status === 'cancelled'
+                  ? `ReplayGain ${cancelledText({ done: rg.done, total: rg.total }, 'files').toLowerCase()}`
+                  : `ReplayGain ${rg.status === 'cancelling' ? 'cancelling' : rg.running ? 'running' : 'done'}: ${rg.done}/${rg.total}`}
+                {rg.failed ? ` · ${rg.failed} failed` : ''}
+              </span>
+              {rg.running && rg.jobId && <CancelJobButton key={rg.jobId} jobId={rg.jobId} cancelling={rg.status === 'cancelling'} />}
             </div>}
             <button className="btn sm" onClick={() => setTagAuditOpen(true)}>Audit file tags</button>
             <button className="btn sm" onClick={() => setPathReviewOpen(true)}>Review file paths</button>

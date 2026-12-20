@@ -64,3 +64,21 @@ test('timeoutForFiles grows with file size and ignores missing files', async () 
   await writeFile(f, Buffer.alloc(2 * 1024 * 1024))
   assert.equal(await timeoutForFiles([f, join(dir, 'missing')], 1000, 500), 2000)
 })
+
+test('a signal kills the tool and rejects with CancelledError; an aborted signal never starts it', async () => {
+  const { CancelledError } = await import('../cancel.js')
+  const marker = join(dir, 'pid-cancel')
+  const script = `require('fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 60000)`
+  const ctrl = new AbortController()
+  const p = runTool(process.execPath, ['-e', script], { timeoutMs: 60_000, killGraceMs: 200, signal: ctrl.signal, file: '/music/a.flac' })
+  const { readFile } = await import('node:fs/promises')
+  let pid = 0
+  for (let i = 0; i < 200 && !pid; i++) { pid = Number(await readFile(marker, 'utf8').catch(() => '0')); if (!pid) await new Promise(r => setTimeout(r, 20)) }
+  assert.ok(alive(pid))
+  const started = Date.now()
+  ctrl.abort()
+  await assert.rejects(p, (err: Error) => err instanceof CancelledError && /stopped: cancelled on \/music\/a.flac/.test(err.message))
+  assert.ok(Date.now() - started < 3000)
+  assert.equal(alive(pid), false)
+  await assert.rejects(runTool(process.execPath, ['-e', ''], { timeoutMs: 5000, signal: ctrl.signal }), CancelledError)
+})

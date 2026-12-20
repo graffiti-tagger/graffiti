@@ -2,6 +2,7 @@
 // request can't stall a batch job forever.
 import { setTimeout, clearTimeout } from 'node:timers'
 import { log } from './eventLog.js'
+import { CancelledError, currentSignal } from './cancel.js'
 
 /** One MusicBrainz web service request (including its body). */
 export const MUSICBRAINZ_TIMEOUT_MS = 30_000
@@ -26,6 +27,7 @@ const hostOf = (url: string) => { try { return new URL(url).host } catch { retur
  * body is read into memory before returning, so use it for small API
  * responses only. The returned Response has the same status and headers.
  * A timeout rejects with FetchTimeoutError and is logged to the event log.
+ * Cancelling the current job (cancel.ts) aborts the request with CancelledError.
  */
 export async function fetchWithTimeout(
   url: string,
@@ -36,7 +38,10 @@ export async function fetchWithTimeout(
   // AbortSignal.timeout runs on Node's internal timers, so tests that replace
   // globalThis.setTimeout don't fire it early.
   const timeout = AbortSignal.timeout(timeoutMs)
-  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+  const job = currentSignal()
+  if (job?.aborted) throw new CancelledError()
+  const signals = [init.signal, timeout, job].filter((s): s is AbortSignal => !!s)
+  const signal = signals.length > 1 ? AbortSignal.any(signals) : timeout
   try {
     const res = await fetch(url, { ...init, signal })
     const body = await res.arrayBuffer()
@@ -44,6 +49,7 @@ export async function fetchWithTimeout(
       status: res.status, statusText: res.statusText, headers: res.headers,
     })
   } catch (err) {
+    if (job?.aborted) throw new CancelledError()
     if (!timeout.aborted) throw err
     const message = `${hostOf(url)} request timed out after ${Math.round(timeoutMs / 100) / 10}s`
     if (opts.logTimeout !== false) {

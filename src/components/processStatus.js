@@ -33,6 +33,8 @@ export function applyProcessEvent(fs, event) {
       steps: { ...next.steps, [event.step]: { status: event.status, message: event.message ?? null, detail: event.detail ?? null } },
     }
   }
+  // Cancelled before it finished: back to idle, so it can be processed again
+  if (event.phase === 'cancelled') return cancelFile(next)
   if (event.phase) {
     next = { ...next, phase: event.phase, result: event.result ?? null, reason: event.reason ?? null }
     if (event.phase === 'error') {
@@ -42,6 +44,11 @@ export function applyProcessEvent(fs, event) {
     }
   }
   return next
+}
+
+/** A file whose run was cancelled before it finished: idle again, with a note. */
+export function cancelFile(fs) {
+  return { ...fs, phase: 'idle', result: null, error: null, errorDetail: null, note: 'Cancelled before this file finished', steps: stopRunningSteps(fs.steps ?? {}) }
 }
 
 /** Marks a file failed outside the stream (network error, promote refused). */

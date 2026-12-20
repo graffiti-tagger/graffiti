@@ -16,10 +16,6 @@ The HTTP API has no login: anyone who can reach the port can use it. The README 
 
 Refetch and batch jobs treat a folder as an album. An inbox with many albums' files in one folder is grouped by folder plus album tags for refetch, but ReplayGain album gain (`backend/src/replaygain.ts`) uses the whole folder, so it computes one album gain across several albums.
 
-### Jobs can't be cancelled
-
-Batch jobs, ReplayGain batches, refetch and fix runs have no cancel endpoint or button. A long run started by mistake has to finish or the container has to restart.
-
 ## Gaps
 
 ### M4B not supported

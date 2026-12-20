@@ -6,8 +6,10 @@ import { fingerprintReleases, rankReleaseCandidates } from './releaseCandidates.
 import { promoteOutcome } from './promoteOutcome.js'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import {
-  PIPELINE_STEPS, blankFileStatus, applyProcessEvent, failFile, fileOutcome, statusBadge, summarizeOutcomes, stepText,
+  PIPELINE_STEPS, blankFileStatus, applyProcessEvent, cancelFile, failFile, fileOutcome, statusBadge, summarizeOutcomes, stepText,
 } from './processStatus.js'
+import CancelJobButton from './CancelJobButton.jsx'
+import { getJob, cancelledText } from './jobs.js'
 
 export { PIPELINE_STEPS, blankFileStatus }
 
@@ -699,6 +701,9 @@ const ProcessPanel = ({
 }) => {
   const [fileStatuses, setFileStatuses] = React.useState({})
   const [processing, setProcessing] = React.useState(false)
+  // The server job behind the run, for Cancel; and how a cancelled run ended
+  const [jobId, setJobId] = React.useState(null)
+  const [cancelNote, setCancelNote] = React.useState(null)
   const [reviewGroup, setReviewGroup] = React.useState(null)
   const [rgRunning, setRgRunning] = React.useState(new Set())
   const [promoteRunning, setPromoteRunning] = React.useState(new Set())
@@ -728,6 +733,8 @@ const ProcessPanel = ({
   const startProcessing = React.useCallback(async (paths) => {
     if (processing || paths.length === 0) return
     setProcessing(true)
+    setCancelNote(null)
+    let cancelled = false
     setFileStatuses(prev => {
       const next = { ...prev }
       for (const p of paths) next[p] = { ...blankFileStatus(), phase: 'running' }
@@ -746,6 +753,8 @@ const ProcessPanel = ({
         failFiles(paths, `Not processed: ${error}`)
         return
       }
+      const id = res.headers.get('X-Job-Id')
+      setJobId(id)
       for await (const event of readSSEStream(res)) {
         // An error for the whole run comes with no path
         if (!event.path && event.phase === 'error') {
@@ -754,6 +763,13 @@ const ProcessPanel = ({
         }
         applyEvent(event)
       }
+      if (id) {
+        const job = await getJob(id).catch(() => null)
+        if (job?.status === 'cancelled') {
+          cancelled = true
+          setCancelNote(cancelledText(job))
+        }
+      }
     } catch (e) {
       toast(`Processing stopped: ${errorMessage(e)}`, { tone: 'error' })
     } finally {
@@ -761,10 +777,13 @@ const ProcessPanel = ({
       setFileStatuses(prev => {
         const next = { ...prev }
         for (const p of paths) {
-          if (next[p]?.phase === 'running') next[p] = failFile(next[p], 'Processing stopped before this file finished')
+          if (next[p]?.phase === 'running') {
+            next[p] = cancelled ? cancelFile(next[p]) : failFile(next[p], 'Processing stopped before this file finished')
+          }
         }
         return next
       })
+      setJobId(null)
       setProcessing(false)
     }
   }, [processing, endpoint])
@@ -895,12 +914,16 @@ const ProcessPanel = ({
         </span>
         <span style={{ fontSize: 12, color: 'var(--ink-4)', whiteSpace: 'nowrap' }}>{selected.size} file{selected.size !== 1 ? 's' : ''} · {albumGroups.length} album{albumGroups.length !== 1 ? 's' : ''}</span>
         <span data-testid="process-summary" style={{ flex: 1, minWidth: 0, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' }}>
+          {cancelNote && !processing && (
+            <span data-testid="process-cancelled" style={{ color: 'var(--yellow)', marginRight: summary.text ? 8 : 0 }}>{cancelNote}{summary.text ? ' ·' : ''}</span>
+          )}
           {summary.text && (
             <span title={summary.text} style={{ color: summary.failed ? 'var(--pink)' : summary.review ? 'var(--yellow)' : summary.running ? 'var(--ink-3)' : 'var(--green)' }}>
               {summary.text}
             </span>
           )}
         </span>
+        {processing && jobId && <CancelJobButton key={jobId} jobId={jobId} />}
         {!processing && [...selected].some(p => (fileStatuses[p]?.phase ?? 'idle') === 'idle') && (
           <button
             className="btn primary sm"

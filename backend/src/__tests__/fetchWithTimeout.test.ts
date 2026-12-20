@@ -68,3 +68,12 @@ test('idleTimeout fires only after a quiet period', async () => {
   assert.ok(idle.signal.reason instanceof FetchTimeoutError)
   idle.clear()
 })
+
+test('the current job\'s cancel aborts a request with CancelledError, not a timeout', async () => {
+  const { withSignal, CancelledError } = await import('../cancel.js')
+  const ctrl = new AbortController()
+  const p = withSignal(ctrl.signal, () => fetchWithTimeout(`${base}/never`, {}, 10_000))
+  setTimeout(() => ctrl.abort(), 50)
+  await assert.rejects(p, CancelledError)
+  await assert.rejects(withSignal(ctrl.signal, () => fetchWithTimeout(`${base}/ok`, {}, 10_000)), CancelledError)
+})

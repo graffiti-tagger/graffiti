@@ -1,4 +1,4 @@
-import Fastify from 'fastify'
+import Fastify, { type FastifyReply } from 'fastify'
 import fastifyStatic from '@fastify/static'
 import fs from 'fs/promises'
 import path from 'path'
@@ -13,11 +13,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 import { readConfig, writeConfig, configReadError, Config } from './config.js'
 import { getVersion } from './version.js'
 import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
-import { initDrivers, driverFor, TagDrivers } from './drivers/index.js'
+import { initDrivers, driverFor } from './drivers/index.js'
 import { updateTags } from './tagWriter.js'
 import { defaultLabel } from './tagNames.js'
 import { getDb, getAllTracks, getLibraryTree, getTagsJsonByPaths, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagVocabularyValue } from './db.js'
-import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
+import { rescanFile } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
 import { toLogicalTags } from './tagKeys.js'
@@ -26,14 +26,16 @@ import { SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessag
 import { runTool, ToolTimeoutError, VERSION_TIMEOUT_MS } from './runTool.js'
 import { fetchWithTimeout, MUSICBRAINZ_TIMEOUT_MS } from './fetchWithTimeout.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, MAX_INGEST_BYTES, type IngestEvent } from './inbox-ingest.js'
-import { processFiles, type ProcessEvent } from './pipeline/process.js'
-import { refetchAlbums, logRefetchEvent, type RefetchEvent } from './pipeline/refetchAlbums.js'
-import { runReplayGain, libraryReplayGainGroups } from './pipeline/replaygain.js'
+import { type ProcessEvent } from './pipeline/process.js'
+import { logRefetchEvent, type RefetchEvent } from './pipeline/refetchAlbums.js'
+import { runReplayGain } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
 import { auditTags } from './pipeline/tagAudit.js'
-import { removeIgnoredTags } from './pipeline/removeIgnoredTags.js'
 import { organizeLibrary, reviewLibraryPaths } from './pipeline/organizeLibrary.js'
 import { startBatchJob, waitForBatchJob, snapshotJob, listBatchJobs, getBatchJob, dismissBatchJob } from './batch.js'
+import { currentSignal } from './cancel.js'
+import { registerJobRoutes, startJob, latestJob, getJob, JobConflictError, type JobInfo } from './jobs.js'
+import { startProcessRun, startRefetchRun, startLibraryReplayGain, startScan, startRemoveIgnoredTags, type LibraryReplayGainState } from './jobKinds.js'
 import { computeHealth } from './pipeline/health.js'
 import { lookupAcoustID, batchSubmitAcoustID, getSubmissionStatus, listAcoustIDsByMbid } from './pipeline/acoustid.js'
 import { ACOUSTID_APP_KEY } from './constants.js'
@@ -54,9 +56,53 @@ import multipart from '@fastify/multipart'
 const PORT = Number(process.env.PORT ?? 3001)
 const ART_BODY_LIMIT = 20 * 1024 * 1024 // 20 MB for base64-encoded image uploads
 
-type RebuildResult = { added: number; skipped: number; durationMs: number } | { error: string }
-let rgBatchStatus = { running: false, total: 0, done: 0, failed: 0, errors: [] as string[] }
-let rebuildStatus: { running: boolean; result: RebuildResult | null } = { running: false, result: null }
+const isRunning = (job: JobInfo | undefined) => job?.status === 'running' || job?.status === 'cancelling'
+
+/** Answers a job conflict with 409 and the running job; anything else is rethrown. */
+function conflictReply(err: unknown, reply: { code: (n: number) => unknown }) {
+  if (!(err instanceof JobConflictError)) throw err
+  reply.code(409)
+  return { error: err.message, job: err.conflict }
+}
+
+const SSE_HEADERS = { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' }
+
+/**
+ * A server-sent event stream for a job's events. Events sent before open()
+ * (a job starts at once) are held until then. The X-Job-Id response header
+ * names the job, for POST /api/jobs/:id/cancel.
+ */
+function sseStream<T>(reply: FastifyReply) {
+  const raw = reply.raw
+  let opened = false
+  const pending: T[] = []
+  const write = (event: T) => { if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(event)}\n\n`) }
+  return {
+    send: (event: T) => { if (opened) write(event); else pending.push(event) },
+    open(jobId: string) {
+      reply.hijack()
+      raw.writeHead(200, { ...SSE_HEADERS, 'X-Job-Id': jobId })
+      opened = true
+      for (const event of pending.splice(0)) write(event)
+    },
+    end: () => { if (!raw.writableEnded) raw.end() },
+  }
+}
+
+/** Processing or Fix as a job, streamed as server-sent events until it finishes. */
+async function streamProcessRun(kind: 'process' | 'fix', paths: string[], reply: FastifyReply) {
+  const config = await readConfig()
+  const stream = sseStream<ProcessEvent>(reply)
+  let started
+  try {
+    started = startProcessRun(kind, paths, config, stream.send)
+  } catch (err) {
+    return conflictReply(err, reply)
+  }
+  stream.open(started.job.id)
+  await started.done
+  stream.end()
+}
 
 /** Logs a cover art change made to several files, and fails the request if any file failed. */
 function artOutcome(action: string, paths: string[], results: PromiseSettledResult<unknown>[]): void {
@@ -111,6 +157,9 @@ async function start() {
       return reply.sendFile('index.html')
     })
   }
+
+  // --- Jobs: list, get, cancel (see jobs.ts) ---
+  registerJobRoutes(app)
 
   // --- Tools status ---
 
@@ -612,27 +661,7 @@ async function start() {
     const { paths } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
     await guardPaths(paths)
-
-    reply.hijack()
-    const raw = reply.raw
-    raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive',
-    })
-
-    const send = (event: ProcessEvent) => {
-      if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(event)}\n\n`)
-    }
-
-    try {
-      await processFiles(paths, await readConfig(), send)
-    } catch (err: unknown) {
-      log.error('process', `Processing stopped: ${(err as Error).message}`, { details: errorDetails(err) })
-      send({ path: '', phase: 'error', error: (err as Error).message })
-    } finally {
-      if (!raw.writableEnded) raw.end()
-    }
+    return streamProcessRun('process', paths, reply)
   })
 
   // --- Inbox ReplayGain ---
@@ -666,38 +695,25 @@ async function start() {
     }
   })
 
-  app.get('/api/library/replaygain/batch', async () => rgBatchStatus)
+  // The library ReplayGain job, in the shape this endpoint has always had,
+  // plus the job's id and status (for cancelling it)
+  app.get('/api/library/replaygain/batch', async () => {
+    const job = latestJob('replaygain')
+    if (!job) return { running: false, total: 0, done: 0, failed: 0, errors: [] }
+    const state = (job.result ?? { failed: 0, errors: [] }) as LibraryReplayGainState
+    return { running: isRunning(job), total: job.total, done: job.done, failed: state.failed, errors: state.errors, jobId: job.id, status: job.status }
+  })
 
   // Background ReplayGain scan for the whole library, or only tracks missing the tag
   app.post<{ Body: { scope?: 'missing' | 'all' } }>('/api/library/replaygain/batch', async (req, reply) => {
-    if (rgBatchStatus.running) { reply.code(409); return { error: 'ReplayGain batch already running' } }
     const scope = req.body?.scope === 'all' ? 'all' : 'missing'
-    const config = await readConfig()
-    const rows = getDb().prepare('SELECT path, tags_json FROM tracks').all() as { path: string; tags_json: string }[]
-    const byDir = libraryReplayGainGroups(rows, scope)
-    const total = [...byDir.values()].reduce((n, g) => n + g.length, 0)
-    rgBatchStatus = { running: total > 0, total, done: 0, failed: 0, errors: [] }
-    if (total === 0) return { ok: true, total }
-    log.info('replaygain', `Library ReplayGain started (${scope}): ${total} files`)
-    void (async () => {
-      for (const group of byDir.values()) {
-        try {
-          await runReplayGain(group, config.bins.rsgain, config.replaygainStandard)
-          const driver = driverFor(group[0])
-          await Promise.all(group.map(p => rescanFile(p, driver)))
-          rgBatchStatus.done += group.length
-        } catch (err: unknown) {
-          rgBatchStatus.failed += group.length
-          if (rgBatchStatus.errors.length < 20) rgBatchStatus.errors.push(`${path.dirname(group[0])}: ${(err as Error).message}`)
-          log.error('replaygain', `ReplayGain failed: ${(err as Error).message}`, { path: path.dirname(group[0]), details: errorDetails(err) })
-        }
-      }
-      rgBatchStatus.running = false
-      const rgSummary = `Library ReplayGain finished: ${rgBatchStatus.done} done, ${rgBatchStatus.failed} failed`
-      if (rgBatchStatus.failed) log.warn('replaygain', rgSummary)
-      else log.info('replaygain', rgSummary)
-    })()
-    return { ok: true, total }
+    try {
+      const started = startLibraryReplayGain(scope, await readConfig())
+      if (!started) return { ok: true, total: 0 }
+      return { ok: true, total: started.total, jobId: started.job.id }
+    } catch (err) {
+      return conflictReply(err, reply)
+    }
   })
 
   // AcoustID submit: batch-fingerprint paths, submit to AcoustID, store submission IDs in the
@@ -1150,7 +1166,15 @@ async function start() {
 
   // --- Library ---
 
-  app.get('/api/library/rebuild/status', async () => rebuildStatus)
+  // The latest rebuild, in the shape this endpoint has always had, plus the job's id and status
+  app.get('/api/library/rebuild/status', async () => {
+    const job = latestJob('rebuild')
+    if (!job) return { running: false, result: null }
+    const result = job.status === 'failed' ? { error: job.error }
+      : job.status === 'cancelled' ? { cancelled: true, done: job.done, total: job.total }
+        : job.result ?? null
+    return { running: isRunning(job), result, jobId: job.id, status: job.status }
+  })
 
   // When config.json could not be read, readConfig returns defaults (such as
   // ~/Music). Scan, rebuild and organize only use the library folder, and must
@@ -1162,10 +1186,6 @@ async function start() {
   }
 
   app.post('/api/library/rebuild', async (req, reply) => {
-    if (rebuildStatus.running) {
-      reply.code(409)
-      return { error: 'Rebuild already in progress' }
-    }
     const config = await readConfig()
     if (!config.libraryPath) {
       reply.code(400)
@@ -1173,13 +1193,13 @@ async function start() {
     }
     const readError = refuseOnConfigReadError(config, 'Rebuild')
     if (readError) { reply.code(500); return { error: readError } }
-    rebuildStatus = { running: true, result: null }
-    reply.code(202).send({ running: true })
-    const driver = new TagDrivers(config.bins, { batchFlac: config.batchFlac })
-    // rebuildLibrary logs start, finish and failure itself
-    rebuildLibrary(config.libraryPath, driver)
-      .then(result => { rebuildStatus = { running: false, result } })
-      .catch(err => { rebuildStatus = { running: false, result: { error: (err as Error).message } } })
+    try {
+      const { job } = startScan(true, config)
+      reply.code(202)
+      return { running: true, jobId: job.id }
+    } catch (err) {
+      return conflictReply(err, reply)
+    }
   })
 
   app.post('/api/library/scan', async (req, reply) => {
@@ -1190,14 +1210,18 @@ async function start() {
     }
     const readError = refuseOnConfigReadError(config, 'Scan')
     if (readError) { reply.code(500); return { error: readError } }
+    // Answers when the scan has finished; GET /api/jobs shows it meanwhile, for cancelling
+    let started
     try {
-      const driver = new TagDrivers(config.bins, { batchFlac: config.batchFlac })
-      // scanLibrary logs start, finish and failure itself
-      return await scanLibrary(config.libraryPath, driver)
-    } catch (err: unknown) {
-      reply.code(500)
-      return { error: (err as Error).message }
+      started = startScan(false, config)
+    } catch (err) {
+      return conflictReply(err, reply)
     }
+    await started.done
+    const job = getJob(started.job.id)!
+    if (job.status === 'cancelled') { reply.code(409); return { error: `Scan cancelled after ${job.done} of ${job.total} files`, cancelled: true, job } }
+    if (job.status === 'failed') { reply.code(500); return { error: job.error } }
+    return job.result
   })
 
   app.get<{ Querystring: {
@@ -1301,30 +1325,17 @@ async function start() {
       reply.code(400); return { error: 'minScore must be at least 0 and less than 100' }
     }
 
-    reply.hijack()
-    const raw = reply.raw
-    raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive',
-    })
-
-    const send = (event: RefetchEvent) => {
-      if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(event)}\n\n`)
-    }
-
-    const sendAndLog = (event: RefetchEvent) => {
-      logRefetchEvent(event, dryRun)
-      send(event)
-    }
+    const config = await readConfig()
+    const stream = sseStream<RefetchEvent>(reply)
+    let started
     try {
-      const config = await readConfig()
-      await refetchAlbums(paths, config, sendAndLog, dryRun, minScore)
-    } catch (err: unknown) {
-      sendAndLog({ path: '', phase: 'album', album: '', status: 'error', message: (err as Error).message })
-    } finally {
-      if (!raw.writableEnded) raw.end()
+      started = startRefetchRun(paths, config, event => { logRefetchEvent(event, dryRun); stream.send(event) }, dryRun, minScore)
+    } catch (err) {
+      return conflictReply(err, reply)
     }
+    stream.open(started.job.id)
+    await started.done
+    stream.end()
   })
 
   // --- Library Fix (run pipeline on existing library files, no promote) ---
@@ -1333,43 +1344,7 @@ async function start() {
     const { paths } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
     await guardPaths(paths)
-
-    reply.hijack()
-    const raw = reply.raw
-    raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive',
-    })
-
-    const send = (event: ProcessEvent) => {
-      if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(event)}\n\n`)
-    }
-
-    log.info('fix', `Fix started for ${paths.length} file(s)`, { path: path.dirname(paths[0]) })
-    const outcomes = { done: 0, review: 0, failed: 0 }
-    const countAndSend = (event: ProcessEvent) => {
-      if ('phase' in event) {
-        if (event.phase === 'done') outcomes.done++
-        else if (event.phase === 'needs-review') outcomes.review++
-        else if (event.phase === 'error') outcomes.failed++
-      }
-      send(event)
-    }
-    try {
-      const config = await readConfig()
-      await processFiles(paths, config, countAndSend)
-
-      await refreshFixedTracks(paths)
-      const summary = `Fix finished: ${outcomes.done} done, ${outcomes.review} need review, ${outcomes.failed} failed`
-      if (outcomes.failed) log.warn('fix', summary, { path: path.dirname(paths[0]) })
-      else log.info('fix', summary, { path: path.dirname(paths[0]) })
-    } catch (err: unknown) {
-      log.error('fix', `Fix stopped: ${(err as Error).message}`, { details: errorDetails(err) })
-      send({ path: '', phase: 'error', error: (err as Error).message })
-    } finally {
-      if (!raw.writableEnded) raw.end()
-    }
+    return streamProcessRun('fix', paths, reply)
   })
 
   // Recompute health scores for all library tracks from stored tags_json + has_cover_art
@@ -1444,25 +1419,16 @@ async function start() {
       return { removed: 0, message: 'No ignored tags configured' }
     }
 
-    reply.hijack()
-    const raw = reply.raw
-    raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive',
-    })
-
-    const send = (data: unknown) => {
-      if (!raw.writableEnded) raw.write(`data: ${JSON.stringify(data)}\n\n`)
-    }
-
+    const stream = sseStream<unknown>(reply)
+    let started
     try {
-      await removeIgnoredTags(getAllTracks(getDb()).map(r => r.path), ignoredKeys, (done, total, p) => send({ done, total, path: p }))
+      started = startRemoveIgnoredTags(getAllTracks(getDb()).map(r => r.path), ignoredKeys, (done, total, p) => stream.send({ done, total, path: p }))
     } catch (err) {
-      log.error('tags', `Removing ignored tags stopped: ${(err as Error).message}`, { details: errorDetails(err) })
-    } finally {
-      if (!raw.writableEnded) raw.end()
+      return conflictReply(err, reply)
     }
+    stream.open(started.job.id)
+    await started.done
+    stream.end()
   })
 
   app.post<{ Body: { paths: string[] } }>('/api/library/delete', async (req, reply) => {
@@ -1499,6 +1465,7 @@ async function start() {
     log.debug('acoustid', `Checking ${pending.length} pending AcoustID submission(s)`)
 
     for (let i = 0; i < pending.length; i += ACOUSTID_BATCH_SIZE) {
+      if (currentSignal()?.aborted) return
       const batch = pending.slice(i, i + ACOUSTID_BATCH_SIZE)
       const batchIds = batch.map(r => r.submission_id)
       try {
@@ -1529,15 +1496,24 @@ async function start() {
     }
   }
 
-  setInterval(
-    () => pollAcoustIDQueue().catch(err => log.warn('acoustid', `AcoustID queue check failed: ${err.message}`, { details: errorDetails(err) })),
-    ACOUSTID_POLL_INTERVAL
-  )
+  // Each check is a job, so it shows in GET /api/jobs and can be cancelled.
+  // When another job holds one of the files, the check waits for the next round.
+  const runAcoustIDCheck = () => {
+    const pending = getPendingSubmissions(getDb())
+    try {
+      startJob({ kind: 'acoustid', label: 'AcoustID submission check', paths: pending.map(r => r.path), unit: 'submissions' }, async job => {
+        job.progress(0, pending.length)
+        await pollAcoustIDQueue().catch(err => log.warn('acoustid', `AcoustID queue check failed: ${err.message}`, { details: errorDetails(err) }))
+        job.progress(pending.length)
+      })
+    } catch (err) {
+      if (!(err instanceof JobConflictError)) throw err
+      log.debug('acoustid', `AcoustID submission check postponed: ${err.message}`)
+    }
+  }
+  setInterval(runAcoustIDCheck, ACOUSTID_POLL_INTERVAL)
   // Check once 30s after startup to pick up any submissions from a previous session
-  setTimeout(
-    () => pollAcoustIDQueue().catch(err => log.warn('acoustid', `AcoustID queue check failed: ${err.message}`, { details: errorDetails(err) })),
-    30_000
-  )
+  setTimeout(runAcoustIDCheck, 30_000)
 
   startInboxWatcher(
     readConfig,

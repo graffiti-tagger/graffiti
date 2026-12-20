@@ -7,6 +7,7 @@ import path from 'path'
 // From node:timers, not the global: some tests replace globalThis.setTimeout.
 import { setTimeout, clearTimeout } from 'node:timers'
 import { log } from './eventLog.js'
+import { CancelledError, currentSignal } from './cancel.js'
 
 /** Tag reads and writes on one file (metaflac, vorbiscomment, AtomicParsley). */
 export const TAG_TOOL_TIMEOUT_MS = 30_000
@@ -62,6 +63,12 @@ export interface RunToolOptions {
   /** Event log source for a timeout. */
   source?: string
   killGraceMs?: number
+  /**
+   * Kills the tool (SIGTERM, then SIGKILL) when it fires, and rejects with
+   * CancelledError. Defaults to the current job's signal (cancel.ts); pass
+   * null to run without one.
+   */
+  signal?: AbortSignal | null
 }
 
 export class ToolTimeoutError extends Error {
@@ -81,10 +88,24 @@ export class ToolTimeoutError extends Error {
 export function runTool(bin: string, args: string[], opts: RunToolOptions): Promise<{ stdout: string; stderr: string }> {
   const name = path.basename(bin)
   const grace = opts.killGraceMs ?? KILL_GRACE_MS
+  const signal = opts.signal === undefined ? currentSignal() : opts.signal ?? undefined
+  const cancelledError = () => new CancelledError(`${name} stopped: cancelled${opts.file ? ` on ${opts.file}` : ''}`)
+  if (signal?.aborted) return Promise.reject(cancelledError())
   return new Promise((resolve, reject) => {
     let timedOut = false
+    let cancelled = false
     let settled = false
     let killTimer: ReturnType<typeof setTimeout> | undefined
+    const stop = () => {
+      child.kill('SIGTERM')
+      killTimer = setTimeout(() => child.kill('SIGKILL'), grace)
+    }
+    const onAbort = () => {
+      if (settled || timedOut) return
+      cancelled = true
+      clearTimeout(timer)
+      stop()
+    }
     const child = execFile(bin, args, {
       maxBuffer: opts.maxBuffer ?? 1024 * 1024,
       env: opts.env,
@@ -92,9 +113,11 @@ export function runTool(bin: string, args: string[], opts: RunToolOptions): Prom
     }, (err, stdout, stderr) => {
       clearTimeout(timer)
       clearTimeout(killTimer)
+      signal?.removeEventListener('abort', onAbort)
       if (settled) return
       settled = true
-      if (timedOut) reject(timeoutError(stdout, stderr))
+      if (cancelled) reject(cancelledError())
+      else if (timedOut) reject(timeoutError(stdout, stderr))
       // Same shape as promisified execFile: the error carries the output
       else if (err) reject(Object.assign(err, { stdout, stderr }))
       else resolve({ stdout, stderr })
@@ -108,16 +131,18 @@ export function runTool(bin: string, args: string[], opts: RunToolOptions): Prom
       return new ToolTimeoutError(message, stdout, stderr)
     }
     const timer = setTimeout(() => {
+      if (cancelled) return
       timedOut = true
-      child.kill('SIGTERM')
-      killTimer = setTimeout(() => child.kill('SIGKILL'), grace)
+      stop()
     }, opts.timeoutMs)
+    signal?.addEventListener('abort', onAbort, { once: true })
     // Settle on exit too: a grandchild holding stdout open would delay the callback.
     child.on('exit', () => {
-      if (!timedOut || settled) return
+      if ((!timedOut && !cancelled) || settled) return
       clearTimeout(killTimer)
+      signal?.removeEventListener('abort', onAbort)
       settled = true
-      reject(timeoutError())
+      reject(cancelled ? cancelledError() : timeoutError())
     })
     if (opts.input !== undefined && child.stdin) {
       child.stdin.on('error', () => { /* the tool exited early; its own error is reported above */ })

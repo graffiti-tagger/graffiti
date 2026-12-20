@@ -11,6 +11,8 @@ import { previewPath } from './pathPreview.js'
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
 import { readSSEStream } from '../components/ProcessPanel.jsx'
 import { toast } from '../components/Toast.jsx'
+import CancelJobButton from '../components/CancelJobButton.jsx'
+import { getJob, cancelledText } from '../components/jobs.js'
 import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
 
 // Gives controls inside a SettingRow the row's label as their accessible name.
@@ -356,6 +358,8 @@ const SettingsView = ({ onAddMusic }) => {
   }
 
   const [rebuilding, setRebuilding] = React.useState(false)
+  // The rebuild job's id and status, for Cancel
+  const [rebuildJob, setRebuildJob] = React.useState(null)
   const [rebuildResult, setRebuildResult] = React.useState(null)
   const rebuildPollTimer = React.useRef(null)
 
@@ -363,9 +367,10 @@ const SettingsView = ({ onAddMusic }) => {
     fetch('/api/library/rebuild/status')
       .then(r => r.json())
       .then(status => {
+        setRebuildJob(status.jobId ? { id: status.jobId, status: status.status } : null)
         if (status.running) {
           setRebuilding(true)
-          rebuildPollTimer.current = setTimeout(pollRebuildStatus, 2000)
+          rebuildPollTimer.current = setTimeout(pollRebuildStatus, 1000)
         } else {
           setRebuilding(false)
           if (status.result) setRebuildResult(status.result)
@@ -380,7 +385,8 @@ const SettingsView = ({ onAddMusic }) => {
       .then(status => {
         if (status.running) {
           setRebuilding(true)
-          rebuildPollTimer.current = setTimeout(pollRebuildStatus, 2000)
+          setRebuildJob({ id: status.jobId, status: status.status })
+          rebuildPollTimer.current = setTimeout(pollRebuildStatus, 1000)
         } else if (status.result) {
           setRebuildResult(status.result)
         }
@@ -394,6 +400,7 @@ const SettingsView = ({ onAddMusic }) => {
   const [recomputingHealth, setRecomputingHealth] = React.useState(false)
   const [removeIgnoredRunning, setRemoveIgnoredRunning] = React.useState(false)
   const [removeIgnoredResult, setRemoveIgnoredResult] = React.useState(null)
+  const [removeIgnoredJob, setRemoveIgnoredJob] = React.useState(null)
   const tagSettingsChanged = React.useRef(false)
 
   const recheckTools = React.useCallback(() => {
@@ -423,7 +430,8 @@ const SettingsView = ({ onAddMusic }) => {
     setRebuilding(true)
     setRebuildResult(null)
     try {
-      await sendJSON('/api/library/rebuild', 'POST')
+      const started = await sendJSON('/api/library/rebuild', 'POST')
+      setRebuildJob(started?.jobId ? { id: started.jobId, status: 'running' } : null)
       pollRebuildStatus()
     } catch (e) {
       setRebuildResult({ error: errorMessage(e) })
@@ -579,10 +587,15 @@ const SettingsView = ({ onAddMusic }) => {
                   <button className="btn" onClick={rebuildLibrary} disabled={rebuilding}>
                     {rebuilding ? "Rebuilding…" : "Rebuild now"}
                   </button>
-                  {rebuildResult && (
-                    <span style={{ fontSize: 12, color: rebuildResult.error ? "var(--pink)" : "var(--green)" }}>
+                  {rebuilding && rebuildJob?.id && (
+                    <CancelJobButton key={rebuildJob.id} jobId={rebuildJob.id} cancelling={rebuildJob.status === 'cancelling'} className="btn" />
+                  )}
+                  {rebuildResult && !rebuilding && (
+                    <span style={{ fontSize: 12, color: rebuildResult.error ? "var(--pink)" : rebuildResult.cancelled ? "var(--yellow)" : "var(--green)" }}>
                       {rebuildResult.error
                         ? `Error: ${rebuildResult.error}`
+                        : rebuildResult.cancelled
+                        ? `${cancelledText({ done: rebuildResult.done, total: rebuildResult.total }, 'files')}. Folders read so far are updated; no tracks were dropped.`
                         : `Done — ${rebuildResult.added} added, ${rebuildResult.updated} re-read, ${rebuildResult.removed} removed in ${(rebuildResult.durationMs / 1000).toFixed(1)}s`}
                     </span>
                   )}
@@ -831,17 +844,22 @@ const SettingsView = ({ onAddMusic }) => {
                             throw new Error(d.error ?? `Request failed (${r.status})`)
                           }
                           let lastData = null
+                          const id = r.headers.get('X-Job-Id')
                           if ((r.headers.get('Content-Type') ?? '').includes('text/event-stream')) {
+                            setRemoveIgnoredJob(id)
                             for await (const event of readSSEStream(r)) lastData = event
                           } else {
                             // No ignored tags configured: plain JSON, nothing processed
                             lastData = { total: 0 }
                           }
-                          setRemoveIgnoredResult({ ok: true, total: lastData?.total ?? '?' })
+                          const job = id ? await getJob(id).catch(() => null) : null
+                          if (job?.status === 'cancelled') setRemoveIgnoredResult({ cancelled: cancelledText(job) })
+                          else setRemoveIgnoredResult({ ok: true, total: lastData?.total ?? '?' })
                           window.dispatchEvent(new CustomEvent('gt:library-refresh'))
                         } catch (e) {
                           setRemoveIgnoredResult({ error: e.message })
                         } finally {
+                          setRemoveIgnoredJob(null)
                           setRemoveIgnoredRunning(false)
                         }
                       }}
@@ -850,10 +868,13 @@ const SettingsView = ({ onAddMusic }) => {
                     >
                       {removeIgnoredRunning ? "Removing…" : "Remove Ignored Tags from Library"}
                     </button>
+                    {removeIgnoredRunning && removeIgnoredJob && <CancelJobButton key={removeIgnoredJob} jobId={removeIgnoredJob} className="btn" />}
                     {removeIgnoredResult && (
-                      <span style={{ fontSize: 12, flexShrink: 0, color: removeIgnoredResult.error ? "var(--pink)" : "var(--green)" }}>
+                      <span style={{ fontSize: 12, flexShrink: 0, color: removeIgnoredResult.error ? "var(--pink)" : removeIgnoredResult.cancelled ? "var(--yellow)" : "var(--green)" }}>
                         {removeIgnoredResult.error
                           ? `Error: ${removeIgnoredResult.error}`
+                          : removeIgnoredResult.cancelled
+                          ? removeIgnoredResult.cancelled
                           : `Done — ${removeIgnoredResult.total} files processed`}
                       </span>
                     )}

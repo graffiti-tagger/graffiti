@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import {
+  cancelFile,
   blankFileStatus, applyProcessEvent, failFile, fileOutcome, statusBadge, summarizeOutcomes, stepText,
 } from './processStatus.js'
 
@@ -110,4 +111,17 @@ test('a long or multi-line message without detail is cut to its first line, with
 test('a short message with detail is left as it is', () => {
   assert.deepEqual(stepText({ status: 'warn', message: 'Could not read the tags', detail: 'boom' }), { message: 'Could not read the tags', detail: 'boom' })
   assert.deepEqual(stepText({ status: 'ok', message: null, detail: null }), { message: null, detail: null })
+})
+
+test('a file cancelled part way is idle again, with a note, and its running step stops', () => {
+  let fs = blankFileStatus()
+  fs = applyProcessEvent(fs, { path: 'a', phase: 'running' })
+  fs = applyProcessEvent(fs, { path: 'a', step: 'fingerprint', status: 'running' })
+  fs = applyProcessEvent(fs, { path: 'a', phase: 'cancelled' })
+  assert.equal(fs.phase, 'idle')
+  assert.equal(fileOutcome(fs), 'idle')
+  assert.equal(statusBadge(fs).label, 'IDLE')
+  assert.equal(fs.note, 'Cancelled before this file finished')
+  assert.equal(fs.steps.fingerprint.status, 'skipped')
+  assert.equal(cancelFile({ ...blankFileStatus(), phase: 'running' }).phase, 'idle')
 })

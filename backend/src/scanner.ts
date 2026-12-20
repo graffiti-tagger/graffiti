@@ -8,6 +8,7 @@ import { computeHealth } from './pipeline/health.js'
 import { hasEmbeddedArt } from './pipeline/process.js'
 import { errorDetails, log } from './eventLog.js'
 import { isSupportedAudio } from './audioFormats.js'
+import { CancelledError, currentSignal, isCancelled } from './cancel.js'
 
 
 export interface ScanResult {
@@ -126,30 +127,44 @@ export async function rescanFile(filePath: string, driver: ITagDriver): Promise<
  */
 export async function rebuildLibrary(
   libraryPath: string,
-  driver: ITagDriver
+  driver: ITagDriver,
+  options: Omit<ScanOptions, 'force'> = {},
 ): Promise<ScanResult> {
-  return scanLibrary(libraryPath, driver, { force: true })
+  return scanLibrary(libraryPath, driver, { ...options, force: true })
 }
 
+export interface ScanOptions {
+  force?: boolean
+  /** Files looked at so far (scanned or unchanged), of all audio files found. */
+  onProgress?: (done: number, total: number) => void
+}
+
+/**
+ * A job cancel (see jobs.ts) stops between folders and throws
+ * CancelledError. Folders done so far stay updated; no rows are removed.
+ */
 export async function scanLibrary(
   libraryPath: string,
   driver: ITagDriver,
-  options: { force?: boolean } = {}
+  options: ScanOptions = {}
 ): Promise<ScanResult> {
   const kind = options.force ? 'Rebuild' : 'Scan'
   log.info('scan', `${kind} started`, { path: libraryPath })
   try {
-    const result = await scan(libraryPath, driver, options.force ?? false)
+    const result = await scan(libraryPath, driver, options.force ?? false, options.onProgress)
     const counts = `${result.added} added, ${result.updated} updated, ${result.skipped} unchanged, ${result.removed} removed, ${result.errors} errors`
     log.info('scan', `${kind} finished: ${counts}`, { path: libraryPath, details: { ...result } })
     return result
   } catch (err) {
-    log.error('scan', `${kind} failed: ${(err as Error).message}`, { path: libraryPath, details: errorDetails(err) })
+    // The job runner logs a cancel
+    if (!isCancelled(err)) log.error('scan', `${kind} failed: ${(err as Error).message}`, { path: libraryPath, details: errorDetails(err) })
     throw err
   }
 }
 
-async function scan(libraryPath: string, driver: ITagDriver, force: boolean): Promise<ScanResult> {
+async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onProgress?: (done: number, total: number) => void): Promise<ScanResult> {
+  const signal = currentSignal()
+  const stopIfCancelled = () => { if (signal?.aborted) throw new CancelledError() }
   const start = Date.now()
   const db = getDb()
   const cfg = await readConfig()
@@ -168,7 +183,12 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean): Pr
     byDir.get(dir)!.push(f)
   }
 
+  let seen = 0
+  onProgress?.(0, allFiles.length)
   for (const [, dirFiles] of byDir) {
+    stopIfCancelled()
+    onProgress?.(seen, allFiles.length)
+    seen += dirFiles.length
     // Stat all files in the directory up front
     const stats = await Promise.all(dirFiles.map(f => fs.stat(f).catch(err => {
       log.warn('scan', `File not scanned: ${(err as Error).message}`, { path: f, details: errorDetails(err) })
@@ -207,11 +227,14 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean): Pr
       durationMap = durations
       coverArtMap = new Map(artResults)
     } catch (err) {
+      stopIfCancelled()
       log.error('scan', `Could not scan files in ${path.dirname(toScan[0])}`, { path: path.dirname(toScan[0]), details: errorDetails(err) })
       result.errors += toScan.length
       continue
     }
 
+    // A cancel may have cut the reads short: don't store what they left
+    stopIfCancelled()
     // Upsert the whole directory in a single transaction
     db.transaction(() => {
       for (const filePath of toScan) {
@@ -255,6 +278,8 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean): Pr
     })()
   }
 
+  stopIfCancelled()
+  onProgress?.(allFiles.length, allFiles.length)
   // Remove DB rows for files that no longer exist on disk. Rows under folders
   // that could not be read are kept: those files may still be there.
   result.removed = removeOrphanedTracks(db, allFiles, unreadable)

@@ -176,11 +176,14 @@ curl -X POST -H 'Content-Type: application/json' \
   -d '{"paths":["/inbox/Album"],"replaygain":true,"promote":true}' \
   http://localhost:3001/api/inbox/batch
 
-# 4. Poll it until stage is "done" or "error"
+# 4. Poll it until stage is "done", "error" or "cancelled"
 curl http://localhost:3001/api/inbox/batch/<id>
+
+# Stop it: files already done stay done, nothing more is promoted
+curl -X POST http://localhost:3001/api/jobs/<id>/cancel
 ```
 
-A job exposes `stage` (`queued`, `processing`, `replaygain`, `promoting`, `done`, `error`), `total`, `processed`, `ready`, `promoted`, `needsReview` (tracks left in the inbox for manual review) and `failed`. `GET /api/inbox/batch` lists jobs; `DELETE /api/inbox/batch/<id>` dismisses a finished one.
+A job exposes `stage` (`queued`, `processing`, `replaygain`, `promoting`, `done`, `error`, `cancelled`), `cancelling` (a cancel was asked for and the job is stopping), `total`, `processed`, `ready`, `promoted`, `needsReview` (tracks left in the inbox for manual review) and `failed`. `GET /api/inbox/batch` lists jobs; `DELETE /api/inbox/batch/<id>` dismisses a finished one.
 
 ### Use case 2: Step-by-step inbox processing
 
@@ -227,7 +230,21 @@ curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
 | `GET /api/art/fetch?releaseId=&releaseGroupId=&size=` | Fetch front cover from the Cover Art Archive (release, then release group); returns the image. Embed it via `POST /api/art/embed` |
 | `POST /api/art/embed`, `DELETE /api/art/embed` `{trackPaths}` | Embed or remove cover art |
 
-### Use case 6: Configuration and health checks
+### Use case 6: Long-running jobs (list and cancel)
+
+Batch jobs, processing, Fix, refetch, library ReplayGain, scans, rebuilds and removing ignored tags each run as a job. The streaming endpoints (`/api/inbox/process`, `/api/library/fix`, `/api/library/refetch-albums`, `/api/library/remove-ignored-tags`) name their job in the `X-Job-Id` response header; a batch job's id is its job id; `GET /api/library/rebuild/status` and `GET /api/library/replaygain/batch` include `jobId`.
+
+```bash
+curl http://localhost:3001/api/jobs                    # running and recent jobs
+curl http://localhost:3001/api/jobs/<id>               # one job, with the paths it holds
+curl -X POST http://localhost:3001/api/jobs/<id>/cancel   # 202; 409 if it has finished
+```
+
+A job has `kind`, `label`, `status` (`running`, `cancelling`, `cancelled`, `done`, `failed`), `done` and `total` (counted in `unit`: files, albums…). A cancel stops between files: a running tool (ffmpeg, fpcalc, metaflac reads) is stopped and network requests are aborted, but a file being written (tags, cover art, ReplayGain) is always finished first. Refetch finishes the album it is writing. The event log records the cancel and how far the job got.
+
+Two jobs never work on the same files at once: starting a job on files (or a folder) that a running job holds answers `409` with the running `job`. A batch job leaves those files out instead and lists them in `skipped`. Only one scan or rebuild, and one library ReplayGain run, runs at a time.
+
+### Use case 7: Configuration and health checks
 
 ```bash
 curl http://localhost:3001/api/tools/status    # are ffmpeg, fpcalc, etc. available?
