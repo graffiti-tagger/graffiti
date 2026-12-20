@@ -1,0 +1,113 @@
+import { strict as assert } from 'node:assert'
+import { test } from 'node:test'
+import {
+  blankFileStatus, applyProcessEvent, failFile, fileOutcome, statusBadge, summarizeOutcomes, stepText,
+} from './processStatus.js'
+
+const run = (...events) => events.reduce((fs, e) => applyProcessEvent(fs, e), { ...blankFileStatus(), phase: 'running' })
+const P = '/inbox/A/01.flac'
+
+test('a step keeps its short message and its raw detail apart', () => {
+  const fs = run({ path: P, step: 'fingerprint', status: 'warn', message: 'Could not fingerprint the audio', detail: 'fpcalc: ERROR decoding' })
+  assert.deepEqual(fs.steps.fingerprint, { status: 'warn', message: 'Could not fingerprint the audio', detail: 'fpcalc: ERROR decoding' })
+})
+
+test('a later event for a step replaces its old detail', () => {
+  const fs = run(
+    { path: P, step: 'musicbrainz', status: 'warn', message: 'MusicBrainz lookup failed', detail: 'HTTP 503' },
+    { path: P, step: 'musicbrainz', status: 'ok', message: 'Artist - Title' },
+  )
+  assert.equal(fs.steps.musicbrainz.detail, null)
+})
+
+test('a failed file keeps the error, its detail, and stops showing steps as running', () => {
+  const fs = run(
+    { path: P, step: 'integrity', status: 'running' },
+    { path: P, phase: 'error', error: 'The file is damaged or can\'t be decoded', detail: '[flac] CRC mismatch' },
+  )
+  assert.equal(fs.error, 'The file is damaged or can\'t be decoded')
+  assert.equal(fs.errorDetail, '[flac] CRC mismatch')
+  assert.equal(fs.steps.integrity.status, 'skipped')
+  assert.equal(fileOutcome(fs), 'failed')
+})
+
+test('a file needing review keeps the reason', () => {
+  const fs = run({ path: P, phase: 'needs-review', reason: 'No match found', result: { tagIssues: [] } })
+  assert.equal(fs.reason, 'No match found')
+  assert.equal(fileOutcome(fs), 'review')
+})
+
+test('any step error makes the file failed, whatever its phase says', () => {
+  const fs = run(
+    { path: P, step: 'integrity', status: 'error', message: 'The file is damaged or can\'t be decoded' },
+    { path: P, phase: 'done', result: {} },
+  )
+  assert.equal(fileOutcome(fs), 'failed')
+  assert.deepEqual(statusBadge(fs), { label: 'FAILED', tone: 'error' })
+})
+
+test('warnings alone do not fail a file', () => {
+  const fs = run(
+    { path: P, step: 'art', status: 'warn', message: 'No embedded cover art' },
+    { path: P, phase: 'done', result: {} },
+  )
+  assert.equal(fileOutcome(fs), 'ready')
+  assert.deepEqual(statusBadge(fs), { label: 'READY', tone: 'ok' })
+})
+
+test('a file left for review shows REVIEW', () => {
+  assert.equal(fileOutcome({ ...blankFileStatus(), phase: 'needs-review' }), 'review')
+  assert.equal(statusBadge({ ...blankFileStatus(), phase: 'needs-review' }).label, 'REVIEW')
+})
+
+test('tagged, ReplayGain and promoted files are ready, with their own labels', () => {
+  assert.equal(fileOutcome({ ...blankFileStatus(), phase: 'tagged' }), 'ready')
+  assert.equal(statusBadge({ ...blankFileStatus(), phase: 'tagged' }).label, 'TAGGED')
+  assert.equal(statusBadge({ ...blankFileStatus(), phase: 'rg-done' }).label, 'RG DONE')
+  assert.equal(statusBadge({ ...blankFileStatus(), phase: 'promoted' }).label, 'PROMOTED')
+  assert.equal(fileOutcome({ ...blankFileStatus(), phase: 'running' }), 'running')
+  assert.equal(fileOutcome(blankFileStatus()), 'idle')
+})
+
+test('a file that failed to promote is failed even though it was tagged', () => {
+  const fs = failFile({ ...blankFileStatus(), phase: 'rg-done' }, 'A file already exists at /music/A/01.flac')
+  assert.equal(fileOutcome(fs), 'failed')
+  assert.equal(fs.error, 'A file already exists at /music/A/01.flac')
+})
+
+test('the overall summary counts ready, review and failed files', () => {
+  const statuses = [
+    { ...blankFileStatus(), phase: 'done' },
+    { ...blankFileStatus(), phase: 'tagged' },
+    { ...blankFileStatus(), phase: 'needs-review' },
+    run({ path: P, step: 'integrity', status: 'error', message: 'x' }, { path: P, phase: 'error', error: 'x' }),
+  ]
+  const s = summarizeOutcomes(statuses)
+  assert.equal(s.ready, 2)
+  assert.equal(s.review, 1)
+  assert.equal(s.failed, 1)
+  assert.equal(s.text, '2 ready · 1 needs review · 1 failed')
+})
+
+test('the summary leaves out zero counts and says when work is still running', () => {
+  assert.equal(summarizeOutcomes([{ ...blankFileStatus(), phase: 'done' }]).text, '1 ready')
+  assert.equal(summarizeOutcomes([{ ...blankFileStatus(), phase: 'running' }, { ...blankFileStatus(), phase: 'done' }]).text, '1 running · 1 ready')
+  assert.equal(summarizeOutcomes([blankFileStatus()]).text, '')
+  assert.equal(summarizeOutcomes([{ ...blankFileStatus(), phase: 'needs-review' }, { ...blankFileStatus(), phase: 'needs-review' }]).text, '2 need review')
+})
+
+test('a long or multi-line message without detail is cut to its first line, with the rest as detail', () => {
+  const raw = 'Command failed: /usr/bin/metaflac --export-tags-to=- /inbox/a.flac\n/inbox/a.flac: ERROR: reading metadata, status = "FLAC__METADATA_CHAIN_STATUS_NOT_A_FLAC_FILE"'
+  const t = stepText({ status: 'warn', message: raw, detail: null })
+  assert.equal(t.message, 'Command failed: /usr/bin/metaflac --export-tags-to=- /inbox/a.flac')
+  assert.equal(t.detail, raw)
+  const long = 'x'.repeat(200)
+  const t2 = stepText({ status: 'warn', message: long, detail: null })
+  assert.ok(t2.message.length <= 100)
+  assert.equal(t2.detail, long)
+})
+
+test('a short message with detail is left as it is', () => {
+  assert.deepEqual(stepText({ status: 'warn', message: 'Could not read the tags', detail: 'boom' }), { message: 'Could not read the tags', detail: 'boom' })
+  assert.deepEqual(stepText({ status: 'ok', message: null, detail: null }), { message: null, detail: null })
+})

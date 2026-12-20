@@ -4,6 +4,8 @@ import { runTool, timeoutForFiles, DECODE_BASE_MS, DECODE_MS_PER_MB, PROBE_TIMEO
 export interface IntegrityResult {
   ok: boolean
   message?: string
+  /** The checker itself (ffmpeg/ffprobe) is missing; the file may be fine. */
+  toolMissing?: boolean
 }
 
 // Decode all audio frames via ffmpeg - this validates FLAC CRCs and catches
@@ -24,7 +26,7 @@ async function decodeAllFrames(filePath: string, ffmpegBin: string): Promise<Int
     return { ok: true }
   } catch (e: unknown) {
     const err = e as NodeJS.ErrnoException & { stderr?: string }
-    if (err.code === 'ENOENT') return { ok: false, message: `ffmpeg not found - check Settings > Backend Tools` }
+    if (err.code === 'ENOENT') return { ok: false, toolMissing: true, message: 'ffmpeg not found. Check Settings > Backend Tools' }
     const msg = (err.stderr?.trim() || err.message).split('\n')[0]
     return { ok: false, message: msg }
   }
@@ -55,7 +57,7 @@ export async function checkIntegrity(
     return { ok: true }
   } catch (e: unknown) {
     const err = e as NodeJS.ErrnoException & { stderr?: string }
-    if (err.code === 'ENOENT') return { ok: false, message: `ffprobe not found - check Settings > Backend Tools` }
+    if (err.code === 'ENOENT') return { ok: false, toolMissing: true, message: 'ffprobe not found. Check Settings > Backend Tools' }
     const msg = (err.stderr?.trim() || err.message).split('\n')[0]
     return { ok: false, message: msg }
   }

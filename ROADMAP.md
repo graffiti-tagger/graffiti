@@ -12,10 +12,6 @@ The HTTP API has no login: anyone who can reach the port can use it. The README 
 
 `GET /api/library/tracks` in `backend/src/server.ts` loads every track into memory and filters, sorts and pages in JavaScript (`backend/src/trackQuery.ts`) on every request. Fine for small libraries, slow for large ones. Filtering and sorting should move into SQL. `countTracks` and `getTracksPage` in `backend/src/db.ts` are a starting point.
 
-### Picard MusicBrainz IDs in MP3 and M4A files are not recognised
-
-Picard writes MusicBrainz IDs to MP3 `TXXX` frames and M4A freeform atoms named `MusicBrainz Album Id`, `MusicBrainz Artist Id` and so on. The MP3 reader in `backend/src/drivers/CliTagDriver.ts` lowercases the description to `musicbrainz album id`, which nothing maps to `musicbrainz_releaseid`, so files tagged by Picard look untagged to refetch and health checks.
-
 ### A flat inbox is grouped by folder only
 
 Refetch and batch jobs treat a folder as an album. An inbox with many albums' files in one folder is grouped by folder plus album tags for refetch, but ReplayGain album gain (`backend/src/replaygain.ts`) uses the whole folder, so it computes one album gain across several albums.
@@ -83,3 +79,10 @@ Settings had a "Submit unmatched fingerprints" toggle, but nothing read it. A fi
 ### Import from symlinked files in the inbox
 
 A file in the inbox that is a symlink to somewhere outside the library and inbox (a music folder on another drive, say) is refused for every operation: the inbox list and the folder watcher leave it out and note it once in the event log, and the API answers "Symlinks that point outside the library and inbox are not supported". A finished version would import such a file by copying only: read the link target, copy it into the inbox or straight into the library as a real file, and tag and run ReplayGain on the copy. It would never write tags or ReplayGain to the link target, move it, or delete it, and would show these files in the inbox list as copy-only.
+
+### Several versions of the same album
+
+Keeping two releases of one album, such as the original CD and a remaster, in the library. In MusicBrainz a remaster is usually its own release (its own `MUSICBRAINZ_ALBUMID`) in the same release group, but it normally shares the original's recording IDs. Two things stop this today:
+
+- The import duplicate check (`findLibraryDuplicate` in `backend/src/pipeline/process.ts`) matches on the recording ID alone, so the second version goes to review as "the same recording is already in the library". It should count as a duplicate only when the recording is already in the library on the same release. The same recording on another release would just be noted ("another version of this is in your library").
+- The default path template (`%albumartist%/%album% (%date%)/…`) gives both versions the same folder when they share an album title and date, so the second import is refused because the files already exist. Picard leaves this to the naming script, usually by adding the release's disambiguation comment (`%_releasecomment%`), date or format. A finished version would offer a variable like that in Graffiti's path template, and perhaps use it by default only when the comment is not empty.

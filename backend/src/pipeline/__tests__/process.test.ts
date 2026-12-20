@@ -496,3 +496,50 @@ describe('processFiles — the file\'s own MusicBrainz IDs steer the match', () 
     assert.equal(written.title, undefined, 'nothing is written before review')
   })
 })
+
+describe('processFiles — a failing tool gives a short message, and the raw output as detail', () => {
+  let dir: string
+  let fpcalc: string
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'gt-proc-failtool-'))
+    fpcalc = join(dir, 'fpcalc')
+    const { writeFile, chmod } = await import('node:fs/promises')
+    await writeFile(fpcalc, '#!/bin/sh\necho "ERROR: Error decoding audio frame (Invalid data found when processing input)" >&2\nexit 3\n')
+    await chmod(fpcalc, 0o755)
+  })
+  after(async () => { await rm(dir, { recursive: true, force: true }) })
+
+  test('fingerprint step', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe))) return
+    const f = join(dir, 'a.flac')
+    await makeSilentFlac(f)
+    const events: ProcessEvent[] = []
+    await processFiles([f], { ...testConfig, bins: { ...testConfig.bins, fpcalc } }, e => events.push(e))
+    const fp = events.filter(e => 'step' in e && e.step === 'fingerprint').at(-1) as Extract<ProcessEvent, { step: string }>
+    assert.equal(fp.status, 'warn')
+    assert.equal(fp.message, 'Could not fingerprint the audio')
+    assert.match(fp.detail ?? '', /Error decoding audio frame/)
+    const ac = events.filter(e => 'step' in e && e.step === 'acoustid').at(-1) as Extract<ProcessEvent, { step: string }>
+    assert.equal(ac.message, 'Skipped: no fingerprint')
+    const final = events.filter(e => 'phase' in e && e.phase !== 'running').at(-1) as Extract<ProcessEvent, { phase: string }>
+    assert.equal(final.phase, 'needs-review')
+    assert.equal(final.reason, 'No match found')
+  })
+
+  test('a corrupt file fails with a short reason; the decoder output is the detail', async () => {
+    if (!(await hasBin(BINS.ffmpeg))) return
+    const f = join(dir, 'garbage.flac')
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(f, Buffer.alloc(128, 0x00))
+    const events: ProcessEvent[] = []
+    await processFiles([f], testConfig, e => events.push(e))
+    const integrity = events.filter(e => 'step' in e && e.step === 'integrity').at(-1) as Extract<ProcessEvent, { step: string }>
+    assert.equal(integrity.status, 'error')
+    assert.equal(integrity.message, 'The file is damaged or can\'t be decoded')
+    assert.ok(integrity.detail)
+    const final = events.filter(e => 'phase' in e).at(-1) as Extract<ProcessEvent, { phase: string }>
+    assert.equal(final.phase, 'error')
+    assert.equal(final.error, 'The file is damaged or can\'t be decoded')
+    assert.equal(final.detail, integrity.detail)
+  })
+})
