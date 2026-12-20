@@ -105,12 +105,13 @@ const PathField = ({ value, onChange, mode = "dir" }) => {
   const labelId = React.useContext(RowLabelContext)
   return (
     <>
-      <div style={{ display: "flex", gap: 6 }}>
+      <div style={{ display: "flex", gap: 6, minWidth: 0 }}>
         <input
           aria-labelledby={labelId}
           className="field path"
           value={value}
           onChange={e => onChange(e.target.value)}
+          style={{ minWidth: 0 }}
         />
         <button className="btn" onClick={() => setOpen(true)}>Browse…</button>
       </div>
@@ -821,16 +822,19 @@ const SettingsView = ({ onAddMusic }) => {
                 const ok = status?.ok ?? null
                 const ver = status?.version ?? null
                 return (
-                  <div key={key} style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr 90px 30px" : "150px 1fr 90px 30px", gap: 14, alignItems: "center", padding: "10px 0", borderBottom: "1px solid var(--line-soft)" }}>
-                    <div>
+                  // Phones: name, version and status dot on one line, the path field full width below
+                  <div key={key} style={{ display: "grid", gridTemplateColumns: isMobile ? "minmax(0, 1fr) minmax(0, auto) 10px" : "150px minmax(0, 1fr) 90px 30px", gridTemplateAreas: isMobile ? '"name ver dot" "path path path"' : '"name path ver dot"', gap: isMobile ? "8px 12px" : 14, alignItems: "center", padding: "10px 0", borderBottom: "1px solid var(--line-soft)" }}>
+                    <div style={{ gridArea: "name", minWidth: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: 13 }}>{label}</div>
                       <div style={{ fontSize: 11, color: "var(--ink-3)" }}>{desc}</div>
                     </div>
-                    <PathField value={config.bins[key]} onChange={setBinAndCheck(key)} mode="file" />
-                    <div style={{ fontSize: 12, color: ok === null ? "var(--ink-4)" : ok ? "var(--green)" : "var(--ink-4)", fontFamily: "var(--f-mono)" }}>
+                    <div style={{ gridArea: "path", minWidth: 0 }}>
+                      <PathField value={config.bins[key]} onChange={setBinAndCheck(key)} mode="file" />
+                    </div>
+                    <div style={{ gridArea: "ver", minWidth: 0, overflowWrap: "anywhere", fontSize: 12, color: ok === null ? "var(--ink-4)" : ok ? "var(--green)" : "var(--ink-4)", fontFamily: "var(--f-mono)" }}>
                       {ok === null ? "…" : ok ? `v${ver}` : "missing"}
                     </div>
-                    <span style={{ width: 10, height: 10, borderRadius: "50%", background: ok === null ? "var(--bg-3)" : ok ? "var(--green)" : "var(--pink)", display: "block", margin: "0 auto" }} />
+                    <span style={{ gridArea: "dot", width: 10, height: 10, borderRadius: "50%", background: ok === null ? "var(--bg-3)" : ok ? "var(--green)" : "var(--pink)", display: "block", margin: "0 auto" }} />
                   </div>
                 )
               })}

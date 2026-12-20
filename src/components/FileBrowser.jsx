@@ -55,20 +55,16 @@ export const FileBrowser = ({ initialPath, mode = 'dir', onSelect, onClose }) =>
   return (
     <div
       onClick={onClose}
-      style={{
-        position: 'fixed', inset: 0, zIndex: 100,
-        background: 'oklch(0 0 0 / 0.6)',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-      }}
+      className="dialog-backdrop"
+      style={{ zIndex: 100, '--backdrop': 'oklch(0 0 0 / 0.6)' }}
     >
       <div
         onClick={e => e.stopPropagation()}
+        className="dialog"
         style={{
-          width: 560, maxHeight: '70vh',
-          background: 'var(--bg-1)',
+          width: 560, maxHeight: '70dvh',
           border: '1.5px solid var(--green)',
           boxShadow: '6px 6px 0 var(--pink)',
-          display: 'flex', flexDirection: 'column',
         }}
       >
         {/* Header */}
@@ -190,7 +186,7 @@ export const FileBrowser = ({ initialPath, mode = 'dir', onSelect, onClose }) =>
         }}>
           <span style={{
             fontFamily: 'var(--f-mono)', fontSize: 11,
-            color: 'var(--ink-3)', flex: 1,
+            color: 'var(--ink-3)', flex: 1, minWidth: 0,
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>
             {selectedPath || <span style={{ color: 'var(--ink-4)' }}>nothing selected</span>}

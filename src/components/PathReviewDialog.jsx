@@ -78,8 +78,8 @@ export default function PathReviewDialog({ onClose, onComplete }) {
   }
 
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <div style={{ background: 'var(--bg-1)', border: '2px solid var(--line)', width: 'min(96vw, 800px)', maxHeight: '85vh', display: 'flex', flexDirection: 'column', padding: 20, gap: 12 }}>
+    <div className="dialog-backdrop" style={{ zIndex: 200 }}>
+      <div className="dialog" style={{ width: 800, maxHeight: '85dvh', padding: 20, gap: 12 }}>
         <strong>REVIEW FILE PATHS</strong>
         <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
           Destinations use database tags and the current library path template. Existing files are never overwritten.
@@ -94,7 +94,7 @@ export default function PathReviewDialog({ onClose, onComplete }) {
             Select all ({movable.length})
           </label>
         )}
-        <div style={{ overflow: 'auto', fontSize: 12 }}>
+        <div style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', fontSize: 12 }}>
           {results.map(item => {
             const from = relativeTo(root, item.path)
             const to = item.destination ? relativeTo(root, item.destination) : null
@@ -118,7 +118,7 @@ export default function PathReviewDialog({ onClose, onComplete }) {
             )
           })}
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="dialog-bar wrap" style={{ gap: 8 }}>
           <button className="btn primary" disabled={running || !moves.length} onClick={move}>{running ? 'Working…' : `Move selected (${moves.length})`}</button>
           <button className="btn" disabled={running} onClick={refresh}>Refresh</button>
           <button className="btn" disabled={running} onClick={onClose}>Close</button>
