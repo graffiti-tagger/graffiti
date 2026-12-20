@@ -15,9 +15,12 @@ import { errorDetails, log } from '../eventLog.js'
 import { logicalTagKey } from '../tagKeys.js'
 import { otherNameKey } from '../drivers/standardTags.js'
 import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
+import { currentSignal, isCancelled, throwIfCancelled } from '../cancel.js'
 
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
-export type FilePhase = 'running' | 'needs-review' | 'done' | 'error'
+// 'cancelled': the job was cancelled before this file finished. Tags written
+// before the cancel stay written.
+export type FilePhase = 'running' | 'needs-review' | 'done' | 'error' | 'cancelled'
 
 /**
  * `message` is a short sentence for the panel. `detail` is the raw text behind
@@ -367,6 +370,8 @@ export function logProcessEvent(event: ProcessEvent, threshold: number): void {
       path: event.path,
       details: matched ? { match: matched, recordingId: r?.bestMatch?.id, ...(r?.idMismatch?.length ? { idMismatch: r.idMismatch } : {}) } : null,
     })
+  } else if (event.phase === 'cancelled') {
+    log.info('process', 'Stopped: the job was cancelled before this file finished', { path: event.path })
   } else if (event.phase === 'error') {
     log.error('process', `Processing failed: ${event.error ?? 'unknown error'}`, { path: event.path, details: event.detail ? { detail: event.detail } : null })
   }
@@ -434,6 +439,10 @@ export async function processFiles(
     lookupReleasesTextWithRetry(artist, album, mbCreds, 10, acquireMB))
 
   const roots = configRoots(config)
+  // The job's cancel (see jobs.ts): files not started are left alone, and a
+  // file part way through stops at the next step. Tag and art writes finish.
+  const signal = currentSignal()
+  const checkpoint = () => throwIfCancelled(signal)
 
   async function processOne(filePath: string): Promise<void> {
     // Callers other than the API (the folder watcher) reach here unchecked.
@@ -463,6 +472,8 @@ export async function processFiles(
         ffprobe: config.bins.ffprobe,
         ffmpeg: config.bins.ffmpeg,
       })
+      // A cancel kills the decode, which looks like a damaged file
+      checkpoint()
       if (!integrity.ok) {
         const message = integrity.toolMissing ? integrity.message! : 'The file is damaged or can\'t be decoded'
         const detail = integrity.toolMissing ? undefined : integrity.message
@@ -471,6 +482,7 @@ export async function processFiles(
         return
       }
       emit({ path: filePath, step: 'integrity', status: 'ok' })
+      checkpoint()
 
       // ── 2. Audio stream info ────────────────────────────────────────
       emit({ path: filePath, step: 'audio', status: 'running' })
@@ -497,6 +509,7 @@ export async function processFiles(
         emit({ path: filePath, step: 'audio', status: 'warn', ...describeFailure('Could not read the audio stream', e) })
       }
 
+      checkpoint()
       // ── 3. Fingerprint ──────────────────────────────────────────────
       let fingerprint: string | null = null
       let duration: number | null = null
@@ -514,6 +527,7 @@ export async function processFiles(
         }
       }
 
+      checkpoint()
       // The file's own tags: its MusicBrainz IDs steer which recording and
       // release are chosen; its album is searched and checked against the match.
       const fileTags = await driverFor(filePath).readTags(filePath).catch(() => ({}) as Record<string, unknown>) as Record<string, unknown>
@@ -554,6 +568,7 @@ export async function processFiles(
         emit({ path: filePath, step: 'acoustid', status: 'warn', message: 'Skipped: no fingerprint' })
       }
 
+      checkpoint()
       // ── 5. Duplicate check ──────────────────────────────────────────
       emit({ path: filePath, step: 'duplicate', status: 'running' })
       const dupTrack = findLibraryDuplicate(libraryTracks, bestRecordingId)
@@ -645,6 +660,7 @@ export async function processFiles(
         emit({ path: filePath, step: 'musicbrainz', status, message, detail })
       }
 
+      checkpoint()
       // ── 6b. Write identifier tags for confident matches ─────────────
       // Without this, files that skip manual review never get MB/AcoustID tags.
       // Only when the match agrees with the file's album: a fingerprint that
@@ -671,6 +687,7 @@ export async function processFiles(
         }
       }
 
+      checkpoint()
       // ── 7. Tag quality ──────────────────────────────────────────────
       emit({ path: filePath, step: 'tags', status: 'running' })
       try {
@@ -698,6 +715,7 @@ export async function processFiles(
         emit({ path: filePath, step: 'tags', status: 'warn', ...describeFailure('Could not read the tags', e) })
       }
 
+      checkpoint()
       // ── 8. Cover art ────────────────────────────────────────────────
       emit({ path: filePath, step: 'art', status: 'running' })
       try {
@@ -725,6 +743,7 @@ export async function processFiles(
         emit({ path: filePath, step: 'art', status: 'warn', ...describeFailure('Could not check the cover art', e) })
       }
 
+      checkpoint()
       // ── Determine final phase ───────────────────────────────────────
       // The same rules as the event log's reason, so the two never disagree
       const reason = reviewSummary(result, config.acoustidConfidenceThreshold)
@@ -733,6 +752,10 @@ export async function processFiles(
         : { path: filePath, phase: 'done', result })
 
     } catch (e: unknown) {
+      if (isCancelled(e) || signal?.aborted) {
+        emit({ path: filePath, phase: 'cancelled' })
+        return
+      }
       const { message, detail } = describeFailure('Processing stopped unexpectedly', e)
       emit({ path: filePath, phase: 'error', error: message, detail })
     }
@@ -740,7 +763,7 @@ export async function processFiles(
 
   let idx = 0
   async function worker(): Promise<void> {
-    while (idx < filePaths.length) {
+    while (idx < filePaths.length && !signal?.aborted) {
       await processOne(filePaths[idx++])
     }
   }

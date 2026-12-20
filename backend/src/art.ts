@@ -3,6 +3,7 @@ import path from 'path'
 import os from 'os'
 import { assertWritable, buildId3File, parseId3 } from './drivers/id3Tag.js'
 import { replaceViaWorkFile } from './workFile.js'
+import { uncancellable } from './cancel.js'
 import { withPathLock } from './pathLock.js'
 import { runTool, tagWriteTimeout } from './runTool.js'
 import { errorDetails, log } from './eventLog.js'
@@ -249,10 +250,11 @@ export async function findFolderCover(dirPath: string): Promise<{ filePath: stri
 
 // --- Write operations ---
 
-// Art writes take the file's lock, as tag writes do (see pathLock.ts)
+// Art writes take the file's lock, as tag writes do (see pathLock.ts), and
+// a job cancel doesn't stop one part way (see cancel.ts)
 
 export function removeEmbeddedArt(filePath: string, bins: { metaflac: string }): Promise<void> {
-  return withPathLock(filePath, () => removeArt(filePath, bins))
+  return uncancellable(() => withPathLock(filePath, () => removeArt(filePath, bins)))
 }
 
 async function removeArt(filePath: string, bins: { metaflac: string }): Promise<void> {
@@ -285,7 +287,7 @@ export function addEmbeddedArt(
   pictureType: number,
   bins: { metaflac: string }
 ): Promise<void> {
-  return withPathLock(filePath, () => addArt(filePath, imageData, mimeType, pictureType, bins))
+  return uncancellable(() => withPathLock(filePath, () => addArt(filePath, imageData, mimeType, pictureType, bins)))
 }
 
 async function addArt(

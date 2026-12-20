@@ -19,8 +19,9 @@ export async function runReplayGain(
 
   // A whole album can legitimately take minutes, so the limit scales with its size.
   const timeoutMs = await timeoutForFiles(filePaths, REPLAYGAIN_BASE_MS, REPLAYGAIN_MS_PER_MB)
-  // Callers log ReplayGain failures themselves
-  await runTool(rsgainBin, args, { timeoutMs, maxBuffer: 16 * 1024 * 1024, file: path.dirname(filePaths[0]), logTimeout: false })
+  // Callers log ReplayGain failures themselves. rsgain writes the tags into
+  // the files in place, so a job cancel doesn't kill it: the album finishes.
+  await runTool(rsgainBin, args, { timeoutMs, maxBuffer: 16 * 1024 * 1024, file: path.dirname(filePaths[0]), logTimeout: false, signal: null })
 }
 
 /**

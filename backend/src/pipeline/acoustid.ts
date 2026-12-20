@@ -1,3 +1,4 @@
+import { isCancelled } from '../cancel.js'
 import { fetchWithTimeout, ACOUSTID_TIMEOUT_MS, ACOUSTID_SUBMIT_TIMEOUT_MS } from '../fetchWithTimeout.js'
 import { log } from '../eventLog.js'
 
@@ -178,6 +179,7 @@ export async function lookupAcoustID(
         }))
         .sort((a, b) => b.confidence - a.confidence)
     } catch (err) {
+      if (isCancelled(err)) throw err
       if ((err as Error).message.startsWith('AcoustID:') && !(err as Error).message.includes('unexpected response')) {
         throw err // don't retry real API errors (bad key, etc.)
       }

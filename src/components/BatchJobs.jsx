@@ -1,6 +1,8 @@
 import React from 'react'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import { toast } from './Toast.jsx'
+import CancelJobButton from './CancelJobButton.jsx'
+import { cancelledText } from './jobs.js'
 
 export async function startBatch(paths, opts = {}) {
   const res = await fetch('/api/inbox/batch', {
@@ -21,9 +23,10 @@ const STAGE_LABEL = {
   promoting: 'Promoting to library',
   done: 'Finished',
   error: 'Failed',
+  cancelled: 'Cancelled',
 }
 
-const isActive = j => j.stage !== 'done' && j.stage !== 'error'
+const isActive = j => j.stage !== 'done' && j.stage !== 'error' && j.stage !== 'cancelled'
 
 // Server-side jobs keep running when the dialog/page is closed; this just reports progress.
 const BatchJobs = ({ onFinished }) => {
@@ -71,14 +74,17 @@ const BatchJobs = ({ onFinished }) => {
       {jobs.map(j => {
         const active = isActive(j)
         const pct = j.total ? Math.round((j.processed / j.total) * 100) : 0
-        const color = j.stage === 'error' ? 'var(--pink)' : active ? 'var(--cyan)' : 'var(--green)'
+        const color = j.stage === 'error' ? 'var(--pink)' : j.stage === 'cancelled' ? 'var(--yellow)' : active ? 'var(--cyan)' : 'var(--green)'
         return (
           <div key={j.id} style={{ padding: '8px 14px', borderBottom: '1px solid var(--line-soft)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
               <span className="sticker cyan" style={{ fontSize: 10 }}>BACKGROUND</span>
               <span style={{ fontSize: 12, color: 'var(--ink-2)', flex: 1 }}>
-                {STAGE_LABEL[j.stage]} · {j.total} file{j.total !== 1 ? 's' : ''}
+                {j.stage === 'cancelled'
+                  ? cancelledText({ done: j.processed, total: j.total }, 'files')
+                  : <>{j.cancelling ? 'Cancelling' : STAGE_LABEL[j.stage]} · {j.total} file{j.total !== 1 ? 's' : ''}</>}
               </span>
+              {active && <CancelJobButton key={j.id} jobId={j.id} cancelling={!!j.cancelling} style={{ padding: '1px 7px', fontSize: 10 }} />}
               {!active && (
                 <button className="btn ghost" aria-label="Dismiss" onClick={() => dismiss(j.id)} style={{ padding: '1px 7px', fontSize: 10 }}>✕</button>
               )}

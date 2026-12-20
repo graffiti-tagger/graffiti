@@ -11,13 +11,15 @@ import { fileIdentifiers, makeRateLimiter } from './process.js'
 import { rescanFile } from '../scanner.js'
 import type { Config } from '../config.js'
 import { errorDetails, log } from '../eventLog.js'
+import { currentSignal, uncancellable } from '../cancel.js'
 
 export type RefetchStep = 'resolve' | 'tags' | 'coverart' | 'health' | 'write'
 
 export type RefetchEvent =
   // 'warn': some files were written and some failed; 'error' covers an album
   // where no file could be written. `failed` lists the files that failed.
-  | { path: string; phase: 'album'; album: string; status: 'running' | 'done' | 'warn' | 'skipped' | 'error'; message?: string; failed?: FailedWrite[] }
+  // 'cancelled': the job was cancelled before this album was written; nothing in it changed.
+  | { path: string; phase: 'album'; album: string; status: 'running' | 'done' | 'warn' | 'skipped' | 'error' | 'cancelled'; message?: string; failed?: FailedWrite[] }
   | { path: string; step: RefetchStep; status: 'running' | 'ok' | 'warn' | 'error'; message?: string }
   | { path: string; phase: 'done'; album: string; albumartist: string; paths: string[]; healthBefore: number; healthAfter: number; nWritten: number; nSkipped: number; diff: number }
 
@@ -230,8 +232,12 @@ export async function refetchAlbums(
   config: Config,
   emit: (event: RefetchEvent) => void,
   dryRun = false,
-  minScore?: number
+  minScore?: number,
+  opts: { onProgress?: (doneAlbums: number, totalAlbums: number) => void } = {},
 ): Promise<RefetchResult[]> {
+  // The job's cancel (see jobs.ts) stops before the next album, or before
+  // the current album's files are written; an album being written finishes.
+  const signal = currentSignal()
   const db = getDb()
   const ts = config.tagSettings ?? {}
   const creds = config.musicbrainz?.username
@@ -250,8 +256,10 @@ export async function refetchAlbums(
 
   const groups = groupByAlbum(rows)
   const results: RefetchResult[] = []
+  opts.onProgress?.(0, groups.length)
 
   for (const group of groups) {
+    if (signal?.aborted) break
     emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'running' })
 
     let result: RefetchResult = {
@@ -313,12 +321,19 @@ export async function refetchAlbums(
         }
       }
 
+      if (signal?.aborted) {
+        emit({ path: group.paths[0], step: 'resolve', status: 'warn', message: 'Cancelled' })
+        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'cancelled', message: 'Cancelled before any file was written' })
+        break
+      }
+
       if (!release) {
         emit({ path: group.paths[0], step: 'resolve', status: 'error', message: resolveMessage })
         result.skippedPaths = group.paths
         result.nSkipped = group.paths.length
         emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'skipped', message: resolveMessage })
         results.push(result)
+        opts.onProgress?.(results.length, groups.length)
         continue
       }
 
@@ -344,11 +359,22 @@ export async function refetchAlbums(
       let coverFetched = false
       const coverEmbeddedPaths = new Set<string>()
       const coverFailedPaths: string[] = []
+      let cover: Awaited<ReturnType<typeof fetchCoverArt>> = null
       try {
-        const cover = await fetchCoverArt(
+        cover = await fetchCoverArt(
           { releaseId: release.id, releaseGroupId: release.releaseGroupId || null },
           '-1200'
         )
+      } catch (e) {
+        if (!signal?.aborted) emit({ path: group.paths[0], step: 'coverart', status: 'warn', message: (e as Error).message })
+      }
+      if (signal?.aborted) {
+        emit({ path: group.paths[0], step: 'coverart', status: 'warn', message: 'Cancelled' })
+        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'cancelled', message: 'Cancelled before any file was written' })
+        break
+      }
+      // From here the album is written in full, even if the job is cancelled
+      await uncancellable(async () => {
         if (cover) {
           coverFetched = true
           if (!dryRun) {
@@ -363,112 +389,111 @@ export async function refetchAlbums(
             }
           }
         }
-      } catch (e) {
-        emit({ path: group.paths[0], step: 'coverart', status: 'warn', message: (e as Error).message })
-      }
-      const coverStatus = coverFetched && (dryRun || coverFailedPaths.length === 0) ? 'ok' : 'warn'
-      const coverMessage = !coverFetched
-        ? 'No cover art found'
-        : dryRun
-          ? 'Cover art found (preview)'
-          : coverFailedPaths.length > 0
-            ? 'Cover art embedded for ' + coverEmbeddedPaths.size + '/' + group.paths.length + ' tracks; ' + coverFailedPaths.length + ' failed'
-            : 'Cover art embedded'
-      emit({ path: group.paths[0], step: 'coverart', status: coverStatus, message: coverMessage })
+        const coverStatus = coverFetched && (dryRun || coverFailedPaths.length === 0) ? 'ok' : 'warn'
+        const coverMessage = !coverFetched
+          ? 'No cover art found'
+          : dryRun
+            ? 'Cover art found (preview)'
+            : coverFailedPaths.length > 0
+              ? 'Cover art embedded for ' + coverEmbeddedPaths.size + '/' + group.paths.length + ' tracks; ' + coverFailedPaths.length + ' failed'
+              : 'Cover art embedded'
+        emit({ path: group.paths[0], step: 'coverart', status: coverStatus, message: coverMessage })
 
-      // ── Step 4 & 5: write tags + recompute health ───────────────────
-      emit({ path: group.paths[0], step: 'write', status: 'running' })
+        // ── Step 4 & 5: write tags + recompute health ───────────────────
+        emit({ path: group.paths[0], step: 'write', status: 'running' })
 
-      let nWritten = 0
-      let nSkipped = 0
-      const skippedPaths: string[] = []
-      const failed: FailedWrite[] = []
+        let nWritten = 0
+        let nSkipped = 0
+        const skippedPaths: string[] = []
+        const failed: FailedWrite[] = []
 
-      for (const t of group.tracks) {
-        try {
-          let tags: Record<string, unknown> = {}
-          try { tags = JSON.parse(t.tags_json || '{}') } catch { /* keep empty */ }
+        for (const t of group.tracks) {
+          try {
+            let tags: Record<string, unknown> = {}
+            try { tags = JSON.parse(t.tags_json || '{}') } catch { /* keep empty */ }
 
-          // Merge proposed album-level tags
-          const merged = { ...tags }
-          const changes: Record<string, string> = {}
-          const prefs = minScore === undefined ? new Set<string>() : (getTagPrefs(db, [t.path]).get(t.path) ?? new Set<string>())
-          for (const [k, v] of Object.entries(proposedTags)) {
-            if (v === '' || v === null || v === undefined || prefs.has(k)) continue
-            const existing = firstStr(tags, k) ?? undefined
-            changes[k] = k === 'date' ? preserveMorePreciseDate(existing, v) : v
-          }
-
-          // Ensure MusicBrainz IDs are present
-          if (release.id) changes.musicbrainz_releaseid = release.id
-          if (release.releaseGroupId) changes.musicbrainz_releasegroupid = release.releaseGroupId
-          Object.assign(merged, changes)
-
-          const tagsJson = JSON.stringify(merged)
-
-          // Health before (from existing DB row)
-          const hasCoverArtBefore = t.has_cover_art === 1
-          const healthBefore = computeHealth(t.tags_json, hasCoverArtBefore, ts)
-          result.healthBefore = Math.min(result.healthBefore, healthBefore)
-
-          if (!dryRun) {
-            const { after: written } = await updateTags(t.path, changes, { source: 'tags', reason: 'Tags written from MusicBrainz (refetch)' })
-
-            // Verify the tags were actually persisted
-            const persisted = Object.entries(changes).every(([k, v]) => {
-              const got = written[k]
-              if (got == null) return false
-              return Array.isArray(got) ? got.includes(v) : String(got) === v
-            })
-            if (!persisted) {
-              throw new Error(`Tags not persisted for ${t.path}`)
+            // Merge proposed album-level tags
+            const merged = { ...tags }
+            const changes: Record<string, string> = {}
+            const prefs = minScore === undefined ? new Set<string>() : (getTagPrefs(db, [t.path]).get(t.path) ?? new Set<string>())
+            for (const [k, v] of Object.entries(proposedTags)) {
+              if (v === '' || v === null || v === undefined || prefs.has(k)) continue
+              const existing = firstStr(tags, k) ?? undefined
+              changes[k] = k === 'date' ? preserveMorePreciseDate(existing, v) : v
             }
-            await rescanFile(t.path, driverFor(t.path))
+
+            // Ensure MusicBrainz IDs are present
+            if (release.id) changes.musicbrainz_releaseid = release.id
+            if (release.releaseGroupId) changes.musicbrainz_releasegroupid = release.releaseGroupId
+            Object.assign(merged, changes)
+
+            const tagsJson = JSON.stringify(merged)
+
+            // Health before (from existing DB row)
+            const hasCoverArtBefore = t.has_cover_art === 1
+            const healthBefore = computeHealth(t.tags_json, hasCoverArtBefore, ts)
+            result.healthBefore = Math.min(result.healthBefore, healthBefore)
+
+            if (!dryRun) {
+              const { after: written } = await updateTags(t.path, changes, { source: 'tags', reason: 'Tags written from MusicBrainz (refetch)' })
+
+              // Verify the tags were actually persisted
+              const persisted = Object.entries(changes).every(([k, v]) => {
+                const got = written[k]
+                if (got == null) return false
+                return Array.isArray(got) ? got.includes(v) : String(got) === v
+              })
+              if (!persisted) {
+                throw new Error(`Tags not persisted for ${t.path}`)
+              }
+              await rescanFile(t.path, driverFor(t.path))
+            }
+
+            // Health after
+            const hasCoverArtAfter = (dryRun && coverFetched) || coverEmbeddedPaths.has(t.path) || t.has_cover_art === 1
+            const healthAfter = computeHealth(tagsJson, hasCoverArtAfter, ts)
+            result.healthAfter = Math.min(result.healthAfter, healthAfter)
+
+            nWritten++
+          } catch (e) {
+            nSkipped++
+            skippedPaths.push(t.path)
+            failed.push({ path: t.path, error: (e as Error).message })
+            emit({ path: t.path, step: 'write', status: 'error', message: (e as Error).message })
           }
-
-          // Health after
-          const hasCoverArtAfter = (dryRun && coverFetched) || coverEmbeddedPaths.has(t.path) || t.has_cover_art === 1
-          const healthAfter = computeHealth(tagsJson, hasCoverArtAfter, ts)
-          result.healthAfter = Math.min(result.healthAfter, healthAfter)
-
-          nWritten++
-        } catch (e) {
-          nSkipped++
-          skippedPaths.push(t.path)
-          failed.push({ path: t.path, error: (e as Error).message })
-          emit({ path: t.path, step: 'write', status: 'error', message: (e as Error).message })
         }
-      }
 
-      result.nWritten = nWritten
-      result.nSkipped = nSkipped
-      if (nWritten === 0) { result.healthBefore = 0; result.healthAfter = 0 }
-      result.skippedPaths = skippedPaths
-      result.diff = result.healthAfter - result.healthBefore
+        result.nWritten = nWritten
+        result.nSkipped = nSkipped
+        if (nWritten === 0) { result.healthBefore = 0; result.healthAfter = 0 }
+        result.skippedPaths = skippedPaths
+        result.diff = result.healthAfter - result.healthBefore
 
-      const total = group.tracks.length
-      if (nWritten === 0 && nSkipped > 0) {
-        // Nothing was written: the album failed, whatever the earlier steps did.
-        const message = `No files written: ${nSkipped} of ${total} failed`
-        result.error = message
-        emit({ path: group.paths[0], step: 'write', status: 'error', message })
-        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'error', message, failed })
-      } else if (nSkipped > 0) {
-        const message = `${nWritten} of ${total} files written; ${nSkipped} failed`
-        emit({ path: group.paths[0], step: 'write', status: 'warn', message })
-        emit({ path: group.paths[0], phase: 'done', album: group.album, albumartist: group.albumartist, paths: group.paths, healthBefore: result.healthBefore, healthAfter: result.healthAfter, nWritten, nSkipped, diff: result.diff })
-        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'warn', message, failed })
-      } else {
-        emit({ path: group.paths[0], step: 'write', status: 'ok', message: `${nWritten} written, ${nSkipped} skipped` })
-        emit({ path: group.paths[0], phase: 'done', album: group.album, albumartist: group.albumartist, paths: group.paths, healthBefore: result.healthBefore, healthAfter: result.healthAfter, nWritten, nSkipped, diff: result.diff })
-        emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'done' })
-      }
+        const total = group.tracks.length
+        if (nWritten === 0 && nSkipped > 0) {
+          // Nothing was written: the album failed, whatever the earlier steps did.
+          const message = `No files written: ${nSkipped} of ${total} failed`
+          result.error = message
+          emit({ path: group.paths[0], step: 'write', status: 'error', message })
+          emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'error', message, failed })
+        } else if (nSkipped > 0) {
+          const message = `${nWritten} of ${total} files written; ${nSkipped} failed`
+          emit({ path: group.paths[0], step: 'write', status: 'warn', message })
+          emit({ path: group.paths[0], phase: 'done', album: group.album, albumartist: group.albumartist, paths: group.paths, healthBefore: result.healthBefore, healthAfter: result.healthAfter, nWritten, nSkipped, diff: result.diff })
+          emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'warn', message, failed })
+        } else {
+          emit({ path: group.paths[0], step: 'write', status: 'ok', message: `${nWritten} written, ${nSkipped} skipped` })
+          emit({ path: group.paths[0], phase: 'done', album: group.album, albumartist: group.albumartist, paths: group.paths, healthBefore: result.healthBefore, healthAfter: result.healthAfter, nWritten, nSkipped, diff: result.diff })
+          emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'done' })
+        }
+      })
 
     } catch (e) {
       emit({ path: group.paths[0], phase: 'album', album: group.album, status: 'error', message: (e as Error).message })
     }
 
     results.push(result)
+    opts.onProgress?.(results.length, groups.length)
   }
 
   return results

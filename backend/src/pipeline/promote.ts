@@ -8,6 +8,7 @@ import { rescanFile } from '../scanner.js'
 import { fixOwnership } from '../privileges.js'
 import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
 import { errorDetails, log } from '../eventLog.js'
+import { currentSignal, uncancellable } from '../cancel.js'
 
 const tagText = (tags: Record<string, string | string[]>, k: string): string => {
   const v = tags[k]
@@ -163,7 +164,10 @@ export async function promoteFiles(
   // inbox with the reason, instead of moving whichever comes first.
   const planned: Array<{ filePath: string; driver: ReturnType<typeof driverFor>; destPath: string }> = []
   const roots = configRoots(config)
+  // A job cancel (see jobs.ts) stops between files; a file being moved finishes
+  const signal = currentSignal()
   for (const filePath of filePaths) {
+    if (signal?.aborted) break
     // Moving a symlink would put a link to somewhere else into the library;
     // copying would read and tag a file Graffiti does not manage
     if (await isSymlinkedOut(filePath, roots)) {
@@ -184,6 +188,7 @@ export async function promoteFiles(
   for (const { destPath } of planned) sharing.set(path.resolve(destPath), (sharing.get(path.resolve(destPath)) ?? 0) + 1)
 
   for (const { filePath, driver, destPath } of planned) {
+    if (signal?.aborted) break
     const count = sharing.get(path.resolve(destPath)) ?? 0
     if (count > 1) {
       const error = `${count} files in this batch would be saved as ${destPath}. ` +
@@ -193,19 +198,21 @@ export async function promoteFiles(
       continue
     }
     try {
-      const createdRoot = await fs.mkdir(path.dirname(destPath), { recursive: true })
-      const { sourceNotRemoved } = await moveWithoutOverwrite(filePath, destPath, { copy: copy.has(filePath) })
-      if (sourceNotRemoved) {
-        const warning = `Moved to ${destPath}, but the original could not be removed from the inbox: ${sourceNotRemoved}`
-        warnings.push({ path: filePath, warning })
-        log.warn('promote', warning, { path: filePath, details: { destination: destPath, error: sourceNotRemoved } })
-      }
-      fixOwnership(destPath, createdRoot)
-      await rescanFile(destPath, driver)
-      removeTracksByPaths(getDb(), [filePath])
-      moveTrackSideRows(getDb(), filePath, destPath)
-      promoted.push(destPath)
-      log.info('promote', 'Moved to the library', { path: destPath, details: { from: filePath } })
+      await uncancellable(async () => {
+        const createdRoot = await fs.mkdir(path.dirname(destPath), { recursive: true })
+        const { sourceNotRemoved } = await moveWithoutOverwrite(filePath, destPath, { copy: copy.has(filePath) })
+        if (sourceNotRemoved) {
+          const warning = `Moved to ${destPath}, but the original could not be removed from the inbox: ${sourceNotRemoved}`
+          warnings.push({ path: filePath, warning })
+          log.warn('promote', warning, { path: filePath, details: { destination: destPath, error: sourceNotRemoved } })
+        }
+        fixOwnership(destPath, createdRoot)
+        await rescanFile(destPath, driver)
+        removeTracksByPaths(getDb(), [filePath])
+        moveTrackSideRows(getDb(), filePath, destPath)
+        promoted.push(destPath)
+        log.info('promote', 'Moved to the library', { path: destPath, details: { from: filePath } })
+      })
     } catch (err: unknown) {
       errors.push({ path: filePath, error: (err as Error).message })
       log.error('promote', `Not moved to the library: ${(err as Error).message}`, { path: filePath, details: { ...errorDetails(err), destination: destPath } })
@@ -213,7 +220,7 @@ export async function promoteFiles(
   }
 
   if (filePaths.length > 1 || errors.length) {
-    const summary = `${promoted.length} of ${filePaths.length} files promoted`
+    const summary = `${promoted.length} of ${filePaths.length} files promoted${signal?.aborted ? ' (cancelled)' : ''}`
     if (errors.length) log.warn('promote', `${summary}; ${errors.length} left in the inbox`, { details: { failed: errors.map(e => e.path) } })
     else log.info('promote', summary)
   }

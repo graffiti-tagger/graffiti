@@ -1,10 +1,12 @@
 import React from 'react'
 import { readSSEStream } from './ProcessPanel.jsx'
 import { initialDryRun, albumStatusLabel, isResolved } from './batchRefetch.js'
+import CancelJobButton from './CancelJobButton.jsx'
+import { getJob, cancelledText } from './jobs.js'
 
 const STATUS_COLOR = {
   queued: 'var(--ink-4)', running: 'var(--cyan)', done: 'var(--green)',
-  skipped: 'var(--yellow)', warn: 'var(--yellow)', error: 'var(--pink)',
+  skipped: 'var(--yellow)', warn: 'var(--yellow)', error: 'var(--pink)', cancelled: 'var(--yellow)',
 }
 
 export default function BatchRefetchDialog({ paths, onClose, onComplete, automatic = false }) {
@@ -23,6 +25,9 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
   const [dryRun, setDryRun] = React.useState(() => initialDryRun(checkpoint))
   const [minScore, setMinScore] = React.useState(() => checkpoint?.minScore ?? 95)
   const [error, setError] = React.useState(null)
+  // The server job behind the run, for Cancel; and how a cancelled run ended
+  const [jobId, setJobId] = React.useState(null)
+  const [cancelNote, setCancelNote] = React.useState(null)
 
   const callbackRef = React.useRef(onComplete)
   React.useEffect(() => { callbackRef.current = onComplete }, [onComplete])
@@ -32,13 +37,19 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
     setStarted(true)
     setRunning(true)
     setError(null)
+    setCancelNote(null)
     try {
       const response = await fetch('/api/library/refetch-albums', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths: runPaths, dryRun: dryRunOverride, ...(automatic ? { minScore: Number(minScore) } : {}) }),
       })
-      if (!response.ok || !response.body) throw new Error(`Refetch failed (HTTP ${response.status})`)
+      if (!response.ok || !response.body) {
+        const body = await response.json().catch(() => ({}))
+        throw new Error(body.error ?? `Refetch failed (HTTP ${response.status})`)
+      }
+      const id = response.headers.get('X-Job-Id')
+      setJobId(id)
       for await (const event of readSSEStream(response)) {
         setEvents(previous => [...previous, event])
         if (event.phase === 'album') {
@@ -65,9 +76,14 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
           }))
         }
       }
+      if (id) {
+        const job = await getJob(id).catch(() => null)
+        if (job?.status === 'cancelled') setCancelNote(cancelledText(job))
+      }
     } catch (e) {
       setError(e.message)
     } finally {
+      setJobId(null)
       setRunning(false)
     }
   }
@@ -146,6 +162,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
           </>}
           {running && <p style={{ fontSize: 12, color: 'var(--ink-3)' }}>Processing… {doneCount} album results received</p>}
           {error && <div style={{ color: 'var(--pink)', fontSize: 12, marginBottom: 10 }}>{error}</div>}
+          {cancelNote && !running && <div data-testid="refetch-cancelled" style={{ color: 'var(--yellow)', fontSize: 12, marginBottom: 10 }}>{cancelNote}{dryRun ? '' : '. Albums written before the cancel keep their new tags.'}</div>}
           {statusEntries.map(([path, item]) => {
             return (
               <div key={path} style={{ padding: '8px 10px', borderBottom: '1px solid var(--line-soft)', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'baseline' }}>
@@ -169,6 +186,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
           {!running && started && automatic && <button className="btn" onClick={startNewRun}>Start new run</button>}
           {!running && started && dryRun && doneCount > 0 && <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>Apply each previewed album separately.</span>}
           {running && <button className="btn ghost" disabled>Running…</button>}
+          {running && jobId && <CancelJobButton key={jobId} jobId={jobId} className="btn" />}
           {!running && started && <button className="btn" onClick={onClose}>Close</button>}
           <span style={{ flex: 1 }} />
           {!running && started && <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>{doneCount} albums completed · checkpoint saved</span>}

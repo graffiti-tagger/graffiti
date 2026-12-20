@@ -1,11 +1,13 @@
 // Every tag write goes through here. For each file, one write at a time:
 // read the tags it has now (a failed read stops the write), write only the
 // keys whose value changes, read the tags back, and log one event that says
-// what changed.
+// what changed. A job cancel doesn't stop a write part way: the write runs
+// uncancellable (see cancel.ts), so the file is always finished.
 import { driverFor } from './drivers/index.js'
 import { sameValues, type ITagDriver, type TagMap, type TagValue } from './drivers/ITagDriver.js'
 import { canonicalKey } from './drivers/standardTags.js'
 import { withPathLock } from './pathLock.js'
+import { uncancellable } from './cancel.js'
 import { log, type LogLevel } from './eventLog.js'
 
 export interface WriteContext {
@@ -52,7 +54,7 @@ export function readTags(filePath: string): Promise<TagMap> {
  * file's current tags can't be read.
  */
 export function updateTags(filePath: string, update: TagUpdate, ctx: WriteContext): Promise<WriteResult> {
-  return withPathLock(filePath, async () => {
+  return uncancellable(() => withPathLock(filePath, async () => {
     const driver = ctx.driver ?? driverFor(filePath)
     const before = await readCurrent(driver, filePath)
     const wanted = typeof update === 'function' ? update(before) : update
@@ -67,7 +69,7 @@ export function updateTags(filePath: string, update: TagUpdate, ctx: WriteContex
     const differ = changes.filter(c => !sameValues(c.to, after[canonicalKey(c.key)])).map(c => c.key)
     logWrite(filePath, ctx, changes, differ)
     return { changes, before, after }
-  })
+  }))
 }
 
 /**
@@ -75,7 +77,7 @@ export function updateTags(filePath: string, update: TagUpdate, ctx: WriteContex
  * picks from the file's current tags. Keys the file doesn't have are left out. Throws, writing nothing, when the file's current tags can't be read.
  */
 export function removeTags(filePath: string, keys: string[] | ((current: TagMap) => string[]), ctx: WriteContext): Promise<WriteResult> {
-  return withPathLock(filePath, async () => {
+  return uncancellable(() => withPathLock(filePath, async () => {
     const driver = ctx.driver ?? driverFor(filePath)
     const before = await readCurrent(driver, filePath)
     const list = typeof keys === 'function' ? keys(before) : keys
@@ -86,7 +88,7 @@ export function removeTags(filePath: string, keys: string[] | ((current: TagMap)
     const changes = present.map(key => ({ key, from: before[key] }))
     logWrite(filePath, ctx, changes, present.filter(k => after[k] !== undefined))
     return { changes, before, after }
-  })
+  }))
 }
 
 async function readCurrent(driver: ITagDriver, filePath: string): Promise<TagMap> {

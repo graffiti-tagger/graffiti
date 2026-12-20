@@ -1,4 +1,6 @@
 // Fetches front cover art from the Cover Art Archive (https://coverartarchive.org)
+import { CancelledError, currentSignal } from '../cancel.js'
+
 const CAA_BASE = 'https://coverartarchive.org'
 const UA = 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )'
 const MAX_BYTES = 20 * 1024 * 1024
@@ -13,16 +15,27 @@ export interface FetchedCover {
 }
 
 async function fetchFront(kind: 'release' | 'release-group', id: string, size: string, timeoutMs: number): Promise<FetchedCover | null> {
-  const res = await fetch(`${CAA_BASE}/${kind}/${id}/front${size}`, {
-    headers: { 'User-Agent': UA },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  if (res.status === 404) return null
-  if (!res.ok) throw new Error(`Cover Art Archive returned ${res.status}`)
-  const mimeType = (res.headers.get('content-type') ?? 'image/jpeg').split(';')[0].trim().toLowerCase()
-  if (!mimeType.startsWith('image/')) return null
-  const data = Buffer.from(await res.arrayBuffer())
+  // A cancelled job aborts the download too
+  const job = currentSignal()
+  if (job?.aborted) throw new CancelledError()
+  const signal = job ? AbortSignal.any([AbortSignal.timeout(timeoutMs), job]) : AbortSignal.timeout(timeoutMs)
+  let mimeType: string
+  let data: Buffer
+  try {
+    const res = await fetch(`${CAA_BASE}/${kind}/${id}/front${size}`, {
+      headers: { 'User-Agent': UA },
+      redirect: 'follow',
+      signal,
+    })
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error(`Cover Art Archive returned ${res.status}`)
+    mimeType = (res.headers.get('content-type') ?? 'image/jpeg').split(';')[0].trim().toLowerCase()
+    if (!mimeType.startsWith('image/')) return null
+    data = Buffer.from(await res.arrayBuffer())
+  } catch (err) {
+    if (job?.aborted) throw new CancelledError()
+    throw err
+  }
   if (data.length === 0 || data.length > MAX_BYTES) return null
   return { data, mimeType, source: kind }
 }
