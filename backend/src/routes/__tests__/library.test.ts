@@ -95,6 +95,35 @@ test('track-albums gives the album and release of each path', async () => {
   assert.deepEqual(res.json(), { tracks: [{ path: '/m/B/X/2.flac', albumartist: 'B', artist: '', album: 'X', musicbrainz_releaseid: 'rx' }] })
 })
 
+test('tracks take Grid conditions and a search; values counts a tag\'s values', async () => {
+  indexTracks()
+  const app = await routeApp(libraryRoutes)
+  const where = (conditions: unknown) => `/api/library/tracks?where=${encodeURIComponent(JSON.stringify(conditions))}`
+  const paths = (res: { json(): { tracks: Array<{ path: string }> } }) => res.json().tracks.map(t => t.path).sort()
+  assert.deepEqual(paths(await app.inject({ url: where([{ key: 'albumartist', op: 'is', value: 'B' }]) })), ['/m/B/X/1.flac', '/m/B/X/2.flac'])
+  assert.deepEqual(paths(await app.inject({ url: where([{ key: 'albumartist', op: 'isNot', value: 'B' }, { key: '', op: 'unhealthy' }]) })), ['/m/C/Z/1.flac'])
+  assert.deepEqual(paths(await app.inject({ url: '/api/library/tracks?search=rx' })), ['/m/B/X/2.flac'])
+  // Missing mandatory checks: the tracks Health counts as not passing
+  const summary = (await app.inject({ url: '/api/library/health-summary' })).json()
+  const unhealthy = (await app.inject({ url: where([{ key: '', op: 'unhealthy' }]) })).json()
+  assert.equal(unhealthy.total, summary.checked - summary.passing)
+
+  const values = (await app.inject({ url: '/api/library/values?key=albumartist&q=b' })).json()
+  assert.deepEqual(values, { values: [{ value: 'B', count: 2 }] })
+  assert.equal((await app.inject({ url: '/api/library/values?key=albumartist&limit=1' })).json().values.length, 1)
+})
+
+test('Grid conditions are checked', async () => {
+  const app = await routeApp(libraryRoutes)
+  const where = (raw: string) => app.inject({ url: `/api/library/tracks?where=${encodeURIComponent(raw)}` })
+  assert.match(badRequest(await where('nope')), /where must be a JSON list of conditions/)
+  assert.match(badRequest(await where('{"key":"a"}')), /where must be a JSON list of conditions/)
+  assert.match(badRequest(await where('[{"key":"a","op":"regex","value":"x"}]')), /unknown match "regex"/)
+  assert.match(badRequest(await where('[{"op":"is","value":"x"}]')), /needs a tag/)
+  assert.match(badRequest(await app.inject({ url: '/api/library/values' })), /key/)
+  assert.match(badRequest(await app.inject({ url: '/api/library/values?key=title&limit=x' })), /limit must match pattern/)
+})
+
 test('library queries refuse invalid input', async () => {
   const app = await routeApp(libraryRoutes)
   assert.match(badRequest(await app.inject({ url: '/api/library/tracks?limit=ten' })), /limit must match pattern/)

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { makeTestDb } from './helpers.js'
-import { upsertTrack, getAllTracks, trackToApiRow, queryTracks, foldText, getDb, dbPath, type TrackQuery } from '../db.js'
+import { healthPolicy, type HealthPolicy } from '../pipeline/health.js'
+import { upsertTrack, getAllTracks, trackToApiRow, queryTracks, libraryValues, getHealthSummary, foldText, getDb, dbPath, type TrackQuery, type TrackCondition } from '../db.js'
 
 type Db = ReturnType<typeof makeTestDb>
 type Track = Parameters<typeof upsertTrack>[1]
@@ -85,6 +86,92 @@ describe('queryTracks', () => {
     assert.deepEqual(ids(queryTracks(db, { sortKey: 'health' })), [3, 2, 1])
   })
 
+  test('conditions: contains and starts with fold case and accents; is and is not match the whole value', () => {
+    upsertTrack(db, track(1, { albumartist: 'Dov Arkady' }))
+    upsertTrack(db, track(2, { albumartist: 'Dov Arkdy' }))
+    upsertTrack(db, track(3, { albumartist: 'dov arkady' }))
+    upsertTrack(db, track(4, { albumartist: 'Sigur Rós' }))
+    upsertTrack(db, track(5))
+    const q = (op: string, value?: string) => ids(queryTracks(db, { conditions: [{ key: 'albumartist', op, value } as TrackCondition] })).sort()
+    assert.deepEqual(q('contains', 'ARK'), [1, 2, 3])
+    assert.deepEqual(q('startsWith', 'sigur ro'), [4])
+    assert.deepEqual(q('startsWith', 'ark'), [])
+    assert.deepEqual(q('is', 'Dov Arkady'), [1])
+    assert.deepEqual(q('isNot', 'Dov Arkady'), [2, 3, 4, 5])
+    assert.deepEqual(q('empty'), [5])
+    assert.deepEqual(q('notEmpty'), [1, 2, 3, 4])
+    // A blank needle matches everything, as filters do
+    assert.deepEqual(q('contains', ' '), [1, 2, 3, 4, 5])
+  })
+
+  test('conditions on tags read the logical key; several conditions must all match', () => {
+    upsertTrack(db, track(1, { genre: 'Folk' }, { replaygain_album_gain: '-7.00 dB' }))
+    upsertTrack(db, track(2, { genre: 'Folk' }, { rg_album_gain: '-6.00 dB' }))
+    upsertTrack(db, track(3, { genre: 'Rock' }))
+    const r = queryTracks(db, { conditions: [
+      { key: 'genre', op: 'is', value: 'Folk' },
+      { key: 'rg_album_gain', op: 'startsWith', value: '-7' },
+    ] })
+    assert.deepEqual(ids(r), [1])
+    assert.deepEqual(ids(queryTracks(db, { conditions: [{ key: 'rg_album_gain', op: 'empty' }] })), [3])
+  })
+
+  test('differs within album keeps every track of a folder whose tracks disagree on the tag', () => {
+    upsertTrack(db, track(1, { path: '/m/Dov/Salt/1.flac', albumartist: 'Dov Arkady', tracknumber: '1' }))
+    upsertTrack(db, track(2, { path: '/m/Dov/Salt/2.flac', albumartist: 'Dov Arkdy', tracknumber: '2' }))
+    upsertTrack(db, track(3, { path: '/m/Dov/Other/1.flac', albumartist: 'Dov Arkady', tracknumber: '1' }))
+    upsertTrack(db, track(4, { path: '/m/Dov/Other/2.flac', albumartist: 'Dov Arkady', tracknumber: '2' }))
+    upsertTrack(db, track(5, { path: '/m/Mira/Glass/1.flac', albumartist: 'Mira', tracknumber: '1' }))
+    upsertTrack(db, track(6, { path: '/m/Mira/Glass/2.flac', tracknumber: '2' }))
+    const differs = (key: string) => ids(queryTracks(db, { conditions: [{ key, op: 'differs' }] })).sort()
+    assert.deepEqual(differs('albumartist'), [1, 2, 5, 6])
+    assert.deepEqual(differs('genre'), [])
+  })
+
+  test('the unhealthy condition keeps the tracks Health counts as not passing', () => {
+    upsertTrack(db, track(1, { health_score: 100 }))
+    upsertTrack(db, track(2, { health_score: 80 }))
+    upsertTrack(db, track(3, { health_score: null }))
+    // Full track health, but the album's gain differs: Health's album check fails
+    const gain = (n: number, g: string) => track(n, { health_score: 100, albumartist: 'A', album: 'G' }, { replaygain_album_gain: g })
+    upsertTrack(db, gain(4, '-7 dB'))
+    upsertTrack(db, gain(5, '-6 dB'))
+    const unhealthy = (policy?: HealthPolicy) => ids(queryTracks(db, { conditions: [{ key: '', op: 'unhealthy' }], policy })).sort()
+    assert.deepEqual(unhealthy(healthPolicy({})), [2, 4, 5])
+    assert.deepEqual(unhealthy(healthPolicy({ healthChecks: { album: { album_gain_differs: { enabled: false } } } })), [2])
+    // The same tracks as getHealthSummary's checked minus passing
+    const s = getHealthSummary(db, healthPolicy({}))
+    assert.equal(s.checked - s.passing, 3)
+  })
+
+  test('search matches any tag value, the path or the format, ignoring case and accents', () => {
+    upsertTrack(db, track(1, { title: 'Glass Harbour' }))
+    upsertTrack(db, track(2, {}, { composer: 'Sigur Rós', mood: ['calm', 'Salty'] }))
+    upsertTrack(db, track(3, { path: '/music/Saltwater/3.flac' }))
+    upsertTrack(db, track(4, { album: 'Other' }, { composer: 'nobody' }))
+    assert.deepEqual(ids(queryTracks(db, { search: 'HARBOUR' })), [1])
+    assert.deepEqual(ids(queryTracks(db, { search: 'ros' })), [2])
+    assert.deepEqual(ids(queryTracks(db, { search: 'salt' })).sort(), [2, 3])
+    // Tag names are not values
+    assert.deepEqual(ids(queryTracks(db, { search: 'composer' })), [])
+    assert.equal(queryTracks(db, { search: '  ' }).total, 4)
+  })
+
+  test('libraryValues counts each value of a tag, most used first, filtered by text', () => {
+    for (let n = 1; n <= 3; n++) upsertTrack(db, track(n, { albumartist: 'Dov Arkady' }))
+    upsertTrack(db, track(4, { albumartist: 'Dov Arkdy' }))
+    upsertTrack(db, track(5, { albumartist: 'Mira Solenne' }))
+    upsertTrack(db, track(6))
+    upsertTrack(db, track(7, {}, { rg_album_gain: '-7.00 dB' }))
+    assert.deepEqual(libraryValues(db, { key: 'albumartist', q: 'ark' }), [
+      { value: 'Dov Arkady', count: 3 }, { value: 'Dov Arkdy', count: 1 },
+    ])
+    assert.deepEqual(libraryValues(db, { key: 'albumartist', limit: 1 }), [{ value: 'Dov Arkady', count: 3 }])
+    assert.deepEqual(libraryValues(db, { key: 'replaygain_album_gain' }), [])
+    assert.deepEqual(libraryValues(db, { key: 'rg_album_gain' }), [{ value: '-7.00 dB', count: 1 }])
+    assert.deepEqual(libraryValues(db, { key: 'rg_album_gain', q: '7.0' }), [{ value: '-7.00 dB', count: 1 }])
+  })
+
   test('pages are slices of the sorted matches; ties keep id order', () => {
     for (const n of [5, 3, 9, 1, 7]) upsertTrack(db, track(n, { album: 'Same' }))
     const page = (offset: number) => queryTracks(db, { sortKey: 'album', limit: 2, offset })
@@ -145,7 +232,29 @@ function reference(rows: Record<string, unknown>[], query: TrackQuery) {
     }
     return toText(a).localeCompare(toText(b))
   }
+  const folder = (row: Record<string, unknown>) => String(row.path).slice(0, String(row.path).lastIndexOf('/') + 1)
+  const differing = (key: string) => {
+    const values = new Map<string, Set<string>>()
+    for (const row of rows) values.set(folder(row), (values.get(folder(row)) ?? new Set()).add(toText(row[key])))
+    return (row: Record<string, unknown>) => values.get(folder(row))!.size > 1
+  }
+  const condition = (c: TrackCondition) => {
+    const value = c.value ?? ''
+    const needle = foldText(value).trim()
+    switch (c.op) {
+      case 'contains': return (row: Record<string, unknown>) => matches(row[c.key], value)
+      case 'startsWith': return (row: Record<string, unknown>) => foldText(toText(row[c.key])).startsWith(needle)
+      case 'is': return (row: Record<string, unknown>) => toText(row[c.key]) === value
+      case 'isNot': return (row: Record<string, unknown>) => toText(row[c.key]) !== value
+      case 'empty': return (row: Record<string, unknown>) => toText(row[c.key]).trim() === ''
+      case 'notEmpty': return (row: Record<string, unknown>) => toText(row[c.key]).trim() !== ''
+      case 'differs': return differing(c.key)
+      case 'unhealthy': return (row: Record<string, unknown>) => row.health !== null && Number(row.health) < 100
+    }
+  }
+  const conditions = (query.conditions ?? []).map(condition)
   let out = rows.filter(row =>
+    conditions.every(keep => keep(row)) &&
     Object.entries(query.filters ?? {}).every(([k, e]) => matches(row[k], e)) &&
     Object.entries(query.exact ?? {}).every(([k, w]) => toText(row[k]) === w) &&
     (query.emptyOnly ?? []).every(k => toText(row[k]).trim() === ''))
@@ -205,6 +314,13 @@ function randomQuery(pick: <T>(xs: readonly T[]) => T, rand: () => number): Trac
   const q: TrackQuery = {}
   const n = Math.floor(rand() * 3)
   if (n) q.filters = Object.fromEntries(Array.from({ length: n }, () => [pick(QUERY_KEYS), pick(NEEDLES)]))
+  const c = Math.floor(rand() * 3)
+  if (c) {
+    q.conditions = Array.from({ length: c }, () => {
+      const op = pick(['contains', 'is', 'isNot', 'startsWith', 'empty', 'notEmpty', 'differs', 'unhealthy'] as const)
+      return { key: pick(QUERY_KEYS), op, value: op === 'is' || op === 'isNot' ? pick([...TEXT, ...NUMBERS]) : pick(NEEDLES) }
+    })
+  }
   if (rand() < 0.15) q.exact = { [pick(QUERY_KEYS)]: pick([...TEXT, ...NUMBERS]) }
   if (rand() < 0.2) q.emptyOnly = [pick(QUERY_KEYS)]
   if (rand() < 0.85) { q.sortKey = pick(QUERY_KEYS); q.sortDir = pick(['asc', 'desc'] as const) }

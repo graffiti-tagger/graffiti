@@ -1029,7 +1029,30 @@ function fillGridColumns(db: Database.Database): void {
   })()
 }
 
+/**
+ * One Grid filter. contains and startsWith ignore case and accents, as
+ * filters do; is and isNot compare the whole value exactly, so a value that
+ * differs only in case (a typo) is told apart. differs keeps the tracks of
+ * every album folder whose tracks don't all have the same value. unhealthy
+ * (no key) keeps the tracks the Health page counts as not passing: some
+ * mandatory check fails on the track or its album.
+ */
+export type ConditionOp = 'contains' | 'is' | 'isNot' | 'startsWith' | 'empty' | 'notEmpty' | 'differs' | 'unhealthy'
+export const CONDITION_OPS: readonly ConditionOp[] = ['contains', 'is', 'isNot', 'startsWith', 'empty', 'notEmpty', 'differs', 'unhealthy']
+
+export interface TrackCondition {
+  key: string
+  op: ConditionOp
+  value?: string
+}
+
 export interface TrackQuery {
+  /** Grid filters; all must match. */
+  conditions?: TrackCondition[]
+  /** The health policy, for the unhealthy condition's album checks. */
+  policy?: HealthPolicy
+  /** Text any tag value, the path or the format must contain, ignoring case and accents. */
+  search?: string
   /** Keys whose text must contain the given text, ignoring case and accents. */
   filters?: Record<string, string>
   /** Keys whose text must equal the given text exactly (e.g. one album's tracks). */
@@ -1072,12 +1095,21 @@ function durationSeconds(text: string): number {
 // Databases with gt_fold() defined
 const foldReady = new WeakSet<Database.Database>()
 
-/** Matching tracks, sorted and paged, as trackToApiRow rows, and how many match. */
-export function queryTracks(db: Database.Database, query: TrackQuery): TrackQueryResult {
-  if (!foldReady.has(db)) {
-    db.function('gt_fold', { deterministic: true }, (v: unknown) => typeof v === 'string' ? foldText(v) : v)
-    foldReady.add(db)
-  }
+// The folder a track's file is in: what "within album" means for differs.
+const FOLDER_SQL = "rtrim(path, replace(replace(path, '/', ''), '\\', ''))"
+// Core values search reads from their columns; every other tag from tags_json.
+const SEARCH_COLUMNS = ['title', 'artist', 'albumartist', 'album', 'tracknumber', 'discnumber', 'date', 'genre']
+// Tag values search skips: long machine data nobody searches for.
+const UNSEARCHED_TAGS = ['acoustid_fingerprint']
+
+function ensureFold(db: Database.Database): void {
+  if (foldReady.has(db)) return
+  db.function('gt_fold', { deterministic: true }, (v: unknown) => typeof v === 'string' ? foldText(v) : v)
+  foldReady.add(db)
+}
+
+/** SQL text expressions for the grid's keys, collecting their parameters in order. */
+function sqlBuilder() {
   const params: unknown[] = []
   const param = (value: unknown) => { params.push(value); return '?' }
   // A key of a JSON object column; ->> can't take every key as a label
@@ -1090,8 +1122,66 @@ export function queryTracks(db: Database.Database, query: TrackQuery): TrackQuer
   const foldedOf = (key: string) => key === 'path'
     ? 'gt_fold(path)'
     : `COALESCE(${jsonKey('grid_fold', key)}, lower(${textOf(key)}))`
+  const blank = (key: string) => `trim(${textOf(key)}, ${param(JS_WHITESPACE)}) = ''`
+  return { params, param, textOf, foldedOf, blank }
+}
+
+type SqlBuilder = ReturnType<typeof sqlBuilder>
+
+/** The SQL for one condition, or null when it keeps every track (a blank needle). */
+function conditionSql(b: SqlBuilder, c: TrackCondition, policy?: HealthPolicy): string | null {
+  const value = c.value ?? ''
+  switch (c.op) {
+    case 'contains':
+    case 'startsWith': {
+      const needle = foldText(value).trim()
+      if (!needle) return null
+      return c.op === 'contains'
+        ? `instr(${b.foldedOf(c.key)}, ${b.param(needle)}) > 0`
+        : `substr(${b.foldedOf(c.key)}, 1, ${[...needle].length}) = ${b.param(needle)}`
+    }
+    case 'is': return `${b.textOf(c.key)} = ${b.param(value)}`
+    case 'isNot': return `${b.textOf(c.key)} <> ${b.param(value)}`
+    case 'empty': return b.blank(c.key)
+    case 'notEmpty': return `NOT (${b.blank(c.key)})`
+    case 'differs':
+      return `${FOLDER_SQL} IN (SELECT ${FOLDER_SQL} FROM tracks GROUP BY 1 HAVING COUNT(DISTINCT ${b.textOf(c.key)}) > 1)`
+    case 'unhealthy': {
+      // What Health counts as not passing (getHealthSummary): a checked track
+      // below full health, or in an album whose album checks fail
+      const albumFails = policy
+        ? ` OR (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT ${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL} FROM tracks GROUP BY 1, 2 HAVING ${albumCheckFailsSql(policy)})`
+        : ''
+      return `(health_score IS NOT NULL AND (health_score < 100${albumFails}))`
+    }
+  }
+}
+
+function searchSql(b: SqlBuilder, text: string): string | null {
+  const needle = foldText(text).trim()
+  if (!needle) return null
+  const n = () => b.param(needle)
+  const columns = [...SEARCH_COLUMNS.map(k => `instr(${b.foldedOf(k)}, ${n()}) > 0`), `instr(gt_fold(path), ${n()}) > 0`, `instr(lower(format), ${n()}) > 0`]
+  const skip = UNSEARCHED_TAGS.map(k => b.param(k)).join(', ')
+  const tags = `EXISTS (SELECT 1 FROM json_each(tags_json) WHERE key NOT IN (${skip}) AND instr(gt_fold(CAST(value AS TEXT)), ${n()}) > 0)`
+  return `(${[...columns, tags].join(' OR ')})`
+}
+
+/** Matching tracks, sorted and paged, as trackToApiRow rows, and how many match. */
+export function queryTracks(db: Database.Database, query: TrackQuery): TrackQueryResult {
+  ensureFold(db)
+  const b = sqlBuilder()
+  const { params, param, textOf, foldedOf } = b
 
   const where: string[] = []
+  for (const c of query.conditions ?? []) {
+    const sql = conditionSql(b, c, query.policy)
+    if (sql) where.push(sql)
+  }
+  if (query.search) {
+    const sql = searchSql(b, query.search)
+    if (sql) where.push(sql)
+  }
   for (const [key, expr] of Object.entries(query.filters ?? {})) {
     const needle = foldText(expr).trim()
     if (needle) where.push(`instr(${foldedOf(key)}, ${param(needle)}) > 0`)
@@ -1100,7 +1190,7 @@ export function queryTracks(db: Database.Database, query: TrackQuery): TrackQuer
     where.push(`${textOf(key)} = ${param(want)}`)
   }
   for (const key of query.emptyOnly ?? []) {
-    where.push(`trim(${textOf(key)}, ${param(JS_WHITESPACE)}) = ''`)
+    where.push(b.blank(key))
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
   const whereParams = [...params]
@@ -1146,6 +1236,31 @@ export function queryTracks(db: Database.Database, query: TrackQuery): TrackQuer
   const byId = new Map((db.prepare('SELECT * FROM tracks WHERE id IN (SELECT value FROM json_each(?))')
     .all(JSON.stringify(ids)) as TrackRow[]).map(r => [r.id, r]))
   return { rows: ids.map(id => trackToApiRow(byId.get(id)!)), total: keys.length }
+}
+
+export interface ValuesQuery {
+  key: string
+  /** Text the values must contain, ignoring case and accents. */
+  q?: string
+  limit?: number
+}
+
+/**
+ * The values a tag has in the library and how many tracks have each, most
+ * used first. Blank values are left out. For the Grid's filter panel and
+ * cell suggestions.
+ */
+export function libraryValues(db: Database.Database, query: ValuesQuery): Array<{ value: string; count: number }> {
+  ensureFold(db)
+  const b = sqlBuilder()
+  // Parameters are collected in the order they appear in the SQL
+  const value = b.textOf(query.key)
+  const where = [`NOT (${b.blank(query.key)})`]
+  const needle = foldText(query.q ?? '').trim()
+  if (needle) where.push(`instr(${b.foldedOf(query.key)}, ${b.param(needle)}) > 0`)
+  const limit = Math.max(0, Math.min(query.limit ?? 20, 200))
+  return db.prepare(`SELECT ${value} AS value, COUNT(*) AS count FROM tracks WHERE ${where.join(' AND ')}
+    GROUP BY 1 ORDER BY count DESC, value LIMIT ${limit}`).all(...b.params) as Array<{ value: string; count: number }>
 }
 
 // --- Track aggregates (Dashboard, unhealthy albums, batch refetch resume) ---

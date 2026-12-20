@@ -51,3 +51,32 @@ export function columnPickerSections(columns) {
   const { useful, more } = splitByUse(columns.filter(c => c.group))
   return { lead: [...useful, ...columns.filter(c => !c.group)], more }
 }
+
+const VISIBLE_KEY = 'gt:grid:visible'
+
+/** The remembered visible columns, in order, that still exist; the defaults when none are left. */
+export function loadVisible(storage, availableKeys, defaults) {
+  let saved
+  try { saved = JSON.parse(storage.getItem(VISIBLE_KEY)) } catch { saved = null }
+  const valid = Array.isArray(saved) ? saved.filter(k => availableKeys.includes(k)) : []
+  return valid.length ? valid : defaults
+}
+
+export function saveVisible(storage, visible) {
+  storage.setItem(VISIBLE_KEY, JSON.stringify(visible))
+}
+
+export const toggleColumn = (visible, key) => visible.includes(key) ? visible.filter(k => k !== key) : [...visible, key]
+
+/** Moves a visible column one place left (dir -1) or right (dir 1). Column order changes only in the picker. */
+export function moveColumn(visible, key, dir) {
+  const i = visible.indexOf(key)
+  const j = i + dir
+  if (i < 0 || j < 0 || j >= visible.length) return visible
+  const out = [...visible]
+  ;[out[i], out[j]] = [out[j], out[i]]
+  return out
+}
+
+/** Phone Grid: Title first, where it stays pinned while the table scrolls sideways. */
+export const pinTitle = visible => visible.includes('title') ? ['title', ...visible.filter(k => k !== 'title')] : visible
