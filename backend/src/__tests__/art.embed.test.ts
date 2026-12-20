@@ -56,7 +56,7 @@ test('MP3: embedding a front cover replaces the old one and keeps other pictures
   assert.deepEqual(summary(await extractAllMp3Art(file)), [[FRONT, 'blue'], [BACK, 'green']])
 })
 
-const leftovers = async () => (await readdir(dir)).filter(n => n.includes('.gt-art-'))
+const leftovers = async () => (await readdir(dir)).filter(n => n.includes('.gt-work-'))
 
 test('FLAC and MP3: removing art writes a new file and renames it into place', async t => {
   if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')

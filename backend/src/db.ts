@@ -120,12 +120,13 @@ function migrate(db: Database.Database): void {
 }
 
 // Raised each time the drivers start reading tags under different keys
-const TAG_READ_VERSION = 2
+const TAG_READ_VERSION = 3
 
 /**
  * The drivers read each of Graffiti's keys from the name Picard uses
  * (MUSICBRAINZ_TRACKID in FLAC and OGG), and a tag under any other name as a
- * tag of its own ("name:musicbrainz_recordingid"). tags_json from earlier
+ * tag of its own ("name:musicbrainz_recordingid"). Version 3 adds every
+ * other ID3 text frame ("name:tenc") and M4A atom ("name:soal"). tags_json from earlier
  * scans may hold other keys, or lack those tags, so the next scan reads every
  * file again. Runs once per database for each TAG_READ_VERSION (user_version).
  */

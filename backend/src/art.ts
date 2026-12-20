@@ -1,8 +1,8 @@
 import fs from 'fs/promises'
 import path from 'path'
 import os from 'os'
-import { randomUUID } from 'crypto'
-import NodeID3 from 'node-id3'
+import { assertWritable, buildId3File, parseId3 } from './drivers/id3Tag.js'
+import { replaceViaWorkFile } from './workFile.js'
 import { runTool, tagWriteTimeout } from './runTool.js'
 import { errorDetails, log } from './eventLog.js'
 
@@ -260,11 +260,14 @@ export async function removeEmbeddedArt(
       await runTool(bins.metaflac, ['--remove', '--block-type=PICTURE', '--dont-use-padding', work], { timeoutMs: await tagWriteTimeout([work]), file: filePath })
     })
   } else if (ext === '.mp3') {
+    // Only the APIC frames go; every other frame keeps its bytes
     const original = await fs.readFile(filePath)
-    const tags = NodeID3.read(original)
-    delete tags.image
-    const updated = NodeID3.write(tags, original)
-    if (!Buffer.isBuffer(updated)) throw updated
+    const tag = parseId3(original)
+    // A tag that can't be read in full may hold art that can't be seen
+    assertWritable(tag, filePath)
+    if (!tag.frames.some(f => f.id === 'APIC')) return
+    tag.frames = tag.frames.filter(f => f.id !== 'APIC')
+    const updated = buildId3File(original, tag)
     await replaceViaWorkFile(filePath, work => fs.writeFile(work, updated))
   } else {
     throw new Error(`Removing embedded art not supported for ${ext} files`)
@@ -321,8 +324,8 @@ async function setFlacPicture(
   }
 }
 
-// Write an APIC frame directly into the MP3's ID3v2 tag.
-// id3v2 CLI can't reliably encode binary frames, so we do it in Node.js.
+// Write an APIC frame into the MP3's ID3v2 tag, replacing pictures of the
+// same type. Every other frame keeps its bytes (see id3Tag.ts).
 async function addMp3ApicFrame(
   filePath: string,
   imageData: Buffer,
@@ -330,106 +333,22 @@ async function addMp3ApicFrame(
   pictureType: number
 ): Promise<void> {
   const original = await fs.readFile(filePath)
-
-  // Find the ID3v2 tag
   if (original.length < 10 || original.toString('ascii', 0, 3) !== 'ID3') {
     throw new Error('No ID3v2 tag found in MP3 — cannot embed art')
   }
-  const major = original[3]
-  if (major < 3) throw new Error(`ID3v2.${major} is too old to embed art`)
-
-  const tagSize = synchsafeToInt(original, 6)
-  const tagEnd = 10 + tagSize
-  const audioData = original.subarray(tagEnd)
-
-  // Collect existing frames, dropping only pictures of the type being replaced
-  const frames: Buffer[] = []
-  let pos = 0
-  const flags = original[5]
-  if (flags & 0x40) {
-    // Skip extended header
-    const extSize = major === 4 ? synchsafeToInt(original, 10) : original.readUInt32BE(10)
-    pos = extSize
-  }
-
-  while (pos + 10 <= tagSize) {
-    const frameId = original.toString('ascii', 10 + pos, 10 + pos + 4)
-    if (!frameId || frameId[0] === '\0') break
-    const frameSize = major === 4
-      ? synchsafeToInt(original, 10 + pos + 4)
-      : original.readUInt32BE(10 + pos + 4)
-    const frameTotal = 10 + frameSize
-    const frame = original.subarray(10 + pos, 10 + pos + frameTotal)
-    const replaced = frameId === 'APIC' && parseApicFrame(frame.subarray(10), false)?.pictureType === pictureType
-    if (!replaced) frames.push(Buffer.from(frame))
-    pos += frameTotal
-  }
-
-  // Build new APIC frame body
-  const mimeBytes = Buffer.from(mimeType + '\0', 'latin1')
-  const descBytes = Buffer.from('\0', 'latin1') // empty description, null terminator
+  const tag = parseId3(original)
+  assertWritable(tag, filePath)
   const apicBody = Buffer.concat([
-    Buffer.from([0x00]),  // encoding: ISO-8859-1
-    mimeBytes,
+    Buffer.from([0x00]),                      // encoding: ISO-8859-1
+    Buffer.from(mimeType + '\0', 'latin1'),
     Buffer.from([pictureType]),
-    descBytes,
+    Buffer.from('\0', 'latin1'),              // empty description
     imageData,
   ])
-
-  // Build APIC frame header (ID3v2.3/2.4 format)
-  const apicFrameSize = major === 4 ? intToSynchsafe(apicBody.length) : uint32BE(apicBody.length)
-  const apicFrame = Buffer.concat([
-    Buffer.from('APIC', 'ascii'),
-    apicFrameSize,
-    Buffer.from([0x00, 0x00]), // frame flags
-    apicBody,
-  ])
-  frames.push(apicFrame)
-
-  // Assemble new tag (no extended header, no padding)
-  const newFramesBuffer = Buffer.concat(frames)
-  const newTagSize = newFramesBuffer.length
-  const newHeader = Buffer.from([
-    0x49, 0x44, 0x33,        // "ID3"
-    major, original[4],       // version
-    0x00,                     // flags (clear extended header flag)
-    ...intToSynchsafeArray(newTagSize),
-  ])
-  const newTag = Buffer.concat([newHeader, newFramesBuffer])
-  await replaceViaWorkFile(filePath, work => fs.writeFile(work, Buffer.concat([newTag, audioData])))
-}
-
-/**
- * Lets `build` write the new version of `filePath` to a work file beside it,
- * then renames that over the original, so a crash can't leave half a file.
- * Each call gets its own work file name, so concurrent writes don't collide.
- */
-async function replaceViaWorkFile(filePath: string, build: (work: string) => Promise<void>): Promise<void> {
-  const work = path.join(path.dirname(filePath), `.${path.basename(filePath)}.gt-art-${randomUUID()}`)
-  try {
-    await build(work)
-    await fs.rename(work, filePath)
-  } catch (err) {
-    await fs.rm(work, { force: true })
-    throw err
-  }
-}
-
-function intToSynchsafe(n: number): Buffer {
-  return Buffer.from(intToSynchsafeArray(n))
-}
-
-function intToSynchsafeArray(n: number): number[] {
-  return [
-    (n >> 21) & 0x7f,
-    (n >> 14) & 0x7f,
-    (n >> 7)  & 0x7f,
-    n         & 0x7f,
+  tag.frames = [
+    ...tag.frames.filter(f => !(f.id === 'APIC' && f.body && parseApicFrame(f.body, false)?.pictureType === pictureType)),
+    { id: 'APIC', flags: Buffer.alloc(2), stored: apicBody, body: apicBody },
   ]
-}
-
-function uint32BE(n: number): Buffer {
-  const b = Buffer.alloc(4)
-  b.writeUInt32BE(n, 0)
-  return b
+  const updated = buildId3File(original, tag)
+  await replaceViaWorkFile(filePath, work => fs.writeFile(work, updated))
 }
