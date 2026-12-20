@@ -24,6 +24,22 @@ const sameName = (a: string | undefined, b: string | undefined) =>
   a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase()
 
 interface M4aAtom { name: string; freeform?: string; value: string }
+const M4A_NUMBER_ATOMS = [
+  ['trkn', 'tracknumber', 'tracktotal', '--tracknum'],
+  ['disk', 'discnumber', 'disctotal', '--disk'],
+] as const
+
+// AtomicParsley arguments that set trkn or disk to a number and a total, or
+// remove the atom when both are empty. The atom cannot hold a total without a
+// number, so a total alone is written as 0 of N, as iTunes and AtomicParsley
+// store it. (Picard drops a total with no number; this keeps it.)
+function m4aNumberArgs(atom: string, flag: string, number: string | undefined, total: string | undefined): string[] {
+  const set = (v: string | undefined) => v !== undefined && v !== '' && Number(v) !== 0
+  if (!set(number) && !set(total)) return ['--manualAtomRemove', `moov.udta.meta.ilst.${atom}`]
+  if (!set(total)) return [flag, number!]
+  return [flag, `${set(number) ? number : '0'}/${total}`]
+}
+
 /** NAME of a `----:com.apple.iTunes:NAME` atom */
 const freeformName = (a: M4aAtom) =>
   a.name === '----' ? a.freeform?.match(/^com\.apple\.iTunes;(.+)$/)?.[1] : undefined
@@ -557,17 +573,20 @@ export class CliTagDriver extends BaseTagDriver {
         continue
       }
       const remove = specs.some(({ spec }) =>
-        (spec?.kind === 'atom' && (spec.atom === atom.name || (spec.atom === '©gen' && atom.name === 'gnre')))
-        || (spec?.kind === 'number' && spec.part === 0 && spec.atom === atom.name))
+        spec?.kind === 'atom' && (spec.atom === atom.name || (spec.atom === '©gen' && atom.name === 'gnre')))
       if (remove) args.push('--manualAtomRemove', `moov.udta.meta.ilst.${atom.name}`)
     }
-    // Totals live in the same atom as the number: rewrite the number alone
-    const existing = await this.readM4a(filePath)
-    for (const [numberKey, totalKey, flag] of [['tracknumber', 'tracktotal', '--tracknum'], ['discnumber', 'disctotal', '--disk']]) {
-      const number = existing[numberKey]
-      const removes = (key: string) => names.some(n => mp4Spec(n) === mp4Spec(key))
-      if (removes(totalKey) && !removes(numberKey) && existing[totalKey] && number) {
-        args.push(flag, Array.isArray(number) ? number[0] : number)
+    // The number and the total share one atom: rewrite it with what is left
+    const removes = (key: string) => names.some(n => mp4Spec(n) === mp4Spec(key))
+    if (M4A_NUMBER_ATOMS.some(([, numberKey, totalKey]) => removes(numberKey) || removes(totalKey))) {
+      const existing = await this.readM4a(filePath)
+      const first = (value: TagValue | undefined) => Array.isArray(value) ? value[0] : value
+      for (const [atom, numberKey, totalKey, flag] of M4A_NUMBER_ATOMS) {
+        if (!removes(numberKey) && !removes(totalKey)) continue
+        if (!existing[numberKey] && !existing[totalKey]) continue
+        const number = removes(numberKey) ? undefined : first(existing[numberKey])
+        const total = removes(totalKey) ? undefined : first(existing[totalKey])
+        args.push(...m4aNumberArgs(atom, flag, number, total))
       }
     }
     if (args.length === 1) return
@@ -589,8 +608,9 @@ export class CliTagDriver extends BaseTagDriver {
       } else if (spec.kind === 'number') {
         const value = atoms.find(a => a.freeform === undefined && a.name === spec.atom)?.value.trim() ?? ''
         const number = value.match(/^(\d+)(?:\s+of\s+(\d+))?$/)
+        // 0 means none: a total with no number is stored as 0 of N
         const part = number?.[spec.part + 1]
-        if (part && !(spec.part === 1 && part === '0')) set(key, part)
+        if (part && Number(part) !== 0) set(key, part)
       } else {
         set(key, atoms.find(a => sameName(freeformName(a), spec.name))?.value.trim())
       }
@@ -630,17 +650,16 @@ export class CliTagDriver extends BaseTagDriver {
       Object.keys(tags).find(k => { const s = mp4Spec(k); return s?.kind === 'number' && s.atom === atom && s.part === part })
     const hasNumbers = Object.keys(tags).some(k => mp4Spec(k)?.kind === 'number')
     const existing = hasNumbers ? await this.readM4a(filePath) : {}
-    for (const [atom, numberKey, totalKey, flag] of [
-      ['trkn', 'tracknumber', 'tracktotal', '--tracknum'],
-      ['disk', 'discnumber', 'disctotal', '--disk'],
-    ] as const) {
+    for (const [atom, numberKey, totalKey, flag] of M4A_NUMBER_ATOMS) {
       const numberIn = keyFor(atom, 0)
       const totalIn = keyFor(atom, 1)
       if (!numberIn && !totalIn) continue
+      // A value missing from tags keeps the file's own; an empty one removes it
       const rawNumber = first(numberIn ? tags[numberIn] : undefined) ?? first(existing[numberKey]) ?? ''
       const [number, embeddedTotal] = rawNumber.split('/')
       const total = first(totalIn ? tags[totalIn] : undefined) ?? embeddedTotal ?? first(existing[totalKey])
-      args.push(flag, total ? `${number}/${total}` : number)
+      if (!number && !total && !existing[numberKey] && !existing[totalKey]) continue
+      args.push(...m4aNumberArgs(atom, flag, number, total))
     }
     for (const [key, value] of Object.entries(tags)) {
       const spec = mp4Spec(key)
