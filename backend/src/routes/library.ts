@@ -21,6 +21,8 @@ import { conflictReply, isRunning } from './sse.js'
 import { noBodyIsEmpty, object, digits, optionalPathList, pathList, pathString, requiredString, MAX_PATHS } from './schemas.js'
 import { ignoreIssue, ignoreNotes, unignoreIssue } from '../pipeline/ignoreIssues.js'
 import { moveSurplus } from '../pipeline/surplusTracks.js'
+import { planSplit, splitReleases, type FolderFiles, type SplitMove } from '../pipeline/splitReleases.js'
+import { mixedFolders } from '../pipeline/releaseTracks.js'
 import { loadHealthIgnores } from '../healthIgnores.js'
 
 export interface LibraryRouteDeps extends CoreDeps {
@@ -401,7 +403,7 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
         const why = i.key === ALBUM_GAIN_DIFFERS ? gainWhy : null
         return { ...i, ...issueLabel(i), fix: issueFix(i), actions: issueActions(i), hint: why ? `${why.detail} ${why.fix}` : issueHint(i), ...(why ? { detail: why.detail } : {}) }
       }),
-      fixes: fixGroups(issues, { hasReleaseId }),
+      fixes: fixGroups(issues, { hasReleaseId, mixedReleases: mixedFolders(rows).length > 0 }),
       hasReleaseId,
       tracks,
       ...(req.body.ignored ? { ignored: ignoredIssues(ignored, ignoreNotes(db, rows.map(r => r.path))) } : {}),
@@ -434,6 +436,48 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     }
     for (const m of result.moved) deps.log.info('library', 'Moved a surplus track to the holding folder', { path: m.to, details: { from: m.path } })
     for (const e of result.errors) deps.log.error('library', `Surplus track not moved: ${e.error}`, { path: e.path })
+    if (result.errors.length && !result.moved.length) { reply.code(500); return { error: result.errors[0].error, ...result } }
+    return result
+  })
+
+  // Splitting folders that mix releases into one folder per release
+  // (splitReleases.ts). The preview lists every move; the split runs only as
+  // previewed, once the user confirmed.
+  const folderFilesSchema = { type: 'string', enum: ['majority', 'copy'] }
+  app.post<{ Body: { paths: string[]; folderFiles?: FolderFiles } }>('/api/library/split-releases/preview', {
+    schema: { body: object({ paths: pathList, folderFiles: folderFilesSchema }, ['paths']) },
+  }, async (req, reply) => {
+    await deps.guardPaths(req.body.paths)
+    try {
+      return { folders: await planSplit(deps.db(), await deps.config(), req.body.paths, req.body.folderFiles) }
+    } catch (err) {
+      if (!(err instanceof ResolveRefused)) throw err
+      reply.code(400); return { error: err.message }
+    }
+  })
+
+  const moveItem = object({ from: pathString, to: pathString }, ['from', 'to'])
+  app.post<{ Body: { paths: string[]; moves: SplitMove[]; folderFiles?: FolderFiles; confirmed: true } }>('/api/library/split-releases', {
+    schema: {
+      body: object({
+        paths: pathList, moves: { type: 'array', items: moveItem, maxItems: MAX_PATHS }, folderFiles: folderFilesSchema,
+        confirmed: { type: 'boolean', const: true },
+      }, ['paths', 'moves', 'confirmed']),
+    },
+  }, async (req, reply) => {
+    await deps.guardPaths(req.body.paths)
+    const config = await deps.config()
+    const readError = refuseOnConfigReadError(config, 'Splitting releases')
+    if (readError) { reply.code(500); return { error: readError } }
+    let result
+    try {
+      result = await splitReleases(deps.db(), config, healthPolicy(config), req.body)
+    } catch (err) {
+      if (!(err instanceof ResolveRefused)) throw err
+      reply.code(400); return { error: err.message }
+    }
+    for (const m of result.moved) deps.log.info('library', 'Moved a track to the folder of its release', { path: m.to, details: { from: m.from } })
+    for (const e of result.errors) deps.log.error('library', `Track not moved to the folder of its release: ${e.error}`, { path: e.path })
     if (result.errors.length && !result.moved.length) { reply.code(500); return { error: result.errors[0].error, ...result } }
     return result
   })

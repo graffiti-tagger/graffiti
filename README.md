@@ -134,6 +134,8 @@ Any issue can be ignored, with an optional reason: **Ignore…** on the issue in
 
 Two album checks work from the tags alone (release IDs, track and disc numbers and totals), with nothing looked up. **Missing tracks** names the track numbers of the release the files agree on that have no file ("Missing 2 of 9: tracks 4, 7"); it is for information. **Surplus tracks** names files beyond that release: files of another release in the same folder (the mix is spelled out, as in "9 files from the 2007 9-track release, 1 from the 2003 5-track release"), a number beyond the total, more files than the total, or a release track ID twice. For each surplus file you choose: **Keep it**, **Move out…** to the holding folder (after confirming), or **Retag…** with its own release. Two editions in folders of their own are checked separately. Both checks can be turned off in Settings.
 
+Where one folder mixes releases, **Split by release…** gives each release its own folder: the one your path template gives it. File names and tags stay as they are. If the template gives two releases the same folder, the later one gets its year added ("Album (2003)"), or its number of tracks, or the start of its release ID, and the preview says so. Every move is shown first and nothing moves until you confirm; a name already taken is never replaced, and that file stays. Folder images and other files (.cue, .log) stay with the release with the most files, or can also be copied to the other folders. If the template gives the releases the same folder, Path review will suggest moving them back together until the template tells them apart (for example with `%date%`).
+
 ### Settings
 
 Under **Settings** you can:

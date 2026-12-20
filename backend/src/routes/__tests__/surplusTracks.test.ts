@@ -51,7 +51,7 @@ test('a mixed folder: the surplus file is named, with the mix, and each file\'s 
   assert.equal(surplus.missing, 1)
   assert.equal(surplus.label, 'Surplus tracks')
   assert.equal(surplus.detail, '3 files from the 2007 3-track release, 1 from the 2003 5-track release')
-  assert.deepEqual(data.fixes.find((g: { fix: string }) => g.fix === 'surplus').actions, ['keep_surplus', 'move_surplus', 'retag_surplus'])
+  assert.deepEqual(data.fixes.find((g: { fix: string }) => g.fix === 'surplus').actions, ['keep_surplus', 'move_surplus', 'retag_surplus', 'split_releases'])
   const file = data.tracks.find((x: { key: string }) => x.key === 'surplus_tracks')
   assert.equal(file.path, a.old)
   assert.match(file.detail, /From the 2003 5-track release/)

@@ -18,6 +18,8 @@ import { COVER_ART, DUPLICATE_TRACKS, MISSING_TRACKS, SURPLUS_TRACKS, type Issue
 // - surplus: files beyond the release the album's files agree on. Per file,
 //   the user chooses: keep it (ignore it), move it out to the holding folder
 //   (after confirming), or retag it (the release picker for that track).
+//   Where a folder mixes releases: split it into one folder per release
+//   (splitReleases.ts), after a preview of every move.
 // - missing: track numbers of the release with no file. For information:
 //   nothing fixes it here; the user can ignore it.
 // Any issue can also be ignored (healthIgnores.ts); that is not a fix.
@@ -41,6 +43,7 @@ export type FixAction =
   | 'keep_surplus' // per file: keep it (ignore it as surplus)
   | 'move_surplus' // per file: move it to the holding folder, once confirmed
   | 'retag_surplus' // per file: the release picker for that track
+  | 'split_releases' // a folder that mixes releases: one folder per release, previewed and confirmed
 
 /**
  * The tags a MusicBrainz release fills: what the release picker writes
@@ -155,9 +158,10 @@ export const NO_RELEASE_ID_NOTE = 'The tracks have no MusicBrainz release ID, so
 /**
  * The issues grouped by the fix that addresses them. hasReleaseId: whether
  * the tracks carry a MusicBrainz release (or release group) ID, which the
- * art step needs for the Cover Art Archive.
+ * art step needs for the Cover Art Archive. mixedReleases: whether a folder
+ * of theirs mixes releases, which a split can fix.
  */
-export function fixGroups(issues: Array<{ kind: IssueKind; key: string }>, facts: { hasReleaseId: boolean }): FixGroup[] {
+export function fixGroups(issues: Array<{ kind: IssueKind; key: string }>, facts: { hasReleaseId: boolean; mixedReleases?: boolean }): FixGroup[] {
   const groups = new Map<FixId, FixGroup>()
   for (const issue of issues) {
     const fix = issueFix(issue)
@@ -172,6 +176,7 @@ export function fixGroups(issues: Array<{ kind: IssueKind; key: string }>, facts
     art.note = NO_RELEASE_ID_NOTE
   }
   groups.get('file')?.actions.push('open_library')
+  if (facts.mixedReleases) groups.get('surplus')?.actions.push('split_releases')
   return ORDER.flatMap(fix => groups.get(fix) ?? [])
 }
 
