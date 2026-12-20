@@ -41,6 +41,7 @@ export interface MBReleaseCandidate {
   status: string
   score: number
   disambiguation: string | null
+  releaseGroupId?: string
 }
 
 export class MusicBrainzSearchError extends Error {
@@ -101,6 +102,7 @@ export async function lookupReleasesText(
       totalTracks:    media.reduce((s: number, m: any) => s + (m['track-count'] ?? 0), 0),
       score:          (rel.score ?? 0) as number,
       disambiguation: (rel.disambiguation || null) as string | null,
+      ...(rel['release-group']?.id ? { releaseGroupId: rel['release-group'].id as string } : {}),
     }
   })
 }

@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { findExactReleaseCandidate, findConfidentReleaseCandidate, explainReleaseRejection, preserveMorePreciseDate, groupByAlbum } from '../refetchAlbums.js'
+import { findExactReleaseCandidate, findConfidentReleaseCandidate, explainReleaseRejection, explainExactRejection, preserveMorePreciseDate, groupByAlbum } from '../refetchAlbums.js'
 import { lookupReleasesTextWithRetry } from '../musicbrainz.js'
 import type { MBReleaseCandidate } from '../musicbrainz.js'
 
@@ -24,14 +24,14 @@ describe('album refetch candidate selection', () => {
   test('selects an exact normalized artist and album instead of a high-scoring near match', () => {
     const nearMatch = candidate({ id: 'wrong-artist', artist: 'Other Artist', score: 100 })
     const exactMatch = candidate({ id: 'exact', artist: 'Artíst Name', title: 'Album: Title', score: 90 })
-    assert.equal(findExactReleaseCandidate([nearMatch, exactMatch], 'Artist Name', 'Album Title')?.id, 'exact')
+    assert.equal(findExactReleaseCandidate([nearMatch, exactMatch], 'Artist Name', 'Album Title', 10)?.id, 'exact')
   })
 
   test('rejects candidates that differ in album or artist', () => {
     assert.equal(findExactReleaseCandidate([
       candidate({ title: 'Album Title (Deluxe)' }),
       candidate({ artist: 'Different Artist' }),
-    ], 'Artist Name', 'Album Title'), undefined)
+    ], 'Artist Name', 'Album Title', 10), undefined)
   })
 
   test('selects the single highest-scoring exact match with the complete track count above the threshold', () => {
@@ -161,5 +161,56 @@ describe('groupByAlbum keeps separate folders apart', () => {
     const row = (path: string) => ({ path, albumartist: 'Weezer', artist: 'Weezer', album: 'Weezer', tags_json: '{}' }) as never
     const groups = groupByAlbum([row('/music/Weezer/Weezer (1994)/01.flac'), row('/music/Weezer/Weezer (2001)/01.flac'), row('/music/Weezer/Weezer (1994)/02.flac')])
     assert.deepEqual(groups.map(g => g.paths.length).sort(), [1, 2])
+  })
+})
+
+describe('manual refetch checks track count and ties', () => {
+  const find = (candidates: MBReleaseCandidate[], groups: string[] = []) =>
+    findExactReleaseCandidate(candidates, 'Artist Name', 'Album Title', 10, groups)
+  const explain = (candidates: MBReleaseCandidate[], groups: string[] = []) =>
+    explainExactRejection(candidates, 'Artist Name', 'Album Title', 10, groups)
+
+  test('skips an edition with a different track count, even when it is listed first', () => {
+    assert.equal(find([candidate({ id: 'deluxe', totalTracks: 14 }), candidate({ id: 'standard', score: 80 })])?.id, 'standard')
+    assert.equal(find([candidate({ totalTracks: 14 })]), undefined)
+    assert.match(explain([candidate({ totalTracks: 14 })]), /No exact match with 10 tracks/)
+  })
+
+  test('takes the higher score among complete exact matches', () => {
+    assert.equal(find([candidate({ id: 'low', score: 80 }), candidate({ id: 'high', score: 95 })])?.id, 'high')
+  })
+
+  test('a tie picks nothing and says a choice is needed', () => {
+    assert.equal(find([candidate({ id: 'cd' }), candidate({ id: 'vinyl' })]), undefined)
+    assert.match(explain([candidate({ id: 'cd' }), candidate({ id: 'vinyl' })]), /2 equally good releases; choose the release manually/)
+  })
+
+  test('has no score threshold', () => {
+    assert.equal(find([candidate({ id: 'only', score: 20 })])?.id, 'only')
+    assert.doesNotMatch(explain([candidate({ artist: 'Other' })]), /threshold/)
+  })
+
+  test('the release group the files are tagged with decides between tied releases', () => {
+    const tied = [candidate({ id: 'a', releaseGroupId: 'rg-a' }), candidate({ id: 'b', releaseGroupId: 'rg-b' })]
+    assert.equal(find(tied, ['rg-b'])?.id, 'b')
+  })
+
+  test('a release outside the files\' release group is not taken', () => {
+    assert.equal(find([candidate({ id: 'a', releaseGroupId: 'rg-a' })], ['rg-b']), undefined)
+    assert.match(explain([candidate({ id: 'a', releaseGroupId: 'rg-a' })], ['rg-b']), /release group rg-b/)
+  })
+})
+
+describe('groupByAlbum reads MusicBrainz IDs through the canonical keys', () => {
+  const row = (path: string, tags: Record<string, unknown>) =>
+    ({ path, albumartist: 'A', artist: 'A', album: 'B', tags_json: JSON.stringify(tags) }) as never
+
+  test('release and release group IDs from Picard names', () => {
+    const [group] = groupByAlbum([
+      row('/m/1.flac', { MUSICBRAINZ_ALBUMID: 'rel-1', MUSICBRAINZ_RELEASEGROUPID: 'rg-1' }),
+      row('/m/2.flac', { musicbrainz_releasegroupid: 'rg-2', musicbrainz_releaseid: 'rel-1' }),
+    ])
+    assert.deepEqual(group.releaseIds, ['rel-1'])
+    assert.deepEqual(group.releaseGroupIds, ['rg-1', 'rg-2'])
   })
 })

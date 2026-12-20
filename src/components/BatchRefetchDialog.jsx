@@ -1,10 +1,10 @@
 import React from 'react'
 import { readSSEStream } from './ProcessPanel.jsx'
-import { initialDryRun } from './batchRefetch.js'
+import { initialDryRun, albumStatusLabel, isResolved } from './batchRefetch.js'
 
 const STATUS_COLOR = {
   queued: 'var(--ink-4)', running: 'var(--cyan)', done: 'var(--green)',
-  skipped: 'var(--yellow)', error: 'var(--pink)',
+  skipped: 'var(--yellow)', warn: 'var(--yellow)', error: 'var(--pink)',
 }
 
 export default function BatchRefetchDialog({ paths, onClose, onComplete, automatic = false }) {
@@ -85,7 +85,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
   }, [running, started, events.length])
 
   const statusEntries = Object.entries(statuses)
-  const doneCount = statusEntries.filter(([, s]) => ['done', 'skipped'].includes(s.status)).length
+  const doneCount = statusEntries.filter(([, s]) => ['done', 'skipped', 'warn'].includes(s.status)).length
 
   const applyAlbum = (representativePath, albumPaths) => {
     setStatuses(previous => ({
@@ -97,7 +97,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
 
   const resume = async () => {
     try {
-    const completedRepresentatives = statusEntries.filter(([, s]) => ['done', 'skipped'].includes(s.status)).map(([path]) => path)
+    const completedRepresentatives = statusEntries.filter(([, s]) => isResolved(s.status)).map(([path]) => path)
     if (!completedRepresentatives.length) return run(paths)
     const response = await fetch('/api/library/tracks')
     if (!response.ok) throw new Error('Could not load tracks for checkpoint resume')
@@ -150,15 +150,15 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
             return (
               <div key={path} style={{ padding: '8px 10px', borderBottom: '1px solid var(--line-soft)', display: 'flex', gap: 10, alignItems: 'baseline' }}>
                 <span style={{ flex: 1, fontSize: 12 }}>{item.albumartist ? `${item.albumartist} — ` : ''}{item.album || path}</span>
-                <span style={{ color: STATUS_COLOR[item.status] || 'var(--ink-4)', fontSize: 10, textTransform: 'uppercase' }}>{item.previewed ? 'preview' : item.status}</span>
+                <span style={{ color: STATUS_COLOR[item.status] || 'var(--ink-4)', fontSize: 10, textTransform: 'uppercase' }}>{albumStatusLabel(item)}</span>
                 {item.healthAfter != null && <span style={{ color: item.diff > 0 ? 'var(--green)' : 'var(--ink-3)', fontSize: 10 }}>{item.healthBefore}% → {item.healthAfter}% · {item.nWritten} updated · {item.nSkipped} skipped</span>}
                 {dryRun && item.previewed && item.paths?.length > 0 && <button className="btn primary" disabled={running} onClick={() => applyAlbum(path, item.paths)} style={{ padding: '3px 8px', fontSize: 10 }}>Apply album</button>}
-                {item.message && <span style={{ color: 'var(--ink-4)', fontSize: 10 }}>{item.message}</span>}
+                {item.message && <span style={{ color: item.status === 'error' ? 'var(--pink)' : item.status === 'warn' ? 'var(--yellow)' : 'var(--ink-4)', fontSize: 10 }}>{item.message}</span>}
               </div>
             )
           })}
           {events.filter(e => e.step).slice(-8).map((event, i) => (
-            <div key={i} style={{ fontSize: 10, color: event.status === 'error' ? 'var(--pink)' : 'var(--ink-4)', padding: '2px 10px' }}>
+            <div key={i} style={{ fontSize: 10, color: event.status === 'error' ? 'var(--pink)' : event.status === 'warn' ? 'var(--yellow)' : 'var(--ink-4)', padding: '2px 10px' }}>
               {event.step}: {event.status}{event.message ? ` — ${event.message}` : ''}
             </div>
           ))}
