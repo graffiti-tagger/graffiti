@@ -1,0 +1,329 @@
+import React from 'react'
+import { TAG_BY_KEY } from '../../data/tags.js'
+import { sendJSON, errorMessage } from '../../lib/api.js'
+import FixDialog from '../../components/FixDialog.jsx'
+import LibraryReleaseDialog from '../../components/LibraryReleaseDialog.jsx'
+import { toast } from '../../components/Toast.jsx'
+import { isMultiDisc, trackLabel } from '../../components/libraryTracks.js'
+import { ALBUM_TAG_KEYS, albumTagValues, albumMoreKeys, planAlbumEdit, planWrites, lacksReplayGain } from './albumTags.js'
+import { changedKeys } from './trackFields.js'
+import { albumFormats, plural, relativePath, totalDuration } from './format.js'
+import { writeTags } from './libraryApi.js'
+import TagField, { AddTag, tagLabel } from './TagField.jsx'
+import AlbumArt from './AlbumArt.jsx'
+import ArtDialog from './ArtDialog.jsx'
+import DeleteDialog from './DeleteDialog.jsx'
+import EditReviewDialog from './EditReviewDialog.jsx'
+import MenuButton from './MenuButton.jsx'
+import { BackIcon, ChevronIcon } from './icons.jsx'
+
+const COVER_ART = 'cover_art'
+const issueName = key => key === COVER_ART ? 'Cover art' : tagLabel(key)
+
+/**
+ * An album: its art, tracks and album tags, read-only until "Edit album
+ * tags". Saving an edit that only fills empty tags writes at once; one that
+ * replaces a value shows each file's change first.
+ */
+export default function AlbumView({ artist, album, albumNode, tracks, tracksError, onRetry, libraryPath, tagSettings, isMobile, onBack, onOpenTrack, onChanged, onDeleted }) {
+  const [editing, setEditing] = React.useState(false)
+  const [vals, setVals] = React.useState({})
+  const [orig, setOrig] = React.useState({})
+  const [added, setAdded] = React.useState([])
+  const [moreOpen, setMoreOpen] = React.useState(false)
+  const [review, setReview] = React.useState(null)
+  const [writing, setWriting] = React.useState(false)
+  const [writeError, setWriteError] = React.useState(null)
+  const [dialog, setDialog] = React.useState(null) // 'art' | 'refetch' | 'fix' | 'delete'
+  const [artVersion, setArtVersion] = React.useState(0)
+  const [rgRunning, setRgRunning] = React.useState(false)
+  const [issues, setIssues] = React.useState(null)
+
+  // A new album starts read-only
+  React.useEffect(() => {
+    setEditing(false); setAdded([]); setMoreOpen(false); setReview(null); setWriteError(null); setDialog(null)
+  }, [artist, album])
+
+  const loaded = Array.isArray(tracks) && tracks.length > 0
+  const paths = React.useMemo(() => (tracks ?? []).map(t => t.path), [tracks])
+  const unhealthy = albumNode?.unhealthy || (tracks ?? []).some(t => t.health != null && t.health < 100)
+
+  // Which mandatory tags some track lacks (the album's health link)
+  React.useEffect(() => {
+    setIssues(null)
+    if (!unhealthy || paths.length === 0) return
+    let live = true
+    sendJSON('/api/library/health-issues', 'POST', { paths })
+      .then(d => { if (live) setIssues(d?.issues ?? []) })
+      .catch(() => {})
+    return () => { live = false }
+  }, [unhealthy, paths])
+
+  const hidden = k => tagSettings[k] === 'ignored' || !!TAG_BY_KEY[k]?.readOnly || !!TAG_BY_KEY[k]?.mergedInto
+  const list = tracks ?? []
+  const has = k => list.some(t => (t.tags?.[k] ?? '') !== '')
+  const primary = ALBUM_TAG_KEYS.filter(k => !hidden(k) && (TAG_BY_KEY[k] || has(k)))
+  const more = [...new Set([...albumMoreKeys(list, primary, { hidden }), ...added])].filter(k => !primary.includes(k))
+  const values = albumTagValues(list, [...primary, ...more])
+
+  const startEdit = () => {
+    const v = Object.fromEntries([...primary, ...more].map(k => [k, values[k].varies ? '' : values[k].value]))
+    setVals(v); setOrig(v); setWriteError(null); setEditing(true)
+  }
+  const cancelEdit = () => { setEditing(false); setAdded([]); setWriteError(null) }
+  const addKey = key => {
+    setAdded(a => a.includes(key) ? a : [...a, key])
+    setVals(v => key in v ? v : { ...v, [key]: '' })
+    setOrig(v => key in v ? v : { ...v, [key]: '' })
+    setMoreOpen(true)
+  }
+  const changed = changedKeys(vals, orig)
+  const changes = Object.fromEntries(changed.map(k => [k, vals[k].trim()]))
+  const plan = editing ? planAlbumEdit(list, changes) : null
+
+  const write = async writes => {
+    setWriting(true)
+    setWriteError(null)
+    const { written, failed } = await writeTags(writes)
+    setWriting(false)
+    if (failed.length) {
+      setWriteError(`${failed.length} of ${writes.length} files not written: ${failed[0].error}`)
+      if (written.length) onChanged?.()
+      return
+    }
+    const n = writes.reduce((s, w) => s + Object.keys(w.tags).length, 0)
+    toast(`Saved ${n} change${n === 1 ? '' : 's'} to ${plural(writes.length, 'file')}`, { tone: 'success' })
+    setReview(null)
+    setEditing(false)
+    setAdded([])
+    onChanged?.({ album: changes.album, albumartist: changes.albumartist })
+  }
+  const save = () => {
+    if (!plan || plan.files.length === 0) { cancelEdit(); return }
+    if (plan.replaces) setReview(plan)
+    else write(planWrites(plan, new Set()))
+  }
+
+  const replayGain = async scope => {
+    if (scope === 'missing' && !lacksReplayGain(list)) { toast('Every track has ReplayGain'); return }
+    setRgRunning(true)
+    try {
+      await sendJSON('/api/library/replaygain', 'POST', { paths })
+      toast(`ReplayGain written to ${plural(paths.length, 'track')}`, { tone: 'success' })
+      onChanged?.()
+    } catch (e) {
+      toast(`ReplayGain failed: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 })
+    } finally { setRgRunning(false) }
+  }
+
+  const year = albumNode?.year ?? null
+  const folder = paths[0] ? relativePath(paths[0].slice(0, paths[0].lastIndexOf('/')), libraryPath) : ''
+  const meta = loaded ? [plural(list.length, 'track'), totalDuration(list), albumFormats(list), !isMobile && folder].filter(Boolean).join(' · ') : ''
+  const genreList = loaded && list.every(t => t.fmt === 'MP3')
+
+  const menu = [
+    { label: rgRunning ? 'ReplayGain running…' : 'ReplayGain: tracks missing it', disabled: rgRunning || !loaded, onSelect: () => replayGain('missing'), hint: 'Scan the album when any track has no ReplayGain' },
+    { label: 'ReplayGain: all tracks', disabled: rgRunning || !loaded, onSelect: () => replayGain('all') },
+    'separator',
+    { label: 'Fix missing tags…', disabled: !loaded, onSelect: () => setDialog('fix') },
+    ...(isMobile ? [{ label: 'Cover art…', disabled: !loaded, onSelect: () => setDialog('art') }] : []),
+    'separator',
+    { label: 'Delete album…', danger: true, disabled: !loaded, onSelect: () => setDialog('delete') },
+  ]
+
+  const healthLink = unhealthy && loaded && (
+    <button type="button" className="lib-health" onClick={() => setDialog('fix')}
+      title={issues?.length ? `Missing on some tracks: ${issues.map(i => issueName(i.key)).join(', ')}` : undefined}
+      style={isMobile ? { margin: '0 16px 16px', minHeight: 44, fontSize: 14, display: 'flex' } : undefined}>
+      <span className="lib-dot" />
+      <span style={{ flex: isMobile ? 1 : undefined }}>
+        {issues === null ? 'Mandatory tags missing' : issues.length ? `${plural(issues.length, 'mandatory tag')} missing` : 'Below full health'}
+      </span>
+      <span className="go">Fix</span>
+    </button>
+  )
+
+  const field = key => (
+    <TagField key={key} tagKey={key} scope="album" editing={editing}
+      value={editing ? vals[key] ?? '' : values[key]?.value ?? ''} original={editing ? orig[key] ?? '' : undefined}
+      varies={values[key]?.varies} mandatory={tagSettings[key] === 'mandatory'} genreList={genreList}
+      onChange={(k, v) => setVals(prev => ({ ...prev, [k]: v }))} />
+  )
+  const phoneRow = key => {
+    const v = values[key]
+    const text = v.varies ? 'Differs between tracks' : v.empty ? (tagSettings[key] === 'mandatory' ? 'Missing · mandatory' : 'Empty') : v.value
+    const color = !v.varies && v.empty && tagSettings[key] === 'mandatory' ? 'var(--yellow)' : v.varies || v.empty ? 'var(--ink-3)' : 'var(--ink)'
+    return (
+      <div key={key} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 0', borderBottom: '1px solid var(--line-soft)' }}>
+        <span style={{ color: 'var(--ink-3)', fontSize: 13 }}>{tagLabel(key)}</span>
+        <span style={{ fontSize: 14, textAlign: 'right', color, overflowWrap: 'anywhere', minWidth: 0 }}>{text}</span>
+      </div>
+    )
+  }
+  const showMore = editing ? (moreOpen || more.some(k => changed.includes(k))) : moreOpen
+  const moreToggle = more.length > 0 && (
+    <button type="button" className="btn ghost" aria-expanded={showMore} onClick={() => setMoreOpen(o => !o)} style={{ alignSelf: isMobile ? 'stretch' : 'flex-start' }}>
+      <ChevronIcon open={showMore} /> {showMore ? 'Fewer tags' : `More tags (${more.length})`}
+    </button>
+  )
+  const editBar = editing && (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', paddingTop: 12, borderTop: '1.5px solid var(--line)' }}>
+      <span role="status" style={{ flex: '1 1 160px', color: writeError ? 'var(--pink)' : 'var(--ink-2)', fontSize: 13 }}>
+        {writeError ?? (plan?.files.length ? `${plural(plan.files.length, 'file')} to change${plan.replaces ? ' · replaces values, review first' : ''}` : `Applies to all ${plural(list.length, 'track')}`)}
+      </span>
+      <button className="btn" onClick={cancelEdit} disabled={writing}>Cancel</button>
+      <button className="btn primary" onClick={save} disabled={writing || changed.length === 0}>
+        {writing ? 'Saving…' : plan?.replaces ? 'Review & save' : 'Save'}
+      </button>
+    </div>
+  )
+  const tagsSection = (
+    <section style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <h2 className="label" style={{ margin: 0 }}>Album tags <span style={{ textTransform: 'none', letterSpacing: 0, fontWeight: 400 }}>· same on every track</span></h2>
+      {isMobile && !editing
+        ? <div>{primary.map(phoneRow)}{showMore && more.map(phoneRow)}</div>
+        : <>
+            <div className="lib-fields two">{primary.map(field)}</div>
+            {showMore && more.length > 0 && <div className="lib-fields two">{more.map(field)}</div>}
+          </>}
+      {moreToggle}
+      {editing && <AddTag shown={[...primary, ...more]} onAdd={addKey} />}
+      {editBar}
+    </section>
+  )
+
+  const multiDisc = isMultiDisc(list)
+  const tracksSection = (
+    <section style={{ flex: 1.4, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <h2 className="label" style={{ margin: 0, padding: isMobile ? '0 16px' : 0 }}>Tracks</h2>
+      {isMobile ? (
+        <div style={{ borderTop: '1.5px solid var(--line)' }}>
+          {list.map(t => (
+            <button key={t.path} type="button" className="lib-row" onClick={() => onOpenTrack(t)} style={{ minHeight: 52, padding: '6px 16px', border: 0, borderBottom: '1px solid var(--line-soft)', background: 'none', fontSize: 15 }}>
+              <span className="count" style={{ width: 30, fontSize: 12 }}>{trackLabel(t, multiDisc)}</span>
+              <span className="name">{t.title || 'Untitled'}</span>
+              <span className="count" style={{ fontSize: 12 }}>{t.dur}</span>
+              <ChevronIcon size={18} />
+            </button>
+          ))}
+        </div>
+      ) : (
+        <table className="lib-tracks">
+          <thead><tr>
+            <th scope="col" style={{ width: '8%' }}>#</th>
+            <th scope="col" style={{ width: '42%' }}>Title</th>
+            <th scope="col" style={{ width: '26%' }}>Artist</th>
+            <th scope="col" style={{ width: '12%' }}>Format</th>
+            <th scope="col" style={{ width: '12%', textAlign: 'right' }}>Length</th>
+          </tr></thead>
+          <tbody>
+            {list.map((t, i) => (
+              <React.Fragment key={t.path}>
+                {multiDisc && (i === 0 || list[i - 1].disc !== t.disc) && (
+                  <tr><td colSpan={5} className="disc">Disc {t.disc}</td></tr>
+                )}
+                <tr>
+                  <td className="mono" style={{ fontSize: 12, color: 'var(--ink-3)' }}>{trackLabel(t, multiDisc)}</td>
+                  <td><button type="button" className="link" onClick={() => onOpenTrack(t)}>{t.title || 'Untitled'}</button></td>
+                  <td style={{ color: 'var(--ink-2)' }}>{t.artist}</td>
+                  <td style={{ color: 'var(--ink-3)', fontSize: 12 }}>{t.fmt}</td>
+                  <td className="mono" style={{ textAlign: 'right', fontSize: 12, color: 'var(--ink-2)' }}>{t.dur}</td>
+                </tr>
+              </React.Fragment>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  )
+
+  const status = !loaded && (
+    <div style={{ padding: 32, color: tracksError ? 'var(--pink)' : 'var(--ink-3)', fontSize: 13 }} role={tracksError ? 'alert' : undefined}>
+      {tracksError
+        ? <>Could not load the album: {tracksError} <button className="btn sm" onClick={onRetry}>Retry</button></>
+        : Array.isArray(tracks) ? 'This album is no longer in the library.' : 'Loading…'}
+    </div>
+  )
+
+  const dialogs = (
+    <>
+      {dialog === 'art' && <ArtDialog albumObj={{ name: album, tracks: list }} onClose={() => { setDialog(null); setArtVersion(v => v + 1); onChanged?.() }} />}
+      {dialog === 'refetch' && (
+        <LibraryReleaseDialog paths={paths} artist={artist} album={album}
+          onClose={() => setDialog(null)} onApplied={() => onChanged?.()} />
+      )}
+      {dialog === 'fix' && <FixDialog paths={paths} scope="album" albumName={album} onClose={() => { setDialog(null); onChanged?.() }} />}
+      {dialog === 'delete' && (
+        <DeleteDialog sel={{ kind: 'album', artist, album }} paths={paths}
+          onDeleted={onDeleted} onPartlyDeleted={() => onChanged?.()} onClose={() => setDialog(null)} />
+      )}
+      {review && (
+        <EditReviewDialog plan={review} trackCount={list.length} writing={writing} error={writeError}
+          onWrite={optOut => write(planWrites(review, optOut))} onClose={() => { setReview(null); setWriteError(null) }} />
+      )}
+    </>
+  )
+
+  if (isMobile) {
+    return (
+      <div className="lib-phone" style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        <div className="lib-phone-head">
+          <button className="btn ghost" onClick={onBack}><BackIcon /> <span>Library</span></button>
+          <span style={{ flex: 1 }} />
+          <MenuButton label="Album actions" items={menu} style={{ border: 0, minHeight: 44, minWidth: 44 }} />
+        </div>
+        <div style={{ flex: 1, minHeight: 0, overflow: 'auto', minWidth: 0 }}>
+          <section style={{ display: 'flex', gap: 16, padding: '18px 16px', alignItems: 'flex-end' }}>
+            <AlbumArt artPath={albumNode?.artPath} name={album} size={116} version={artVersion} onOpen={loaded ? () => setDialog('art') : undefined} label="Cover art" />
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>{[artist, year].filter(Boolean).join(' · ')}</span>
+              <h1 style={{ margin: 0, fontFamily: 'var(--f-display)', fontWeight: 400, fontSize: 24, lineHeight: 1.05, overflowWrap: 'anywhere' }}>{album}</h1>
+              {meta && <span style={{ fontSize: 13, color: 'var(--ink-2)' }}>{meta}</span>}
+            </div>
+          </section>
+          {status}
+          {loaded && (<>
+            {!editing && (
+              <div style={{ display: 'flex', gap: 10, padding: '0 16px 16px' }}>
+                <button className="btn" style={{ flex: 1, justifyContent: 'center' }} onClick={startEdit}>Edit album tags</button>
+                <button className="btn" style={{ flex: 1, justifyContent: 'center' }} onClick={() => setDialog('refetch')}>Refetch</button>
+              </div>
+            )}
+            {healthLink}
+            {!editing && tracksSection}
+            <div style={{ padding: '20px 16px', display: 'flex', flexDirection: 'column', gap: 14 }}>{tagsSection}</div>
+          </>)}
+        </div>
+        {dialogs}
+      </div>
+    )
+  }
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <section style={{ display: 'flex', gap: 24, alignItems: 'flex-end', padding: '28px 32px', borderBottom: '1.5px solid var(--line)', background: 'var(--bg-1)' }}>
+        <AlbumArt artPath={albumNode?.artPath} name={album} size={150} version={artVersion} onOpen={loaded ? () => setDialog('art') : undefined} label="Cover art: manage" />
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <span className="label" style={{ margin: 0 }}>{[artist, 'Album', year].filter(Boolean).join(' · ')}</span>
+          <h1 style={{ margin: 0, fontFamily: 'var(--f-display)', fontWeight: 400, fontSize: 44, lineHeight: 1.05, overflowWrap: 'anywhere' }}>{album}</h1>
+          {meta && <div style={{ color: 'var(--ink-2)', fontSize: 14, overflowWrap: 'anywhere' }}>{meta}</div>}
+          <div style={{ display: 'flex', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
+            <button className="btn" onClick={editing ? cancelEdit : startEdit} disabled={!loaded} aria-pressed={editing}>{editing ? 'Editing album tags' : 'Edit album tags'}</button>
+            <button className="btn" onClick={() => setDialog('refetch')} disabled={!loaded} title="Look up this album on MusicBrainz and choose the tags to write">Refetch from MusicBrainz</button>
+            <button className="btn" onClick={() => setDialog('art')} disabled={!loaded}>Cover art…</button>
+            <MenuButton label="More album actions" items={menu} />
+          </div>
+        </div>
+        {healthLink}
+      </section>
+      {status}
+      {loaded && (
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: 28, padding: '24px 32px', overflow: 'auto', alignItems: 'flex-start' }}>
+          {tracksSection}
+          {tagsSection}
+        </div>
+      )}
+      {dialogs}
+    </div>
+  )
+}

@@ -1,0 +1,49 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { totalDuration, relativePath, albumFormats, plural, tagText, changeSummary } from './format.js'
+
+test('totalDuration adds up m:ss and h:mm:ss lengths', () => {
+  assert.equal(totalDuration([{ dur: '3:41' }, { dur: '4:05' }, { dur: '3:28' }]), '11:14')
+  assert.equal(totalDuration([{ dur: '59:30' }, { dur: '1:00:40' }]), '2:00:10')
+  assert.equal(totalDuration([{ dur: '0:05' }]), '0:05')
+})
+
+test('totalDuration skips unknown lengths and is empty when none is known', () => {
+  assert.equal(totalDuration([{ dur: '' }, { dur: '3:00' }, {}]), '3:00')
+  assert.equal(totalDuration([{ dur: '' }]), '')
+  assert.equal(totalDuration([]), '')
+})
+
+test('relativePath strips the library folder', () => {
+  assert.equal(relativePath('/music/A/B/01.flac', '/music'), 'A/B/01.flac')
+  assert.equal(relativePath('/music/A/B/01.flac', '/music/'), 'A/B/01.flac')
+  assert.equal(relativePath('/other/01.flac', '/music'), '/other/01.flac')
+  assert.equal(relativePath('/musicx/01.flac', '/music'), '/musicx/01.flac')
+  assert.equal(relativePath('/music/01.flac', ''), '/music/01.flac')
+})
+
+test('albumFormats lists each format once, in order of appearance', () => {
+  assert.equal(albumFormats([{ fmt: 'FLAC' }, { fmt: 'MP3' }, { fmt: 'FLAC' }]), 'FLAC, MP3')
+  assert.equal(albumFormats([]), '')
+})
+
+test('plural', () => {
+  assert.equal(plural(1, 'track'), '1 track')
+  assert.equal(plural(3, 'track'), '3 tracks')
+  assert.equal(plural(0, 'album'), '0 albums')
+})
+
+test('tagText shows lists joined and blanks as empty', () => {
+  assert.equal(tagText(['Rock', 'Pop']), 'Rock; Pop')
+  assert.equal(tagText(null), '')
+  assert.equal(tagText(undefined), '')
+  assert.equal(tagText(7), '7')
+})
+
+test('changeSummary names the changed tags', () => {
+  const label = k => ({ genre: 'Genre', date: 'Date' })[k] ?? k
+  assert.equal(changeSummary([], label), '')
+  assert.equal(changeSummary(['genre'], label), '1 unsaved change · Genre')
+  assert.equal(changeSummary(['genre', 'date'], label), '2 unsaved changes · Genre, Date')
+  assert.equal(changeSummary(['a', 'b', 'c', 'd'], label), '4 unsaved changes · a, b, c and 1 more')
+})
