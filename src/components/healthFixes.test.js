@@ -139,3 +139,12 @@ test('a ReplayGain fix that leaves the album gain differing says why', async () 
   const runJob = async () => ({ warning: '"A": album gain still differs. 2 different album gains.' })
   assert.equal(await runFixAction('replaygain', { runJob, paths: PATHS }), '"A": album gain still differs. 2 different album gains.')
 })
+
+test('ignored issues decide no fix', () => {
+  const gain = { key: 'album_gain_differs', fix: 'replaygain' }
+  const date = { key: 'date', fix: 'musicbrainz', ignored: true }
+  assert.equal(directFix([gain, date]), 'replaygain')
+  assert.equal(fixButtonLabel([gain, date]), 'Run ReplayGain')
+  assert.equal(musicBrainzCanFix([gain, date]), false)
+  assert.equal(directFix([date]), null)
+})

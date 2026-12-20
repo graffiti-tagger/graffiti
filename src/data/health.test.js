@@ -4,6 +4,7 @@ import {
   healthPercent, fetchAlbumsWithIssues, fetchHealthSummary, fetchAlbumIssues, fetchTrackHits, spectrogramUrl,
   issueLabel, issueTotals, albumsWithIssue, mapLimit,
   albumsWorstFirst, albumsByIssue, loadGroupBy, saveGroupBy, healthLinkState,
+  albumsWithIssues, ignoreIssue, unignoreIssue, loadShowIgnored, saveShowIgnored,
 } from './health.js'
 
 // A getJSON stand-in answering from a map of URL -> body
@@ -150,4 +151,61 @@ test('a link can pick an issue and the grouping', () => {
   assert.deepEqual(healthLinkState('?issue=title'), { issue: 'title', group: null })
   assert.deepEqual(healthLinkState('?group=sideways'), { issue: null, group: null })
   assert.deepEqual(healthLinkState(''), { issue: null, group: null })
+})
+
+test('show ignored: the albums with ignored issues too, and their ignored issues marked', async () => {
+  const get = fakeGet({
+    '/api/library/health-summary': { checked: 4, passing: 4, albumsWithIssues: 0 },
+    '/api/library/albums?unhealthy=1&paths=1&ignored=1': {
+      albums: [{ albumartist: 'A', album: 'Live', n_tracks: 2, health_score: 100, paths: ['/a', '/b'] }],
+    },
+  })
+  const s = await fetchHealthSummary(get, { showIgnored: true })
+  assert.equal(s.albums.length, 1)
+  assert.equal(s.albumsWithIssues, 0, 'the count is the summary\'s: ignored issues don\'t count')
+
+  let body
+  const send = async (url, method, b) => { body = b; return { issues: [{ key: 'date', missing: 1, total: 2 }], ignored: [{ key: 'genre', missing: 1, total: 2, reasons: ['Live'], since: 1 }] } }
+  const issues = await fetchAlbumIssues(send, ['/a', '/b'], { showIgnored: true })
+  assert.deepEqual(body, { paths: ['/a', '/b'], ignored: true })
+  assert.deepEqual(issues.map(i => [i.key, !!i.ignored]), [['date', false], ['genre', true]])
+})
+
+test('ignored issues count nowhere: not in the totals, not in the worst-first order', () => {
+  const byAlbum = new Map([
+    ['x', [{ key: 'genre', missing: 3, ignored: true }]],
+    ['y', [{ key: 'date', missing: 1 }]],
+  ])
+  assert.deepEqual(issueTotals(byAlbum).map(t => t.key), ['date'])
+  const albums = [{ key: 'x', score: 100 }, { key: 'y', score: 100 }]
+  assert.deepEqual(albumsWorstFirst(albums, byAlbum).map(a => a.key), ['y', 'x'])
+})
+
+test('an album whose loaded issues are all gone is not listed', () => {
+  const albums = [{ key: 'x' }, { key: 'y' }, { key: 'z' }]
+  const byAlbum = new Map([['x', []], ['y', [{ key: 'genre', ignored: true }]]])
+  assert.deepEqual(albumsWithIssues(albums, byAlbum).map(a => a.key), ['y', 'z'], 'z is still loading')
+})
+
+test('ignore and un-ignore ask the server for the issue on these tracks', async () => {
+  const calls = []
+  const send = async (url, method, body) => { calls.push([url, method, body]); return { ignored: 1 } }
+  await ignoreIssue(send, ['/a'], 'genre', '  Live set ')
+  await ignoreIssue(send, ['/a'], 'genre', '')
+  await unignoreIssue(send, ['/a'], 'genre')
+  assert.deepEqual(calls, [
+    ['/api/library/health-ignores', 'POST', { paths: ['/a'], key: 'genre', reason: 'Live set' }],
+    ['/api/library/health-ignores', 'POST', { paths: ['/a'], key: 'genre', reason: null }],
+    ['/api/library/health-ignores/remove', 'POST', { paths: ['/a'], key: 'genre' }],
+  ])
+})
+
+test('show ignored is remembered; off by default', () => {
+  const store = new Map()
+  const storage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
+  assert.equal(loadShowIgnored(storage), false)
+  saveShowIgnored(storage, true)
+  assert.equal(loadShowIgnored(storage), true)
+  saveShowIgnored(storage, false)
+  assert.equal(loadShowIgnored(storage), false)
 })

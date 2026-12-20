@@ -139,6 +139,7 @@ test('healthIssues counts per key over the tracks, most missing first, as the ro
   const rows = library.filter(r => ['complete', 'complete, no art', 'no tags at all', 'genre present'].includes(r.name))
   assert.deepEqual(healthIssues(rows, ts), {
     total: 4,
+    ignored: [],
     issues: [
       { key: 'genre', kind: 'missing_tag', missing: 3, total: 4 },
       { key: 'cover_art', kind: 'missing_art', missing: 2, total: 4 },
@@ -150,8 +151,8 @@ test('healthIssues counts per key over the tracks, most missing first, as the ro
       { key: 'date', kind: 'missing_tag', missing: 1, total: 4 },
     ],
   })
-  assert.deepEqual(healthIssues(rows, settings['nothing mandatory']), { issues: [], total: 0 }, 'as before: total 0 when nothing is mandatory')
-  assert.deepEqual(healthIssues([], ts), { issues: [], total: 0 })
+  assert.deepEqual(healthIssues(rows, settings['nothing mandatory']), { issues: [], ignored: [], total: 0 }, 'as before: total 0 when nothing is mandatory')
+  assert.deepEqual(healthIssues([], ts), { issues: [], ignored: [], total: 0 })
 })
 
 // The Process panel used six fixed tags and cover art. With the default

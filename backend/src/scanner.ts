@@ -4,7 +4,8 @@ import { ITagDriver, TagMap } from './drivers/ITagDriver.js'
 import { getDb, upsertTrack, getTrackByPath, removeOrphanedTracks, TrackRow } from './db.js'
 import { readConfig } from './config.js'
 import { driverFor } from './drivers/index.js'
-import { computeHealth, hasFrontCover, healthPolicy, storedTrackHealth, type HealthPolicy } from './pipeline/health.js'
+import { computeHealth, hasFrontCover, healthPolicy, storedTrackHealth, type HealthPolicy, type IgnoredIssues } from './pipeline/health.js'
+import { trackIgnores } from './healthIgnores.js'
 import { folderCoverRank, listFolderImages, type FolderImage } from './art.js'
 import { currentProbes, integrityCheckOn, probeWanted, withProbe } from './pipeline/integrityChecks.js'
 import { structureFacts, type StructureWanted } from './pipeline/structureChecks.js'
@@ -112,7 +113,7 @@ async function pictureTypesOrWarn(driver: ITagDriver, filePath: string): Promise
 /** The art and health columns of a track. */
 function healthColumns(
   tagsJson: string, pictureTypes: number[], duration: string | null, policy: ReturnType<typeof healthPolicy>,
-  integrity: { json: string | null; size: number; mtime: number }, folderCover: boolean,
+  integrity: { json: string | null; size: number; mtime: number }, folderCover: boolean, ignored: IgnoredIssues,
 ) {
   const probes = currentProbes(integrity.json, integrity.size, integrity.mtime)
   return {
@@ -120,7 +121,7 @@ function healthColumns(
     has_cover_art: hasFrontCover(pictureTypes) ? 1 : 0,
     picture_types: JSON.stringify(pictureTypes),
     has_folder_cover: folderCover ? 1 : 0,
-    health_score: computeHealth(tagsJson, { pictureTypes, duration, probes, folderCover }, policy),
+    health_score: computeHealth(tagsJson, { pictureTypes, duration, probes, folderCover }, policy, ignored),
   }
 }
 
@@ -145,7 +146,7 @@ export async function refreshFolderCovers(folder: string, policy?: HealthPolicy,
     for (const row of rows) {
       const flag = hasFolderCover(images, row.album) ? 1 : 0
       if (row.has_folder_cover === flag) continue
-      update.run(flag, storedTrackHealth({ ...row, has_folder_cover: flag }, pol).score, row.path)
+      update.run(flag, storedTrackHealth({ ...row, has_folder_cover: flag }, pol, trackIgnores(db, row.path)).score, row.path)
     }
   })()
 }
@@ -210,7 +211,7 @@ export async function rescanFile(filePath: string, driver: ITagDriver): Promise<
     duration,
     tags_json:      tagsJson,
     integrity_json: integrityJson,
-    ...healthColumns(tagsJson, pictureTypes, duration, healthPolicy(cfg), { json: integrityJson, size: stat.size, mtime }, folderCover),
+    ...healthColumns(tagsJson, pictureTypes, duration, healthPolicy(cfg), { json: integrityJson, size: stat.size, mtime }, folderCover, trackIgnores(db, filePath)),
   })
 }
 
@@ -379,7 +380,7 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
           duration,
           tags_json:      tagsJson,
           integrity_json: integrityJson,
-          ...healthColumns(tagsJson, pictureMap.get(filePath) ?? [], duration, policy, { json: integrityJson, size: stat.size, mtime }, hasFolderCover(images, firstStr(tags, 'album'))),
+          ...healthColumns(tagsJson, pictureMap.get(filePath) ?? [], duration, policy, { json: integrityJson, size: stat.size, mtime }, hasFolderCover(images, firstStr(tags, 'album')), trackIgnores(db, filePath)),
         })
 
         if (isNew) result.added++

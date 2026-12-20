@@ -19,6 +19,7 @@ import {
 import { canonicalKey, otherName } from './drivers/standardTags.js'
 import type { TagMap } from './drivers/ITagDriver.js'
 import { albumGainOf, healthPolicy, storedTrackHealth, type HealthPolicy, type HealthRow } from './pipeline/health.js'
+import { trackIgnores } from './healthIgnores.js'
 import { listFileTags, TagSchemaError, upsertTagDefinition } from './db.js'
 import { duplicateKeys } from './pipeline/duplicates.js'
 
@@ -251,7 +252,7 @@ export function applyMappingChange(db: Database.Database, change: MappingChange,
     const update = db.prepare('UPDATE tracks SET tags_json = ?, health_score = ?, album_gain = ?, dup_number_key = ?, dup_audio_key = ? WHERE path = ?')
     const policy = opts.policy ?? healthPolicy({})
     for (const c of rekeyLibrary(db, before, after, formats)) {
-      const health = storedTrackHealth({ ...c.row, tags_json: c.tagsJson }, policy).score
+      const health = storedTrackHealth({ ...c.row, tags_json: c.tagsJson }, policy, trackIgnores(db, c.path)).score
       const dup = duplicateKeys({ ...c.row, path: c.path, tags_json: c.tagsJson })
       update.run(c.tagsJson, health, albumGainOf(JSON.parse(c.tagsJson)), dup.dup_number_key, dup.dup_audio_key, c.path)
       // A value now under a key of its own (name:mytag) gets a definition, as a scan gives it

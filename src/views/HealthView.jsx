@@ -21,7 +21,9 @@ import { JobsPanel } from '../components/JobProgress.jsx'
 import {
   fetchHealthSummary, fetchAlbumIssues, fetchTrackHits, spectrogramUrl, issueLabel, issueTotals, albumsWithIssue, mapLimit,
   albumsWorstFirst, albumsByIssue, loadGroupBy, saveGroupBy, healthLinkState,
+  albumsWithIssues, countedIssues, loadShowIgnored, saveShowIgnored,
 } from '../data/health.js'
+import IgnoreIssue, { ignoredNote } from '../components/IgnoreIssue.jsx'
 import { ignoredTagCount } from './healthPolicy.js'
 import { useReveal } from '../lib/reveal.js'
 
@@ -38,20 +40,28 @@ const AlbumArt = ({ path, size }) => {
   return <img src={`/api/art?path=${encodeURIComponent(path)}`} alt="" onError={() => setFailed(true)} style={{ ...box, objectFit: 'cover' }} />
 }
 
-// Info hits are shown but not scored: muted, so they don't read as failures
-const issueColor = issue => issue.severity === 'info' ? 'var(--ink-3)' : 'var(--yellow)'
+// Info hits are shown but not scored, and ignored issues don't count: muted,
+// so they don't read as failures
+const issueColor = issue => issue.ignored ? 'var(--ink-4)' : issue.severity === 'info' ? 'var(--ink-3)' : 'var(--yellow)'
 
-const IssueChip = ({ issue }) => (
-  <span title={issue.hint} style={{ display: 'inline-flex', gap: 5, padding: '1px 8px', border: `1px solid ${issueColor(issue)}`, color: issueColor(issue), fontSize: 12, whiteSpace: 'nowrap' }}>
+const IssueChip = ({ issue, album, onChanged }) => (
+  <span title={issue.ignored ? ignoredNote(issue) : issue.hint} style={{
+    display: 'inline-flex', alignItems: 'baseline', gap: 5, padding: '1px 8px', fontSize: 12, whiteSpace: 'nowrap',
+    border: `1px ${issue.ignored ? 'dashed' : 'solid'} ${issueColor(issue)}`, color: issueColor(issue),
+  }}>
     {label(issue)} <span className="mono" style={{ fontSize: 11 }}>{issue.missing}/{issue.total}</span>
+    {issue.ignored && <span style={{ fontSize: 11 }}>ignored</span>}
+    {album && <IgnoreIssue compact paths={album.paths} issue={issue} name={`${label(issue)} on ${albumTitle(album)}`} onChanged={onChanged} />}
   </span>
 )
 
-const Chips = ({ issues }) => issues === undefined
+const Chips = ({ issues, album, onChanged }) => issues === undefined
   ? <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>Loading…</span>
   : issues === null
     ? <span style={{ fontSize: 11, color: 'var(--pink)' }}>Could not load issues</span>
-    : <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>{issues.map(i => <IssueChip key={i.key} issue={i} />)}</div>
+    : <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>{issues.map(i => <IssueChip key={`${i.key}${i.ignored ? ':ignored' : ''}`} issue={i} album={album} onChanged={onChanged} />)}</div>
+
+const refreshHealth = () => window.dispatchEvent(new CustomEvent('gt:library-refresh'))
 
 const albumTitle = a => a.album || 'Unknown Album'
 const libraryLink = a => `/tree?${new URLSearchParams({ artist: a.albumartist ?? '', album: a.album ?? '' })}`
@@ -209,10 +219,17 @@ function AlbumDetail({ album, issues, isMobile, covered, running, onClose, onFix
             {issues && issues.length > 0 && (
               <ul style={{ listStyle: 'none', margin: 0, padding: 0, border: '1.5px solid var(--line)' }}>
                 {issues.map(i => (
-                  <li key={i.key} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '4px 12px', padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', fontSize: 13 }}>
-                    <span style={{ fontWeight: 600 }}>{label(i)}{i.severity === 'info' && <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}> · info, not scored</span>}</span>
+                  <li key={`${i.key}${i.ignored ? ':ignored' : ''}`} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 12px', padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', fontSize: 13, color: i.ignored ? 'var(--ink-3)' : undefined }}>
+                    <span style={{ fontWeight: 600, flex: 1 }}>
+                      {label(i)}
+                      {i.severity === 'info' && <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}> · info, not scored</span>}
+                      {i.ignored && <span style={{ fontWeight: 400 }}> · ignored</span>}
+                    </span>
                     <span style={{ color: issueColor(i) }}>{i.missing} of {i.total} track{i.total !== 1 ? 's' : ''}</span>
-                    {i.hint && <span style={{ flexBasis: '100%', fontSize: 12, color: 'var(--ink-3)' }}>{i.hint}</span>}
+                    <IgnoreIssue paths={album.paths} issue={i} name={`${label(i)} on ${albumTitle(album)}`} onChanged={refreshHealth} />
+                    {i.ignored
+                      ? <span style={{ flexBasis: '100%', fontSize: 12 }}>{ignoredNote(i)}</span>
+                      : i.hint && <span style={{ flexBasis: '100%', fontSize: 12, color: 'var(--ink-3)' }}>{i.hint}</span>}
                   </li>
                 ))}
               </ul>
@@ -225,7 +242,7 @@ function AlbumDetail({ album, issues, isMobile, covered, running, onClose, onFix
               {fixText(issues)}
             </p>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="btn primary" disabled={!album.paths.length || running || issues?.length === 0} onClick={onFix}>{fixButtonLabel(issues, running)}</button>
+              <button type="button" className="btn primary" disabled={!album.paths.length || running || (issues && countedIssues(issues).length === 0)} onClick={onFix}>{fixButtonLabel(issues, running)}</button>
               {musicBrainzCanFix(issues) && <button type="button" className="btn" disabled={!album.paths.length} onClick={onRefetch}>Refetch…</button>}
               <Link to={libraryLink(album)} className="btn ghost">Open in Library</Link>
             </div>
@@ -255,7 +272,7 @@ function AlbumList({ albums, issuesByAlbum, isMobile, running, onOpen, onFix }) 
               </button>
               {fixButton(a)}
             </div>
-            <Chips issues={issuesByAlbum.get(a.key)} />
+            <Chips issues={issuesByAlbum.get(a.key)} album={a} onChanged={refreshHealth} />
           </li>
         ))}
       </ul>
@@ -285,7 +302,7 @@ function AlbumList({ albums, issuesByAlbum, isMobile, running, onOpen, onFix }) 
                 </span>
               </button>
             </td>
-            <td style={{ padding: '8px 12px' }}><Chips issues={issuesByAlbum.get(a.key)} /></td>
+            <td style={{ padding: '8px 12px' }}><Chips issues={issuesByAlbum.get(a.key)} album={a} onChanged={refreshHealth} /></td>
             <td className="mono" style={{ padding: '8px 12px', color: 'var(--ink-3)' }}>{a.tracks}</td>
             <td style={{ padding: '8px 12px', textAlign: 'right' }}>
               {fixButton(a)}
@@ -365,6 +382,8 @@ export default function HealthView({ onAddMusic }) {
     setPickState(link.issue)
     if (link.group) setGroupByState(link.group)
   }, [location.search])
+  const [showIgnored, setShowIgnoredState] = React.useState(() => loadShowIgnored(localStorage))
+  const setShowIgnored = on => { setShowIgnoredState(on); saveShowIgnored(localStorage, on) }
   const [openKey, setOpenKey] = React.useState(null)
   const [fixAlbum, setFixAlbum] = React.useState(null)
   const [refetchAlbum, setRefetchAlbum] = React.useState(null)
@@ -395,7 +414,7 @@ export default function HealthView({ onAddMusic }) {
     const id = ++loadId.current
     setLoadError(null)
     try {
-      const s = await fetchHealthSummary(getJSON)
+      const s = await fetchHealthSummary(getJSON, { showIgnored })
       if (id !== loadId.current) return
       setSummary(s)
       // Each album's issues, a few requests at a time; the list fills in as they come
@@ -403,14 +422,14 @@ export default function HealthView({ onAddMusic }) {
       const keys = new Set(s.albums.map(a => a.key))
       setIssuesByAlbum(prev => new Map([...prev].filter(([k]) => keys.has(k))))
       await mapLimit(s.albums, 4, async a => {
-        const issues = await fetchAlbumIssues(sendJSON, a.paths).catch(() => null)
+        const issues = await fetchAlbumIssues(sendJSON, a.paths, { showIgnored }).catch(() => null)
         if (id === loadId.current) setIssuesByAlbum(prev => new Map(prev).set(a.key, issues))
       })
       if (id === loadId.current) setCounting(false)
     } catch (e) {
       if (id === loadId.current) { setLoadError(errorMessage(e)); setCounting(false) }
     }
-  }, [])
+  }, [showIgnored])
 
   React.useEffect(() => {
     load()
@@ -422,7 +441,7 @@ export default function HealthView({ onAddMusic }) {
   const mandatory = tagSettings && Object.entries(tagSettings).filter(([, v]) => v === 'mandatory').map(([k]) => k)
   const ignoredCount = tagSettings && ignoredTagCount(tagSettings)
   const totals = issueTotals(issuesByAlbum)
-  const worstFirst = summary ? albumsWorstFirst(summary.albums, issuesByAlbum) : []
+  const worstFirst = summary ? albumsWorstFirst(albumsWithIssues(summary.albums, issuesByAlbum), issuesByAlbum) : []
   const albums = albumsWithIssue(worstFirst, issuesByAlbum, pick)
   const sections = groupBy === 'type' ? albumsByIssue(worstFirst, issuesByAlbum, totals, pick) : null
   const openAlbum = summary?.albums.find(a => a.key === openKey) ?? null
@@ -462,10 +481,14 @@ export default function HealthView({ onAddMusic }) {
         <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--ink-4)', flexWrap: 'wrap' }}>
           {pick ? `${label({ key: pick, label: totals.find(t => t.key === pick)?.label })}: ${albums.length}` : `${summary.albumsWithIssues} album${summary.albumsWithIssues !== 1 ? 's' : ''}`}
           {pick && <button type="button" className="btn ghost sm" onClick={() => setPick(null)}>Show all</button>}
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--ink-3)', cursor: 'pointer' }}>
+            <input type="checkbox" checked={showIgnored} onChange={e => setShowIgnored(e.target.checked)} />
+            Show ignored issues
+          </label>
           <GroupByToggle value={groupBy} onChange={setGroupBy} />
         </span>
       </div>
-      {summary.albums.length === 0
+      {worstFirst.length === 0 && !counting
         ? <div style={{ padding: 14, fontSize: 12, color: 'var(--green)' }}>Every album passes.</div>
         : sections
           ? <IssueSections sections={sections} counting={counting} {...listProps} />
