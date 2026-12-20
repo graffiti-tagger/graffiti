@@ -1,0 +1,251 @@
+{
+  "id": "0f7ab4e7-624c-4c42-888e-39adf1b5a2f5",
+  "title": "Redemption Song",
+  "length": 206773,
+  "disambiguation": "",
+  "isrcs": [
+    "USDJ20301194",
+    "USSM11002651"
+  ],
+  "artist-credit": [
+    {
+      "name": "Johnny Cash",
+      "joinphrase": " feat. ",
+      "artist": {
+        "id": "d43d12a1-2dc9-4257-a2fd-0a3bb1081b86",
+        "name": "Johnny Cash",
+        "sort-name": "Cash, Johnny"
+      }
+    },
+    {
+      "name": "Joe Strummer",
+      "joinphrase": "",
+      "artist": {
+        "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+        "name": "Joe Strummer",
+        "sort-name": "Strummer, Joe"
+      }
+    }
+  ],
+  "genres": [
+    {
+      "name": "acoustic rock",
+      "count": 1
+    },
+    {
+      "name": "alternative country",
+      "count": 1
+    },
+    {
+      "name": "americana",
+      "count": 1
+    },
+    {
+      "name": "country",
+      "count": 3
+    },
+    {
+      "name": "country rock",
+      "count": 1
+    },
+    {
+      "name": "folk",
+      "count": 1
+    },
+    {
+      "name": "rock",
+      "count": 1
+    }
+  ],
+  "releases": [
+    {
+      "id": "4321855e-8e8e-4786-8506-28e6d69633b9",
+      "title": "Unearthed",
+      "status": "Official",
+      "date": "2003-11-25",
+      "country": "XE",
+      "disambiguation": "",
+      "barcode": "602498613351",
+      "artist-credit": [
+        {
+          "name": "Johnny Cash",
+          "joinphrase": "",
+          "artist": {
+            "id": "d43d12a1-2dc9-4257-a2fd-0a3bb1081b86",
+            "name": "Johnny Cash",
+            "sort-name": "Cash, Johnny"
+          }
+        }
+      ],
+      "release-group": {
+        "id": "137e7170-452b-3dde-89af-d52a9e1de8d9",
+        "title": "Unearthed",
+        "primary-type": "Album",
+        "first-release-date": "2003-11-25"
+      },
+      "media": [
+        {
+          "position": 3,
+          "format": "CD",
+          "track-count": 15,
+          "track-offset": 2,
+          "tracks": [
+            {
+              "id": "741fd2b4-3662-39ae-a7e6-74e4d40ef010",
+              "number": "3",
+              "position": 3,
+              "title": "Redemption Song",
+              "length": 208000,
+              "artist-credit": [
+                {
+                  "name": "Johnny Cash",
+                  "joinphrase": " feat. ",
+                  "artist": {
+                    "id": "d43d12a1-2dc9-4257-a2fd-0a3bb1081b86",
+                    "name": "Johnny Cash",
+                    "sort-name": "Cash, Johnny"
+                  }
+                },
+                {
+                  "name": "Joe Strummer",
+                  "joinphrase": "",
+                  "artist": {
+                    "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+                    "name": "Joe Strummer",
+                    "sort-name": "Strummer, Joe"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "7eaa369b-53a8-4043-ad69-ff75c87bd1dc",
+      "title": "Joe Strummer 001",
+      "status": "Official",
+      "date": "2018-09-28",
+      "country": "GB",
+      "disambiguation": "",
+      "barcode": "5052946153024",
+      "artist-credit": [
+        {
+          "name": "Joe Strummer",
+          "joinphrase": "",
+          "artist": {
+            "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+            "name": "Joe Strummer",
+            "sort-name": "Strummer, Joe"
+          }
+        }
+      ],
+      "release-group": {
+        "id": "043d7cc9-52a5-429e-998e-91254cc5e234",
+        "title": "Joe Strummer 001",
+        "primary-type": "Album",
+        "first-release-date": "2018-09-28"
+      },
+      "media": [
+        {
+          "position": 1,
+          "format": "CD",
+          "track-count": 20,
+          "track-offset": 16,
+          "tracks": [
+            {
+              "id": "456e68ba-108c-42d7-9953-10c299e92073",
+              "number": "17",
+              "position": 17,
+              "title": "Redemption Song",
+              "length": 206773,
+              "artist-credit": [
+                {
+                  "name": "Johnny Cash",
+                  "joinphrase": " & ",
+                  "artist": {
+                    "id": "d43d12a1-2dc9-4257-a2fd-0a3bb1081b86",
+                    "name": "Johnny Cash",
+                    "sort-name": "Cash, Johnny"
+                  }
+                },
+                {
+                  "name": "Joe Strummer",
+                  "joinphrase": "",
+                  "artist": {
+                    "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+                    "name": "Joe Strummer",
+                    "sort-name": "Strummer, Joe"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "97e5acc5-de1a-4d92-821b-9e7b432ac876",
+      "title": "Joe Strummer 001",
+      "status": null,
+      "date": "2018-09-28",
+      "country": "XE",
+      "disambiguation": "",
+      "barcode": "5052946153086",
+      "artist-credit": [
+        {
+          "name": "Joe Strummer",
+          "joinphrase": "",
+          "artist": {
+            "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+            "name": "Joe Strummer",
+            "sort-name": "Strummer, Joe"
+          }
+        }
+      ],
+      "release-group": {
+        "id": "043d7cc9-52a5-429e-998e-91254cc5e234",
+        "title": "Joe Strummer 001",
+        "primary-type": "Album",
+        "first-release-date": "2018-09-28"
+      },
+      "media": [
+        {
+          "position": 2,
+          "format": "12\" Vinyl",
+          "track-count": 9,
+          "track-offset": 5,
+          "tracks": [
+            {
+              "id": "ec113700-f2e8-4460-9a3c-4a502d53dab6",
+              "number": "D2",
+              "position": 6,
+              "title": "Redemption Song",
+              "length": 204000,
+              "artist-credit": [
+                {
+                  "name": "Johnny Cash",
+                  "joinphrase": " & ",
+                  "artist": {
+                    "id": "d43d12a1-2dc9-4257-a2fd-0a3bb1081b86",
+                    "name": "Johnny Cash",
+                    "sort-name": "Cash, Johnny"
+                  }
+                },
+                {
+                  "name": "Joe Strummer",
+                  "joinphrase": "",
+                  "artist": {
+                    "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+                    "name": "Joe Strummer",
+                    "sort-name": "Strummer, Joe"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

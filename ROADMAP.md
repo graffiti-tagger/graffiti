@@ -42,7 +42,7 @@ Settings showed "Test connection" and "Authorize OAuth…" buttons with no handl
 
 ### Using a MusicBrainz mirror
 
-Settings had a server and port for MusicBrainz, but the backend always calls `https://musicbrainz.org` (in `backend/src/pipeline/musicbrainz.ts`, `backend/src/pipeline/refetchAlbums.ts` and `backend/src/server.ts`). A finished version would read one base URL from the config everywhere, and skip the public server's one-request-per-second limit for a mirror you run yourself.
+Settings had a server and port for MusicBrainz, but the backend always calls `https://musicbrainz.org`. Every request goes through one client (`backend/src/musicbrainz/client.ts`), which takes a base URL and a rate limit as options. A finished version would set both from the config: the mirror's URL, and no one-request-per-second limit for a mirror you run yourself.
 
 ### Inbox clustering
 

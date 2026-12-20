@@ -1,8 +1,12 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { makeRateLimiter, CONCURRENCY } from '../process.js'
+import { RateLimiter } from '../rateLimiter.js'
+import { CancelledError } from '../cancel.js'
+import { CONCURRENCY } from '../pipeline/process.js'
 
-describe('makeRateLimiter', () => {
+const makeRateLimiter = (gap: number) => { const l = new RateLimiter(gap); return (signal?: AbortSignal) => l.acquire(signal) }
+
+describe('RateLimiter', () => {
   test('first caller resolves immediately', async () => {
     const acquire = makeRateLimiter(50)
     const start = Date.now()
@@ -62,6 +66,25 @@ describe('makeRateLimiter', () => {
     await Promise.all([limiter1(), limiter2()])
     const elapsed = Date.now() - start
     assert.ok(elapsed < 50, `Independent limiters should not block each other: ${elapsed}ms`)
+  })
+})
+
+describe('RateLimiter pauses and cancels', () => {
+  test('pauseFor holds back the next caller', async () => {
+    const limiter = new RateLimiter(10)
+    await limiter.acquire()
+    limiter.pauseFor(80)
+    const start = Date.now()
+    await limiter.acquire()
+    assert.ok(Date.now() - start >= 70, `waited ${Date.now() - start}ms`)
+  })
+
+  test('a cancel stops the wait', async () => {
+    const limiter = new RateLimiter(60_000)
+    await limiter.acquire()
+    const ctrl = new AbortController()
+    setTimeout(() => ctrl.abort(), 10)
+    await assert.rejects(limiter.acquire(ctrl.signal), CancelledError)
   })
 })
 

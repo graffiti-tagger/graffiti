@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { chooseReleaseForFile } from '../process.js'
-import type { MBRecording, MBRelease } from '../musicbrainz.js'
+import type { MBRecording, MBRelease } from '../../musicbrainz/client.js'
 
 function release(id: string, title: string): MBRelease {
   return {

@@ -7,6 +7,7 @@ import { getDb } from '../../db.js'
 import { readConfig } from '../../config.js'
 import { queryEvents } from '../../eventLog.js'
 import { refetchAlbums, type RefetchEvent } from '../refetchAlbums.js'
+import { musicbrainz } from '../../musicbrainz/client.js'
 
 after(() => getDb().close())
 
@@ -32,6 +33,8 @@ test('refetch retries a 503 search and skips after retries are exhausted', async
     queueMicrotask(callback)
     return 0
   }) as typeof setTimeout)
+  // The skipped waits still count against the rate limit; don't make the next test wait them out
+  t.after(() => musicbrainz.resetRateLimit())
   let searches = 0
   let unavailable = false
   t.mock.method(globalThis, 'fetch', async input => {
@@ -60,7 +63,7 @@ test('refetch retries a 503 search and skips after retries are exhausted', async
   const skipped = await refetchAlbums([file], config, event => events.push(event), true, 90)
   assert.equal(searches, 4)
   assert.equal(skipped[0].nSkipped, 1)
-  assert.ok(events.some(event => 'status' in event && event.status === 'skipped' && event.message === 'MusicBrainz search failed: MusicBrainz search HTTP 503'))
+  assert.ok(events.some(event => 'status' in event && event.status === 'skipped' && event.message === 'MusicBrainz search failed: MusicBrainz HTTP 503'))
 })
 
 test('automatic refetch uses the release ID already in the tags instead of searching', async t => {
@@ -105,6 +108,12 @@ test('a stored release that cannot be fetched is logged, unlike one MusicBrainz 
   insert.run(file, JSON.stringify({ musicbrainz_albumid: 'down' }))
   insert.run(join(dir, 'track2.flac'), JSON.stringify({ musicbrainz_albumid: 'gone' }))
   const config = await readConfig()
+  // The client retries the 503; skip its waits
+  t.mock.method(globalThis, 'setTimeout', ((callback: () => void) => {
+    queueMicrotask(callback)
+    return 0
+  }) as typeof setTimeout)
+  t.after(() => musicbrainz.resetRateLimit())
   t.mock.method(globalThis, 'fetch', async input => {
     const url = String(input)
     if (url.includes('/release/down?')) return new Response('busy', { status: 503 })

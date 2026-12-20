@@ -1,0 +1,204 @@
+{
+  "id": "7eaa369b-53a8-4043-ad69-ff75c87bd1dc",
+  "title": "Joe Strummer 001",
+  "status": "Official",
+  "date": "2018-09-28",
+  "country": "GB",
+  "disambiguation": "",
+  "barcode": "5052946153024",
+  "artist-credit": [
+    {
+      "name": "Joe Strummer",
+      "joinphrase": "",
+      "artist": {
+        "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+        "name": "Joe Strummer",
+        "sort-name": "Strummer, Joe"
+      }
+    }
+  ],
+  "release-group": {
+    "id": "043d7cc9-52a5-429e-998e-91254cc5e234",
+    "title": "Joe Strummer 001",
+    "primary-type": "Album",
+    "first-release-date": "2018-09-28"
+  },
+  "label-info": [
+    {
+      "catalog-number": "IGNCD53",
+      "label": {
+        "id": "309d5e6b-8a40-4789-a650-4aeeaeda32cb",
+        "name": "Ignition Records"
+      }
+    }
+  ],
+  "media": [
+    {
+      "position": 1,
+      "format": "CD",
+      "track-count": 20,
+      "track-offset": 0,
+      "tracks": [
+        {
+          "id": "f689c86f-eb8f-4813-9c88-d96211aee9b1",
+          "number": "1",
+          "position": 1,
+          "title": "Letsagetabitarockin'",
+          "length": 128426,
+          "artist-credit": [
+            {
+              "name": "The 101ers",
+              "joinphrase": "",
+              "artist": {
+                "id": "02bbd1b3-7b02-4589-93de-ec08ad85b2b5",
+                "name": "The 101ers",
+                "sort-name": "101ers, The"
+              }
+            }
+          ],
+          "recording": {
+            "id": "fb0175e4-ae94-494a-8f0f-27a71258bd42",
+            "title": "Letsagetabitarockin’",
+            "length": 128333
+          }
+        },
+        {
+          "id": "76523da2-d007-42e1-aa1e-dae9ca408e84",
+          "number": "5",
+          "position": 5,
+          "title": "Trash City",
+          "length": 253453,
+          "artist-credit": [
+            {
+              "name": "Joe Strummer & The Latino Rockabilly War",
+              "joinphrase": "",
+              "artist": {
+                "id": "56862deb-5363-4143-a28e-2cfdbab0ea48",
+                "name": "Joe Strummer & The Latino Rockabilly War",
+                "sort-name": "Strummer, Joe and the Latino Rockabilly War"
+              }
+            }
+          ],
+          "recording": {
+            "id": "0db4094f-d759-462d-8fe3-f5398147846a",
+            "title": "Trash City",
+            "length": 251600
+          }
+        },
+        {
+          "id": "456e68ba-108c-42d7-9953-10c299e92073",
+          "number": "17",
+          "position": 17,
+          "title": "Redemption Song",
+          "length": 206773,
+          "artist-credit": [
+            {
+              "name": "Johnny Cash",
+              "joinphrase": " & ",
+              "artist": {
+                "id": "d43d12a1-2dc9-4257-a2fd-0a3bb1081b86",
+                "name": "Johnny Cash",
+                "sort-name": "Cash, Johnny"
+              }
+            },
+            {
+              "name": "Joe Strummer",
+              "joinphrase": "",
+              "artist": {
+                "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+                "name": "Joe Strummer",
+                "sort-name": "Strummer, Joe"
+              }
+            }
+          ],
+          "recording": {
+            "id": "0f7ab4e7-624c-4c42-888e-39adf1b5a2f5",
+            "title": "Redemption Song",
+            "length": 206773
+          }
+        }
+      ]
+    },
+    {
+      "position": 2,
+      "format": "CD",
+      "track-count": 12,
+      "track-offset": 0,
+      "tracks": [
+        {
+          "id": "961cced2-8a1e-474a-8c6d-48200c1e0a3c",
+          "number": "2",
+          "position": 2,
+          "title": "Czechoslovak Song / Where Is England",
+          "length": 231000,
+          "artist-credit": [
+            {
+              "name": "Strummer",
+              "joinphrase": ", ",
+              "artist": {
+                "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+                "name": "Joe Strummer",
+                "sort-name": "Strummer, Joe"
+              }
+            },
+            {
+              "name": "Simonon",
+              "joinphrase": " & ",
+              "artist": {
+                "id": "64c43453-f396-42b1-bff5-01644d710d94",
+                "name": "Paul Simonon",
+                "sort-name": "Simonon, Paul"
+              }
+            },
+            {
+              "name": "Howard",
+              "joinphrase": "",
+              "artist": {
+                "id": "2d2d9c00-2e78-4ead-857a-ecbb9e765d6e",
+                "name": "Pete Howard",
+                "sort-name": "Howard, Pete"
+              }
+            }
+          ],
+          "recording": {
+            "id": "e5577980-c091-4ba8-b789-6b8f3a2264a4",
+            "title": "Czechoslovak Song / Where Is England",
+            "length": 229000
+          }
+        },
+        {
+          "id": "d369f3c3-2bb3-4dfd-8c4f-d638a6afcbe6",
+          "number": "12",
+          "position": 12,
+          "title": "U.S. North",
+          "length": 633000,
+          "artist-credit": [
+            {
+              "name": "Mick Jones",
+              "joinphrase": " & ",
+              "artist": {
+                "id": "01f8343c-06e2-4f05-a137-f8ea7efa85c4",
+                "name": "Mick Jones",
+                "sort-name": "Jones, Mick"
+              }
+            },
+            {
+              "name": "Joe Strummer",
+              "joinphrase": "",
+              "artist": {
+                "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+                "name": "Joe Strummer",
+                "sort-name": "Strummer, Joe"
+              }
+            }
+          ],
+          "recording": {
+            "id": "61c303e6-471c-452e-baf5-118b5190da16",
+            "title": "U.S. North",
+            "length": 632867
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -3,10 +3,14 @@ import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { jsonResponse } from '../../__tests__/helpers.js'
 import { lookupAcoustID } from '../acoustid.js'
-import { lookupRecording, fetchReleaseTracklist, type MBRecording, type MBRelease } from '../musicbrainz.js'
+import { MusicBrainzClient, type MBRecording, type MBRelease } from '../../musicbrainz/client.js'
 import {
   fileIdentifiers, findLibraryDuplicate, rankAcoustIDMatches, chooseReleaseForFile, identifierMismatch, releaseFromTracklist, reviewReason,
 } from '../process.js'
+
+const client = new MusicBrainzClient({ minGapMs: 0 })
+const lookupRecording = (id: string) => client.getRecording(id)
+const fetchReleaseTracklist = (id: string) => client.getRelease(id)
 
 let originalFetch: typeof globalThis.fetch
 let responses: Record<string, unknown> = {}

@@ -1,8 +1,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { findExactReleaseCandidate, findConfidentReleaseCandidate, explainReleaseRejection, explainExactRejection, preserveMorePreciseDate, groupByAlbum } from '../refetchAlbums.js'
-import { lookupReleasesTextWithRetry } from '../musicbrainz.js'
-import type { MBReleaseCandidate } from '../musicbrainz.js'
+import type { MBReleaseCandidate } from '../../musicbrainz/client.js'
 
 function candidate(overrides: Partial<MBReleaseCandidate> = {}): MBReleaseCandidate {
   return {
@@ -52,36 +51,7 @@ describe('album refetch candidate selection', () => {
   })
 })
 
-describe('album refetch search retries', () => {
-  for (const scenario of [
-    { name: 'succeeds on the final retry', statuses: [503, 503, 503, 200], delays: [1000, 3000, 5000], error: undefined },
-    { name: 'skips after three retries', statuses: [503, 503, 503, 503], delays: [1000, 3000, 5000], error: /MusicBrainz search HTTP 503/ },
-    { name: 'stops retrying after success', statuses: [503, 200], delays: [1000], error: undefined },
-    { name: 'does not retry other HTTP errors', statuses: [404], delays: [], error: /MusicBrainz search HTTP 404/ },
-  ]) {
-    test(scenario.name, async t => {
-      const delays: number[] = []
-      const order: string[] = []
-      t.mock.method(globalThis, 'setTimeout', ((callback: () => void, delay: number) => {
-        delays.push(delay)
-        queueMicrotask(callback)
-        return 0
-      }) as typeof setTimeout)
-      let calls = 0
-      t.mock.method(globalThis, 'fetch', async () => {
-        order.push('fetch')
-        const status = scenario.statuses[calls++]
-        return status === 200 ? Response.json({ releases: [] }) : new Response(null, { status })
-      })
-      const search = () => lookupReleasesTextWithRetry('Artist', 'Album', undefined, 100, async () => { order.push('limit') })
-      if (scenario.error) await assert.rejects(search, scenario.error)
-      else assert.deepEqual(await search(), [])
-      assert.equal(calls, scenario.statuses.length)
-      assert.deepEqual(delays, scenario.delays)
-      assert.deepEqual(order, Array.from({ length: calls }, () => ['limit', 'fetch']).flat())
-    })
-  }
-})
+// Search retries on 503 are tested with the client (musicbrainz/__tests__/client.test.ts).
 
 describe('album refetch date precision', () => {
   test('does not replace a full existing date with a year-only MusicBrainz date', () => {
