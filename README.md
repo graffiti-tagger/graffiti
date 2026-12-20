@@ -143,6 +143,12 @@ Under **Settings** you can:
 
 Settings (tag policies, tool paths, library and inbox paths) are stored in `config.json` in the `/config` volume and are editable through the UI. The library index (SQLite) lives in the `/data` volume. Environment variables `GT_LIBRARY_PATH` and `GT_INBOX_PATH` set the initial path defaults. `PUID`/`PGID` (and optional `UMASK`) make the app run as that user/group so files written to `/music` and `/inbox` have the right ownership for other services; `/config` and `/data` are chowned to match on start.
 
+### How files are written
+
+Graffiti never edits an audio file in place. Every tag or art change is written to a new file next to the original, checked, and then renamed over it, so a crash or full disk can't leave a half-written file. The file is also locked while it is written, so two changes to the same file can't collide.
+
+If your library holds hard links to files elsewhere (for example a download folder you keep seeding), an edit replaces only the library's copy. The other link keeps the original, unchanged file, so seeding keeps working; the two copies then use their own disk space.
+
 ---
 
 ## HTTP API (scripting and automation)
