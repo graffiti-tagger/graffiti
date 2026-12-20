@@ -5,8 +5,9 @@ import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from
 import { formatKeysOf, getMappingRows, keyTablesFromRows, mergedInto } from './tagMappings.js'
 import { ensureEventTable } from './eventLog.js'
 import { withProbe, type ProbeId, type ProbeRecord } from './pipeline/integrityChecks.js'
-import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumCheckFailsSql, albumIdentity, albumCheckSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthPolicy, type IssueKind } from './pipeline/health.js'
+import { ALBUM_ARTIST_SQL, ALBUM_CHECK_COLUMNS, ALBUM_TITLE_SQL, albumCheckFailsSql, albumIdentity, albumCheckSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthContext, type HealthPolicy, type IssueKind } from './pipeline/health.js'
 import { DUPLICATE_TRACKS, duplicateKeys, duplicateSets } from './pipeline/duplicates.js'
+import { albumSqlContext, ensureHealthIgnores, loadHealthIgnores, moveTrackIgnores, trackIgnores } from './healthIgnores.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -100,6 +101,7 @@ function migrate(db: Database.Database): void {
   `)
   // Additive migrations for existing databases
   ensureEventTable(db)
+  ensureHealthIgnores(db)
   try { db.exec(`ALTER TABLE tracks ADD COLUMN file_birthtime INTEGER`) } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE tracks ADD COLUMN health_score INTEGER`) } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE tracks ADD COLUMN has_cover_art INTEGER`) } catch { /* already exists */ }
@@ -321,6 +323,7 @@ export function getTagsJsonByPaths(db: Database.Database, paths: string[]): Map<
 export function moveTrackSideRows(db: Database.Database, from: string, to: string): void {
   db.prepare('UPDATE OR REPLACE track_tag_prefs SET path = ? WHERE path = ?').run(to, from)
   db.prepare('UPDATE acoustid_submission_queue SET path = ? WHERE path = ?').run(to, from)
+  moveTrackIgnores(db, from, to)
 }
 
 export function getTagPrefs(db: Database.Database, paths: string[]): Map<string, Set<string>> {
@@ -803,8 +806,14 @@ export function healthAlbumRows(db: Database.Database, paths: string[]): TrackRo
   return [...albums.values()].map(row => of.all(row.albumartist ?? row.artist ?? 'Unknown Artist', row.album ?? 'Unknown Album') as TrackRow[])
 }
 
-// Albums with issues under the health policy, grouped as albumIdentity groups them
-function unhealthyAlbumsSql(policy: HealthPolicy): string {
+// Albums with issues under the health policy, grouped as albumIdentity groups
+// them. With withIgnored, also the albums with an ignore on them or on one of
+// their tracks, so ignored issues can be shown.
+function unhealthyAlbumsSql(ctx: HealthContext, withIgnored = false): string {
+  const ignored = withIgnored
+    ? ` OR ${ALBUM_ARTIST_SQL} || char(0) || ${ALBUM_TITLE_SQL} IN (SELECT target FROM health_ignores WHERE scope = 'album')
+      OR MAX(path IN (SELECT target FROM health_ignores WHERE scope = 'track'))`
+    : ''
   return `
     SELECT
       ${ALBUM_ARTIST_SQL} AS albumartist,
@@ -814,19 +823,25 @@ function unhealthyAlbumsSql(policy: HealthPolicy): string {
       MIN(health_score) AS health_score,
       COUNT(*) AS n_tracks,
       SUM(CASE WHEN has_cover_art = 1 THEN 1 ELSE 0 END) AS tracks_with_art,
-      ${albumCheckSql(policy).map((c, i) => `${c.sql} AS album_check_${i}`).join(',\n      ') || '0 AS album_check_none'}
+      ${albumCheckSql(ctx).map((c, i) => `${c.sql} AS album_check_${i}`).join(',\n      ') || '0 AS album_check_none'}
     FROM tracks
     GROUP BY ${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}
-    HAVING ${albumHasIssuesSql(policy)}`
+    HAVING ${albumHasIssuesSql(ctx)}${ignored}`
 }
 
-/** Albums with issues, lowest health first, with a count per failing check. */
-export function getUnhealthyAlbums(db: Database.Database, policy: HealthPolicy): UnhealthyAlbum[] {
-  const albumChecks = albumCheckSql(policy).map(c => c.id)
-  const albums = db.prepare(`${unhealthyAlbumsSql(policy)} ORDER BY health_score ASC`).all() as Array<Omit<UnhealthyAlbum, 'issues'> & Record<string, unknown>>
+/**
+ * Albums with issues, lowest health first, with a count per failing check.
+ * Ignored issues are not counted; with withIgnored, albums whose issues are
+ * all ignored are listed too.
+ */
+export function getUnhealthyAlbums(db: Database.Database, policy: HealthPolicy, withIgnored = false): UnhealthyAlbum[] {
+  const ctx = albumSqlContext(db, policy)
+  const ignores = loadHealthIgnores(db)
+  const albumChecks = albumCheckSql(ctx).map(c => c.id)
+  const albums = db.prepare(`${unhealthyAlbumsSql(ctx, withIgnored)} ORDER BY health_score ASC`).all() as Array<Omit<UnhealthyAlbum, 'issues'> & Record<string, unknown>>
   const tracks = db.prepare(`
     SELECT t.*, ${ALBUM_ARTIST_SQL} AS group_artist, ${ALBUM_TITLE_SQL} AS group_album FROM tracks AS t
-    WHERE (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(policy)}))
+    WHERE (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(ctx, withIgnored)}))
   `).all() as Array<TrackRow & { group_artist: string; group_album: string }>
   const counts = new Map<string, Map<string, { kind: IssueKind; count: number }>>()
   const keyOf = (artist: string, album: string) => `${artist}\u0000${album}`
@@ -834,7 +849,7 @@ export function getUnhealthyAlbums(db: Database.Database, policy: HealthPolicy):
     const k = keyOf(t.group_artist, t.group_album)
     if (!counts.has(k)) counts.set(k, new Map())
     const album = counts.get(k)!
-    for (const issue of storedTrackHealth(t, policy).issues) {
+    for (const issue of storedTrackHealth(t, policy, ignores.tracks.get(t.path)).issues) {
       const c = album.get(issue.key) ?? { kind: issue.kind, count: 0 }
       c.count++
       album.set(issue.key, c)
@@ -1136,7 +1151,7 @@ function sqlBuilder() {
 type SqlBuilder = ReturnType<typeof sqlBuilder>
 
 /** The SQL for one condition, or null when it keeps every track (a blank needle). */
-function conditionSql(b: SqlBuilder, c: TrackCondition, policy?: HealthPolicy): string | null {
+function conditionSql(b: SqlBuilder, c: TrackCondition, ctx?: HealthContext): string | null {
   const value = c.value ?? ''
   switch (c.op) {
     case 'contains':
@@ -1156,8 +1171,8 @@ function conditionSql(b: SqlBuilder, c: TrackCondition, policy?: HealthPolicy): 
     case 'unhealthy': {
       // What Health counts as not passing (getHealthSummary): a checked track
       // below full health, or in an album whose album checks fail
-      const albumFails = policy
-        ? ` OR (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT ${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL} FROM tracks GROUP BY 1, 2 HAVING ${albumCheckFailsSql(policy)})`
+      const albumFails = ctx
+        ? ` OR (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT ${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL} FROM tracks GROUP BY 1, 2 HAVING ${albumCheckFailsSql(ctx)})`
         : ''
       return `(health_score IS NOT NULL AND (health_score < 100${albumFails}))`
     }
@@ -1181,8 +1196,9 @@ export function queryTracks(db: Database.Database, query: TrackQuery): TrackQuer
   const { params, param, textOf, foldedOf } = b
 
   const where: string[] = []
+  const ctx = query.policy ? albumSqlContext(db, query.policy) : undefined
   for (const c of query.conditions ?? []) {
-    const sql = conditionSql(b, c, query.policy)
+    const sql = conditionSql(b, c, ctx)
     if (sql) where.push(sql)
   }
   if (query.search) {
@@ -1302,6 +1318,10 @@ export interface LibraryStats {
   unhealthyAlbums: Array<{ albumartist: string; album: string; path: string; avgHealth: number; paths: string[] }>
 }
 
+// What the album checks read, apart from path and album (library_stats has
+// its own path, and the album tag as album_tag)
+const STATS_CHECK_COLUMNS = ALBUM_CHECK_COLUMNS.filter(c => c !== 'path' && c !== 'album')
+
 // trackToApiRow's values, with the Dashboard's album artist and album keys,
 // and each track's place in library order. Sorting into library order is the
 // slow part, so it is done once, into a temp table the queries below read.
@@ -1309,7 +1329,8 @@ const STATS_TABLE = `
   CREATE TEMP TABLE library_stats (
     pos INTEGER PRIMARY KEY, path TEXT, fmt TEXT, who TEXT, album TEXT, secs INTEGER, bytes INTEGER,
     genre TEXT, date TEXT, first_seen INTEGER, health_score INTEGER,
-    album_tag TEXT, album_gain TEXT, dup_number_key TEXT, dup_name_key TEXT, dup_audio_key TEXT
+    album_tag TEXT, health_artist TEXT, health_album TEXT,
+    ${STATS_CHECK_COLUMNS.map(c => `${c} TEXT`).join(', ')}
   );
   INSERT INTO library_stats
   SELECT ROW_NUMBER() OVER (ORDER BY ${LIBRARY_ORDER}),
@@ -1324,7 +1345,8 @@ const STATS_TABLE = `
       ELSE CAST(duration AS INTEGER) * 60
     END,
     COALESCE(file_size, 0), COALESCE(genre, ''), COALESCE(date, ''),
-    first_seen, health_score, album, album_gain, dup_number_key, dup_name_key, dup_audio_key
+    first_seen, health_score, album, ${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL},
+    ${STATS_CHECK_COLUMNS.join(', ')}
   FROM tracks;
   CREATE INDEX temp.library_stats_album ON library_stats (who, album, pos);`
 
@@ -1394,7 +1416,7 @@ function libraryStats(db: Database.Database, libraryPath: string, policy: Health
   const unhealthy = all<{ albumartist: string; album: string; path: string; avgHealth: number }>(`
     SELECT a.who AS albumartist, a.album, f.path, CAST(a.total * 1.0 / a.checked AS INTEGER) AS avgHealth FROM (
       SELECT who, album, MIN(pos) AS first, SUM(health_score) AS total, COUNT(health_score) AS checked,
-        ${albumHasIssuesSql(policy, 'album_tag')} AS below
+        ${albumHasIssuesSql(albumSqlContext(db, policy), { album: 'album_tag', identity_artist: 'health_artist', identity_album: 'health_album' })} AS below
       FROM library_stats GROUP BY who, album
     ) AS a JOIN library_stats AS f ON f.pos = a.first
     WHERE a.below
@@ -1412,14 +1434,15 @@ function libraryStats(db: Database.Database, libraryPath: string, policy: Health
  * The tracks of the albums in getUnhealthyAlbums, in library order, with the
  * album artist and album they are listed under there.
  */
-export function getUnhealthyAlbumTracks(db: Database.Database, policy: HealthPolicy): Array<{ path: string; albumartist: string; album: string }> {
+export function getUnhealthyAlbumTracks(db: Database.Database, policy: HealthPolicy, withIgnored = false): Array<{ path: string; albumartist: string; album: string }> {
+  const ctx = albumSqlContext(db, policy)
   return db.prepare(`
     SELECT path,
       ${ALBUM_ARTIST_SQL} AS albumartist,
       ${ALBUM_TITLE_SQL} AS album
     FROM tracks
     WHERE (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL})
-      IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(policy)}))
+      IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(ctx, withIgnored)}))
     ORDER BY ${LIBRARY_ORDER}`).all() as Array<{ path: string; albumartist: string; album: string }>
 }
 
@@ -1439,11 +1462,12 @@ export interface HealthSummary {
 
 /** The Health page's headline numbers. */
 export function getHealthSummary(db: Database.Database, policy: HealthPolicy): HealthSummary {
+  const ctx = albumSqlContext(db, policy)
   const row = db.prepare(`
     WITH albums AS (
       SELECT ${ALBUM_ARTIST_SQL} AS aa, ${ALBUM_TITLE_SQL} AS al,
-        ${albumCheckFailsSql(policy)} AS album_fails,
-        ${albumHasIssuesSql(policy)} AS has_issues
+        ${albumCheckFailsSql(ctx)} AS album_fails,
+        ${albumHasIssuesSql(ctx)} AS has_issues
       FROM tracks GROUP BY aa, al
     )
     SELECT
@@ -1476,9 +1500,11 @@ export interface IssueAlbums {
  * Most albums first, then most tracks.
  */
 export function getHealthIssueAlbums(db: Database.Database, policy: HealthPolicy): IssueAlbums[] {
+  const ctx = albumSqlContext(db, policy)
+  const ignores = loadHealthIgnores(db)
   const rows = db.prepare(`
     SELECT t.*, ${ALBUM_ARTIST_SQL} AS group_artist, ${ALBUM_TITLE_SQL} AS group_album FROM tracks AS t
-    WHERE (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(policy)}))
+    WHERE (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(ctx)}))
   `).all() as Array<TrackRow & { group_artist: string; group_album: string }>
   const albums = new Map<string, TrackRow[]>()
   for (const r of rows) {
@@ -1489,7 +1515,7 @@ export function getHealthIssueAlbums(db: Database.Database, policy: HealthPolicy
   }
   const totals = new Map<string, IssueAlbums>()
   for (const tracks of albums.values()) {
-    for (const issue of healthIssues(tracks, policy).issues) {
+    for (const issue of healthIssues(tracks, policy, ignores).issues) {
       const t = totals.get(issue.key) ?? { key: issue.key, kind: issue.kind, ...issueLabel(issue), albums: 0, tracks: 0 }
       t.albums += 1
       t.tracks += issue.missing
@@ -1525,7 +1551,7 @@ export function saveProbeResult(db: Database.Database, filePath: string, probe: 
   const row = getTrackByPath(db, filePath)
   if (!row) return false
   const integrity = withProbe(row.integrity_json, probe, record)
-  const score = storedTrackHealth({ ...row, integrity_json: integrity }, policy).score
+  const score = storedTrackHealth({ ...row, integrity_json: integrity }, policy, trackIgnores(db, filePath)).score
   db.prepare('UPDATE tracks SET integrity_json = ?, health_score = ? WHERE path = ?').run(integrity, score, filePath)
   return true
 }

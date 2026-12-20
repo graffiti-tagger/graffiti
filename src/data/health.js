@@ -20,12 +20,14 @@ const albumKey = a => `${a.albumartist ?? ''}\u0000${a.album ?? ''}`
 /**
  * The headline and the albums with issues. A track is complete when it
  * passes every check: its health score is 100 and no album check fails on
- * its album. Tracks not scored yet are left out of both counts.
+ * its album. Tracks not scored yet are left out of both counts. Ignored
+ * issues count as passing; with showIgnored, the albums with ignored issues
+ * are listed too.
  */
-export async function fetchHealthSummary(getJSON) {
+export async function fetchHealthSummary(getJSON, { showIgnored = false } = {}) {
   const [counts, albumData] = await Promise.all([
     getJSON('/api/library/health-summary'),
-    getJSON('/api/library/albums?unhealthy=1&paths=1'),
+    getJSON(`/api/library/albums?unhealthy=1&paths=1${showIgnored ? '&ignored=1' : ''}`),
   ])
   const tracks = counts.checked ?? 0
   const complete = counts.passing ?? 0
@@ -38,15 +40,49 @@ export async function fetchHealthSummary(getJSON) {
     score: a.health_score,
     paths: a.paths ?? [],
   }))
-  return { tracks, complete, percent: healthPercent(complete, tracks), albumsWithIssues: albums.length, albums }
+  return { tracks, complete, percent: healthPercent(complete, tracks), albumsWithIssues: counts.albumsWithIssues ?? albums.length, albums }
 }
 
-/** The issues of a set of tracks: [{ key, missing, total, label? }], most missing first. */
-export async function fetchAlbumIssues(sendJSON, paths) {
-  const data = await sendJSON('/api/library/health-issues', 'POST', { paths })
+/**
+ * The issues of a set of tracks: [{ key, missing, total, label? }], most
+ * missing first. With showIgnored, then the ignored ones, marked ignored
+ * and with the reasons given and when (since, Unix seconds).
+ */
+export async function fetchAlbumIssues(sendJSON, paths, { showIgnored = false } = {}) {
+  const data = await sendJSON('/api/library/health-issues', 'POST', showIgnored ? { paths, ignored: true } : { paths })
   if (!Array.isArray(data?.issues)) throw new Error('Unexpected response from /api/library/health-issues')
-  return data.issues
+  return showIgnored ? [...data.issues, ...(data.ignored ?? []).map(i => ({ ...i, ignored: true }))] : data.issues
 }
+
+/** Ignores an issue where it occurs on these tracks (an album check: on their album). reason is optional. */
+export function ignoreIssue(sendJSON, paths, key, reason) {
+  return sendJSON('/api/library/health-ignores', 'POST', { paths, key, reason: reason?.trim() || null })
+}
+
+/** Un-ignores an issue on these tracks (or their album): it counts again. */
+export function unignoreIssue(sendJSON, paths, key) {
+  return sendJSON('/api/library/health-ignores/remove', 'POST', { paths, key })
+}
+
+/** The issues that count: not the ignored ones. */
+export const countedIssues = issues => (issues ?? []).filter(i => !i.ignored)
+
+/**
+ * The albums to list: an album whose issues have loaded and are none (its
+ * ignore no longer applies, or it was fixed) is left out.
+ */
+export function albumsWithIssues(albums, issuesByAlbum) {
+  return albums.filter(a => {
+    const issues = issuesByAlbum.get(a.key)
+    return !Array.isArray(issues) || issues.length > 0
+  })
+}
+
+const IGNORED_STORE = 'gt:health:showIgnored'
+
+/** Whether ignored issues are shown, as last chosen; off by default. */
+export const loadShowIgnored = storage => storage.getItem(IGNORED_STORE) === '1'
+export const saveShowIgnored = (storage, on) => storage.setItem(IGNORED_STORE, on ? '1' : '0')
 
 /**
  * The integrity hits of a set of tracks, by file: [{ path, key, detail, severity }].
@@ -79,7 +115,7 @@ export function issueLabel(issue, tagByKey = {}) {
 export function issueTotals(issuesByAlbum) {
   const totals = new Map()
   for (const issues of issuesByAlbum.values()) {
-    for (const issue of issues) {
+    for (const issue of countedIssues(issues)) {
       const t = totals.get(issue.key) ?? { key: issue.key, label: issue.label, tracks: 0, albums: 0 }
       t.tracks += issue.missing
       t.albums += 1
@@ -115,7 +151,7 @@ export async function mapLimit(items, limit, fn) {
  */
 export function albumsWorstFirst(albums, issuesByAlbum) {
   const score = a => (typeof a.score === 'number' ? a.score : Infinity)
-  const count = a => issuesByAlbum.get(a.key)?.length ?? 0
+  const count = a => countedIssues(issuesByAlbum.get(a.key)).length
   return albums.map((a, i) => ({ a, i }))
     .sort((x, y) => score(x.a) - score(y.a) || count(y.a) - count(x.a) || x.i - y.i)
     .map(x => x.a)

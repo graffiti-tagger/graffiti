@@ -93,8 +93,9 @@ test('album gain values compare as numbers; a missing value differs from a prese
   const t = (album_gain: string | null, album: string | null = 'Al') => ({ album, album_gain })
   assert.deepEqual(albumIssues([t('-7.50 dB'), t('-7.50 dB')], p), [])
   assert.deepEqual(albumIssues([t(null), t(null)], p), [])
-  assert.deepEqual(albumIssues([t('-7.50 dB'), t('-6.00 dB')], p), [{ kind: 'album_gain_differs', key: 'album_gain_differs' }])
-  assert.deepEqual(albumIssues([t('-7.50 dB'), t(null)], p), [{ kind: 'album_gain_differs', key: 'album_gain_differs' }])
+  const keys = (issues: Array<{ kind: string; key: string }>) => issues.map(({ kind, key }) => ({ kind, key }))
+  assert.deepEqual(keys(albumIssues([t('-7.50 dB'), t('-6.00 dB')], p)), [{ kind: 'album_gain_differs', key: 'album_gain_differs' }])
+  assert.deepEqual(keys(albumIssues([t('-7.50 dB'), t(null)], p)), [{ kind: 'album_gain_differs', key: 'album_gain_differs' }])
   // Loose tracks with no album tag are not an album
   assert.deepEqual(albumIssues([t('-7.50 dB', null), t('-6.00 dB', null)], p), [])
   // Off
@@ -112,6 +113,7 @@ test('healthIssues lists each failing check with its kind, album checks counting
   ]
   assert.deepEqual(healthIssues(rows, policy()), {
     total: 3,
+    ignored: [],
     issues: [
       { key: 'album_gain_differs', kind: 'album_gain_differs', missing: 3, total: 3 },
       { key: 'title', kind: 'missing_tag', missing: 1, total: 3 },

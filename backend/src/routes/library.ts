@@ -18,7 +18,9 @@ import { refreshFolderCovers } from '../scanner.js'
 import type { startScan } from '../jobKinds.js'
 import type { CoreDeps } from './types.js'
 import { conflictReply, isRunning } from './sse.js'
-import { noBodyIsEmpty, object, digits, optionalPathList, pathList, pathString, MAX_PATHS } from './schemas.js'
+import { noBodyIsEmpty, object, digits, optionalPathList, pathList, pathString, requiredString, MAX_PATHS } from './schemas.js'
+import { ignoreIssue, ignoreNotes, unignoreIssue } from '../pipeline/ignoreIssues.js'
+import { loadHealthIgnores } from '../healthIgnores.js'
 
 export interface LibraryRouteDeps extends CoreDeps {
   startScan: typeof startScan
@@ -228,15 +230,17 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   app.get('/api/library/health-checks', async () => healthCheckDefinitions())
 
   // Only the unhealthy rollup exists; the UI never asks for a full album list.
-  // paths=1 adds each album's tracks, in library order.
-  app.get<{ Querystring: { unhealthy: '1'; paths?: '1' } }>('/api/library/albums', {
-    schema: { querystring: object({ unhealthy: { type: 'string', const: '1' }, paths: { type: 'string', const: '1' } }, ['unhealthy']) },
+  // paths=1 adds each album's tracks, in library order. ignored=1 adds the
+  // albums with ignored issues (an album whose issues are all ignored passes).
+  app.get<{ Querystring: { unhealthy: '1'; paths?: '1'; ignored?: '1' } }>('/api/library/albums', {
+    schema: { querystring: object({ unhealthy: { type: 'string', const: '1' }, paths: { type: 'string', const: '1' }, ignored: { type: 'string', const: '1' } }, ['unhealthy']) },
   }, async req => {
     const policy = healthPolicy(await deps.config())
-    const rows = getUnhealthyAlbums(deps.db(), policy)
+    const withIgnored = req.query.ignored === '1'
+    const rows = getUnhealthyAlbums(deps.db(), policy, withIgnored)
     if (!req.query.paths) return { albums: rows, total: rows.length }
     const paths = new Map<string, string[]>()
-    for (const t of getUnhealthyAlbumTracks(deps.db(), policy)) {
+    for (const t of getUnhealthyAlbumTracks(deps.db(), policy, withIgnored)) {
       const key = `${t.albumartist}\u0000${t.album}`
       paths.set(key, [...(paths.get(key) ?? []), t.path])
     }
@@ -346,7 +350,8 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     const rows = getAllTracks(db)
     const stmt = db.prepare('UPDATE tracks SET health_score = ? WHERE path = ?')
     const update = db.transaction(() => {
-      for (const row of rows) stmt.run(storedTrackHealth(row, ts).score, row.path)
+      const ignores = loadHealthIgnores(db)
+      for (const row of rows) stmt.run(storedTrackHealth(row, ts, ignores.tracks.get(row.path)).score, row.path)
       return rows.length
     })
     const updated = update()
@@ -359,16 +364,19 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   // fail it, a label, its fix (healthFixes.ts) and a hint; the issues
   // grouped by fix; and each track's integrity hits. Read
   // from the index only, so not confined to the library folder.
-  app.post<{ Body: { paths: string[] } }>('/api/library/health-issues', {
-    schema: { body: object({ paths: optionalPathList }, ['paths']) },
+  // Ignored issues are left out; ignored: true lists them apart, with the
+  // reasons given and when they were first ignored.
+  app.post<{ Body: { paths: string[]; ignored?: boolean } }>('/api/library/health-issues', {
+    schema: { body: object({ paths: optionalPathList, ignored: { type: 'boolean' } }, ['paths']) },
   }, async req => {
     const config = await deps.config()
     const db = deps.db()
     const rows = req.body.paths.flatMap(p => getTrackByPath(db, p) ?? [])
     const policy = healthPolicy(config)
-    const { issues, total } = healthIssues(rows, policy)
+    const ignores = loadHealthIgnores(db)
+    const { issues, ignored, total } = healthIssues(rows, policy, ignores)
     // Integrity hits by track, with what is wrong: the file is the thing to fix
-    const tracks = rows.flatMap(row => storedTrackHealth(row, policy).issues
+    const tracks = rows.flatMap(row => storedTrackHealth(row, policy, ignores.tracks.get(row.path)).issues
       .filter(i => i.detail !== undefined)
       .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), detail: i.detail, actions: issueActions(i) })))
     // The art step needs a release ID for the Cover Art Archive
@@ -387,8 +395,21 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
       fixes: fixGroups(issues, { hasReleaseId }),
       hasReleaseId,
       tracks,
+      ...(req.body.ignored ? { ignored: ignoredIssues(ignored, ignoreNotes(db, rows.map(r => r.path))) } : {}),
     }
   })
+
+  // Ignore a health issue where it occurs on these tracks: an album check on
+  // their albums, any other check on each track that fails it. It stops
+  // counting until it is un-ignored or its facts change. reason is optional.
+  const ignoreBody = object({ paths: pathList, key: requiredString, reason: { type: ['string', 'null'], maxLength: 500 } }, ['paths', 'key'])
+  app.post<{ Body: { paths: string[]; key: string; reason?: string | null } }>('/api/library/health-ignores', {
+    schema: { body: ignoreBody },
+  }, async req => ignoreIssue(deps.db(), healthPolicy(await deps.config()), req.body))
+
+  app.post<{ Body: { paths: string[]; key: string } }>('/api/library/health-ignores/remove', {
+    schema: { body: object({ paths: pathList, key: requiredString }, ['paths', 'key']) },
+  }, async req => unignoreIssue(deps.db(), healthPolicy(await deps.config()), req.body))
 
   // The duplicates fix: the copies of each duplicated track in the albums of
   // these tracks, side by side (format, audio, size, integrity, the tags that
@@ -453,4 +474,9 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     }
     return { deleted, errors }
   })
+}
+
+/** Ignored issue counts as the Health page shows them: labelled, with the reasons and date. */
+function ignoredIssues(counts: ReturnType<typeof healthIssues>['ignored'], notes: ReturnType<typeof ignoreNotes>) {
+  return counts.map(i => ({ ...i, ...issueLabel(i), ignored: true, reasons: notes.get(i.key)?.reasons ?? [], since: notes.get(i.key)?.since ?? null }))
 }

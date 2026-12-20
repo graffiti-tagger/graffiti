@@ -15,6 +15,7 @@ import { BusyOverlay, JobBar } from './JobProgress.jsx'
 import { replayGainTag } from './replayGainJob.js'
 import { useJobBusy } from '../hooks/useJobs.js'
 import { useReveal } from '../lib/reveal.js'
+import IgnoreIssue from './IgnoreIssue.jsx'
 
 // Apply tags to a library file via PUT /api/tags
 async function applyLibraryTags(filePath, tags) {
@@ -60,7 +61,7 @@ function FileHit({ hit }) {
 }
 
 // One fix: the issues it addresses, what it does, and its buttons
-function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActions }) {
+function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActions, paths, onIgnored }) {
   const info = FIX_INFO[group.fix] ?? { title: group.fix, text: '' }
   const buttons = groupButtons(group)
   return (
@@ -74,6 +75,7 @@ function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActi
               <span style={{ color: issue.severity === 'info' ? 'var(--ink-3)' : issue.missing === issue.total ? 'var(--pink)' : 'var(--yellow)', fontSize: 10 }}>●</span>
               <span style={{ color: 'var(--ink-2)', fontWeight: 600 }}><IssueName issue={issue} /></span>
               {issue.missing != null && <span className="mono" style={{ fontSize: 10, color: 'var(--ink-4)' }}>{issue.missing}{issue.total > 1 ? `/${issue.total}` : ''}</span>}
+              <IgnoreIssue compact paths={paths} issue={issue} name={issue.label ?? issue.key} onChanged={onIgnored} />
               {issue.hint && <span style={{ color: 'var(--ink-3)', flexBasis: '100%', paddingLeft: 18 }}>{issue.hint}</span>}
             </li>
           )
@@ -201,7 +203,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
           {data.fixes.map(group => (
             <FixGroup key={group.fix} group={group} issues={issues} busy={busy === group.fix || (group.fix === 'replaygain' && rgElsewhere)} job={busy === group.fix ? busyJob : null} done={done[group.fix]}
               hits={group.fix === 'file' ? data.tracks.filter(t => group.keys.includes(t.key)) : []}
-              disabledActions={disabledActions} onAction={onAction} />
+              disabledActions={disabledActions} onAction={onAction} paths={paths} onIgnored={changed} />
           ))}
         </>
       )}

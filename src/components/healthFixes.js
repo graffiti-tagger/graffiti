@@ -54,8 +54,9 @@ const FILE_ROW_ACTIONS = new Set(['spectrogram'])
 /** The group's buttons, the main one first. */
 export const groupButtons = group => (group?.actions ?? []).filter(a => !FILE_ROW_ACTIONS.has(a))
 
-// Info hits are shown but not scored, so they don't decide the fix
-const scored = issues => (issues ?? []).filter(i => i.severity !== 'info')
+// Info hits are shown but not scored, and ignored issues don't count, so
+// neither decides the fix
+const scored = issues => (issues ?? []).filter(i => i.severity !== 'info' && !i.ignored)
 
 /**
  * The fix to run straight away when every scored issue has it, as the Library
@@ -78,7 +79,7 @@ export function fixButtonLabel(issues, running = false) {
 }
 
 /** Whether a MusicBrainz lookup can fix any of these issues. */
-export const musicBrainzCanFix = issues => (issues ?? []).some(i => i.fix === 'musicbrainz')
+export const musicBrainzCanFix = issues => (issues ?? []).some(i => i.fix === 'musicbrainz' && !i.ignored)
 
 /** The tags a release lookup writes when it is only to find the release for the Cover Art Archive. */
 export const RELEASE_ID_KEYS = ['musicbrainz_releaseid', 'musicbrainz_releasegroupid', 'musicbrainz_albumartistid']

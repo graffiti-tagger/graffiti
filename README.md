@@ -130,6 +130,8 @@ The dry run lists proposed moves and totals without changing files or the databa
 
 The **Dashboard** surfaces albums with incomplete or inconsistent metadata. Each flagged item shows what's wrong and offers a quick-fix action. **Fix all** runs the fix flow across every flagged album in one batch. More serious issues link through to the full review flow.
 
+Any issue can be ignored, with an optional reason: **Ignore…** on the issue in the Health list, the album drawer or the Fix dialog. An ignored issue counts as passing everywhere (scores, the Health percentage and badge, the Dashboard, the Library and the Grid's "Fails a health check"). It is hidden unless **Show ignored issues** is on, where it can be un-ignored. An ignore holds while the issue's facts stay the same: if they change (another track is now the copy, say), the issue shows again. Ignores survive rescans and follow a track when it moves.
+
 ### Settings
 
 Under **Settings** you can:
