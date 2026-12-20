@@ -1,10 +1,8 @@
 import React from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar } from '../components/shell.jsx'
-import FixDialog from '../components/FixDialog.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { getJSON, errorMessage } from '../lib/api.js'
-import { pressable } from '../lib/a11y.js'
 
 function splitArtists(albumartist) {
   if (!albumartist) return [albumartist]
@@ -119,8 +117,6 @@ export default function DashboardView({ onAddMusic }) {
   const [libraryPath, setLibraryPath] = React.useState('')
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState(null)
-  const [fixState, setFixState] = React.useState(null)
-  const [fixAllError, setFixAllError] = React.useState(null)
 
   // Totals, top lists and the worst albums, summed up by the server
   const load = React.useCallback(() => {
@@ -137,14 +133,6 @@ export default function DashboardView({ onAddMusic }) {
   }, [])
 
   React.useEffect(() => { load() }, [load])
-
-  // "Fix all" covers every album below 100%, not only the ten listed
-  const fixAll = () => {
-    setFixAllError(null)
-    getJSON('/api/library/albums/paths?unhealthy=1')
-      .then(({ paths }) => { if (paths.length) setFixState({ paths, scope: 'album', albumName: `${stats.unhealthyAlbumCount} albums` }) })
-      .catch(e => setFixAllError(errorMessage(e)))
-  }
 
   const bgUrls = stats?.artPaths.map(path => `/api/art?path=${encodeURIComponent(path)}`) ?? []
   const maxArtistSecs = stats?.topArtists[0]?.secs || 1
@@ -405,58 +393,17 @@ export default function DashboardView({ onAddMusic }) {
                 </div>
               </div>
 
-              {/* Library Health */}
+              {/* Health lives on its own page; this links there */}
               <div className="panel">
                 <div className="panel-hd">
                   <span className="title">Library Health</span>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: stats.unhealthyAlbumCount > 0 ? 'var(--yellow)' : 'var(--green)' }}>
-                      {stats.unhealthyAlbumCount > 0 ? `${stats.unhealthyAlbumCount} album${stats.unhealthyAlbumCount !== 1 ? 's' : ''} need attention` : 'All good'}
-                    </span>
-                    {fixAllError && <span role="alert" style={{ fontSize: 10, color: 'var(--pink)' }}>{fixAllError}</span>}
-                    {stats.unhealthyAlbumCount > 0 && (
-                      <button
-                        className="btn primary sm"
-                        onClick={fixAll}
-                      >Fix all</button>
-                    )}
-                  </span>
+                  <Link to="/health" className="btn sm">Open Health</Link>
                 </div>
-                {stats.unhealthyAlbumCount === 0 ? (
-                  <div style={{ padding: '20px 14px', fontSize: 12, color: 'var(--ink-3)', fontFamily: 'var(--f-mono)' }}>
-                    ✓ All albums at 100% health
-                  </div>
-                ) : (
-                  <div>
-                    {stats.unhealthyAlbums.map((a, i) => {
-                      const color = a.avgHealth >= 90 ? 'var(--green)' : a.avgHealth >= 60 ? 'var(--yellow)' : 'var(--pink)'
-                      const albumPaths = a.paths
-                      return (
-                        <div
-                          key={i}
-                          {...pressable(() => setFixState({ paths: albumPaths, scope: 'album', albumName: a.album }), { disabled: albumPaths.length === 0 })}
-                          style={{
-                            display: 'flex', alignItems: 'center', gap: 10,
-                            padding: '8px 14px',
-                            borderBottom: i < stats.unhealthyAlbums.length - 1 ? '1px solid var(--line-soft)' : 'none',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <ArtImg path={a.path} album={a.album} size={36} />
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.album || 'Unknown Album'}</div>
-                            <div style={{ fontSize: 10, color: 'var(--ink-4)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.albumartist}</div>
-                          </div>
-                          <span style={{
-                            fontFamily: 'var(--f-mono)', fontSize: 13, fontWeight: 700,
-                            color,
-                            width: 44, textAlign: 'right', flexShrink: 0,
-                          }}>{a.avgHealth}%</span>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
+                <div style={{ padding: '16px 14px', fontSize: 13, color: stats.unhealthyAlbumCount > 0 ? 'var(--yellow)' : 'var(--green)' }}>
+                  {stats.unhealthyAlbumCount > 0
+                    ? `${stats.unhealthyAlbumCount} album${stats.unhealthyAlbumCount !== 1 ? 's' : ''} need attention`
+                    : 'All albums pass every mandatory check'}
+                </div>
               </div>
 
             </div>
@@ -485,14 +432,6 @@ export default function DashboardView({ onAddMusic }) {
         right={libraryPath || ''}
       />
 
-      {fixState && (
-        <FixDialog
-          paths={fixState.paths}
-          scope={fixState.scope}
-          albumName={fixState.albumName}
-          onClose={() => setFixState(null)}
-        />
-      )}
     </div>
   )
 }

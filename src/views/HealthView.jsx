@@ -1,0 +1,362 @@
+import React from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { TopNav, StatusBar } from '../components/shell.jsx'
+import FixDialog from '../components/FixDialog.jsx'
+import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
+import HealthTools from '../components/HealthTools.jsx'
+import { useIsMobile } from '../hooks/useBreakpoint.js'
+import { useEventMarker } from '../hooks/useEventMarker.js'
+import { TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
+import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
+import {
+  fetchHealthSummary, fetchAlbumIssues, issueLabel, issueTotals, albumsWithIssue, mapLimit,
+} from '../data/health.js'
+
+// One place for library health: the headline, the albums with issues (and
+// one album's detail), the library-wide tools, and a link to the event log.
+// Issues are shown by kind (issueLabel), whatever checks the server runs.
+
+const label = issue => issueLabel(issue, TAG_BY_KEY)
+
+const AlbumArt = ({ path, size }) => {
+  const [failed, setFailed] = React.useState(false)
+  const box = { width: size, height: size, flex: 'none', background: 'var(--bg-3)', border: '1px solid var(--line)' }
+  if (!path || failed) return <div aria-hidden="true" style={box} />
+  return <img src={`/api/art?path=${encodeURIComponent(path)}`} alt="" onError={() => setFailed(true)} style={{ ...box, objectFit: 'cover' }} />
+}
+
+const IssueChip = ({ issue }) => (
+  <span style={{ display: 'inline-flex', gap: 5, padding: '1px 8px', border: '1px solid var(--yellow)', color: 'var(--yellow)', fontSize: 12, whiteSpace: 'nowrap' }}>
+    {label(issue)} <span className="mono" style={{ fontSize: 11 }}>{issue.missing}/{issue.total}</span>
+  </span>
+)
+
+const Chips = ({ issues }) => issues === undefined
+  ? <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>Loading…</span>
+  : issues === null
+    ? <span style={{ fontSize: 11, color: 'var(--pink)' }}>Could not load issues</span>
+    : <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>{issues.map(i => <IssueChip key={i.key} issue={i} />)}</div>
+
+const albumTitle = a => a.album || 'Unknown Album'
+const albumByline = a => [a.albumartist || 'Unknown Artist', a.year].filter(Boolean).join(' · ')
+
+// The share of tracks that pass every mandatory check
+function Headline({ summary, mandatory, isMobile }) {
+  const navigate = useNavigate()
+  const pct = summary.percent
+  const color = pct === 100 ? 'var(--green)' : 'var(--yellow)'
+  return (
+    <div>
+      <h1 style={{ margin: 0, fontFamily: 'var(--f-display)', fontSize: isMobile ? 26 : 32, lineHeight: 1 }}>HEALTH</h1>
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 14, marginTop: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontFamily: 'var(--f-display)', fontSize: isMobile ? 56 : 76, lineHeight: 0.9, color }}>
+          {pct === null ? '–' : `${pct}%`}
+        </span>
+        <span style={{ fontSize: isMobile ? 14 : 16, color: 'var(--ink-2)', paddingBottom: 4 }}>
+          of tracks pass every mandatory check<br />
+          <span style={{ color: 'var(--ink-3)' }}>
+            {summary.complete} of {summary.tracks} tracks · {summary.albumsWithIssues} album{summary.albumsWithIssues !== 1 ? 's' : ''} need attention
+          </span>
+        </span>
+      </div>
+      <p style={{ fontSize: 13, color: 'var(--ink-3)', margin: '14px 0 0', maxWidth: 640 }}>
+        {mandatory === null ? null : mandatory.length
+          ? <>Mandatory: {mandatory.map(key => label({ key })).join(', ')}. </>
+          : <>Nothing is set to Mandatory, so every track passes. </>}
+        <button type="button" className="text-btn" onClick={() => navigate('/settings', { state: { section: 'tags' } })}
+          style={{ color: 'var(--cyan)', textDecoration: 'underline', fontSize: 13 }}>
+          Change in Settings → Tags
+        </button>
+      </p>
+    </div>
+  )
+}
+
+// Issues across the albums; picking one filters the album list
+function IssuesByKind({ totals, pick, onPick, loading }) {
+  const max = Math.max(1, ...totals.map(t => t.tracks))
+  return (
+    <div className="panel">
+      <div className="panel-hd">
+        <span className="title">Issues</span>
+        <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>{loading ? 'Counting…' : 'Pick one to filter the albums'}</span>
+      </div>
+      {totals.length === 0 && !loading && (
+        <div style={{ padding: '14px', fontSize: 12, color: 'var(--green)' }}>No issues.</div>
+      )}
+      {totals.map(t => (
+        <button key={t.key} type="button" aria-pressed={pick === t.key} onClick={() => onPick(pick === t.key ? null : t.key)}
+          style={{
+            width: '100%', display: 'grid', gridTemplateColumns: 'minmax(90px, 1fr) 1fr auto', alignItems: 'center', gap: 12,
+            padding: '8px 14px', minHeight: 36, border: 0, borderBottom: '1px solid var(--line-soft)', textAlign: 'left', cursor: 'pointer',
+            background: pick === t.key ? 'color-mix(in oklch, var(--yellow) 14%, transparent)' : 'transparent', color: 'var(--ink)', font: 'inherit',
+          }}>
+          <span style={{ fontSize: 13, fontWeight: 600 }}>{label(t)}</span>
+          <span aria-hidden="true" style={{ height: 8, background: 'var(--bg-3)' }}>
+            <span style={{ display: 'block', height: '100%', width: `${(t.tracks / max) * 100}%`, background: 'var(--yellow)' }} />
+          </span>
+          <span className="mono" style={{ fontSize: 12, color: 'var(--ink-3)', whiteSpace: 'nowrap' }}>
+            {t.tracks} track{t.tracks !== 1 ? 's' : ''} · {t.albums} album{t.albums !== 1 ? 's' : ''}
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// One album: its issues, and the ways to fix them
+function AlbumDetail({ album, issues, isMobile, covered, onClose, onFix, onRefetch }) {
+  const closeRef = React.useRef(null)
+  // Escape closes, unless a dialog opened from here (Fix, Refetch) is on top
+  const escape = React.useRef(null)
+  escape.current = () => { if (!covered) onClose() }
+  React.useEffect(() => {
+    const previous = document.activeElement
+    closeRef.current?.focus()
+    const onKey = e => { if (e.key === 'Escape') escape.current() }
+    window.addEventListener('keydown', onKey)
+    return () => { window.removeEventListener('keydown', onKey); previous?.focus?.() }
+  }, [])
+  const libraryLink = `/tree?${new URLSearchParams({ artist: album.albumartist ?? '', album: album.album ?? '' })}`
+  return (
+    <div className="dialog-backdrop" style={{ zIndex: 100, justifyContent: 'flex-end', alignItems: 'stretch', padding: 0 }} onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-labelledby="health-album-title" onClick={e => e.stopPropagation()} style={{
+        position: 'relative', width: isMobile ? '100%' : 'min(720px, 55vw)', height: '100%', display: 'flex', flexDirection: 'column',
+        background: 'var(--bg-1)', borderLeft: '1.5px solid var(--line)', overflow: 'auto',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16, padding: isMobile ? 14 : 24, borderBottom: '1.5px solid var(--line)' }}>
+          <AlbumArt path={album.paths[0]} size={isMobile ? 64 : 110} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <h2 id="health-album-title" style={{ margin: 0, fontFamily: 'var(--f-display)', fontSize: isMobile ? 18 : 24, overflowWrap: 'anywhere' }}>{albumTitle(album)}</h2>
+            <div style={{ fontSize: 13, color: 'var(--ink-3)', marginTop: 4 }}>{albumByline(album)} · {album.tracks} track{album.tracks !== 1 ? 's' : ''}</div>
+          </div>
+          <button ref={closeRef} type="button" className="btn ghost" aria-label="Close" onClick={onClose}>✕</button>
+        </div>
+        <div style={{ padding: isMobile ? 14 : 24, display: 'flex', flexDirection: 'column', gap: 22 }}>
+          <section>
+            <h3 className="label" style={{ margin: '0 0 8px' }}>Issues</h3>
+            {issues === undefined && <div style={{ fontSize: 12, color: 'var(--ink-4)' }}>Loading…</div>}
+            {issues === null && <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>Could not load this album's issues.</div>}
+            {issues && issues.length === 0 && <div style={{ fontSize: 12, color: 'var(--green)' }}>No issues left.</div>}
+            {issues && issues.length > 0 && (
+              <ul style={{ listStyle: 'none', margin: 0, padding: 0, border: '1.5px solid var(--line)' }}>
+                {issues.map(i => (
+                  <li key={i.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', fontSize: 13 }}>
+                    <span style={{ fontWeight: 600 }}>{label(i)}</span>
+                    <span style={{ color: 'var(--yellow)' }}>{i.missing} of {i.total} track{i.total !== 1 ? 's' : ''}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+          <section>
+            <h3 className="label" style={{ margin: '0 0 8px' }}>Fix</h3>
+            <p style={{ fontSize: 13, color: 'var(--ink-2)', margin: '0 0 12px', lineHeight: 1.5 }}>
+              Fix analyses this album and proposes values for what is missing; you choose what to write.
+              Refetch looks the whole album up on MusicBrainz again and shows every change before it is written.
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="btn primary" disabled={!album.paths.length} onClick={onFix}>Fix…</button>
+              <button type="button" className="btn" disabled={!album.paths.length} onClick={onRefetch}>Refetch…</button>
+              <Link to={libraryLink} className="btn ghost">Open in Library</Link>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function AlbumList({ albums, issuesByAlbum, isMobile, onOpen, onFix }) {
+  if (isMobile) {
+    return (
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+        {albums.map(a => (
+          <li key={a.key} style={{ padding: '12px 14px', borderBottom: '1px solid var(--line-soft)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <AlbumArt path={a.paths[0]} size={52} />
+              <button type="button" className="text-btn" onClick={() => onOpen(a)} style={{ display: 'block', flex: 1, minWidth: 0, textAlign: 'left', color: 'var(--ink)' }}>
+                <div style={{ fontSize: 14, fontWeight: 600, overflowWrap: 'anywhere' }}>{albumTitle(a)}</div>
+                <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{albumByline(a)} · {a.tracks} track{a.tracks !== 1 ? 's' : ''}</div>
+              </button>
+              <button type="button" className="btn sm" disabled={!a.paths.length} onClick={() => onFix(a)} aria-label={`Fix ${albumTitle(a)}`}>Fix…</button>
+            </div>
+            <Chips issues={issuesByAlbum.get(a.key)} />
+          </li>
+        ))}
+      </ul>
+    )
+  }
+  return (
+    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+      <thead>
+        <tr style={{ textAlign: 'left', color: 'var(--ink-3)', fontSize: 11 }}>
+          <th scope="col" style={{ padding: '8px 12px', fontWeight: 600 }}>Album</th>
+          <th scope="col" style={{ padding: '8px 12px', fontWeight: 600 }}>Issues</th>
+          <th scope="col" style={{ padding: '8px 12px', fontWeight: 600 }}>Tracks</th>
+          <th scope="col" style={{ padding: '8px 12px' }}><span className="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {albums.map(a => (
+          <tr key={a.key} style={{ borderTop: '1px solid var(--line-soft)' }}>
+            <td style={{ padding: '8px 12px' }}>
+              <button type="button" className="text-btn" onClick={() => onOpen(a)} style={{ display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', color: 'var(--ink)' }}>
+                <AlbumArt path={a.paths[0]} size={48} />
+                <span style={{ minWidth: 0 }}>
+                  <span style={{ display: 'block', fontSize: 14, fontWeight: 600 }}>{albumTitle(a)}</span>
+                  <span style={{ display: 'block', fontSize: 12, color: 'var(--ink-3)' }}>{albumByline(a)}</span>
+                </span>
+              </button>
+            </td>
+            <td style={{ padding: '8px 12px' }}><Chips issues={issuesByAlbum.get(a.key)} /></td>
+            <td className="mono" style={{ padding: '8px 12px', color: 'var(--ink-3)' }}>{a.tracks}</td>
+            <td style={{ padding: '8px 12px', textAlign: 'right' }}>
+              <button type="button" className="btn sm" disabled={!a.paths.length} onClick={() => onFix(a)} aria-label={`Fix ${albumTitle(a)}`}>Fix…</button>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+// New warnings and errors in the event log; the log lives under Settings
+function EventsLink({ isMobile }) {
+  const tone = useEventMarker()
+  const text = tone === 'error' ? 'New errors in the event log' : tone === 'warn' ? 'New warnings in the event log' : 'No new warnings in the event log'
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', fontSize: 12,
+      border: '1.5px solid var(--line)', background: 'var(--bg-1)', marginTop: isMobile ? 0 : 14,
+    }}>
+      <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', flex: 'none', background: tone === 'error' ? 'var(--pink)' : tone === 'warn' ? 'var(--yellow)' : 'var(--green)' }} />
+      <span style={{ flex: 1, color: tone ? 'var(--ink)' : 'var(--ink-3)' }}>{text}</span>
+      <Link to="/events" state={{ from: 'health' }} className="btn sm">Events</Link>
+    </div>
+  )
+}
+
+export default function HealthView({ onAddMusic }) {
+  useTagSchemaVersion()
+  const isMobile = useIsMobile()
+  const [summary, setSummary] = React.useState(null)
+  const [loadError, setLoadError] = React.useState(null)
+  const [issuesByAlbum, setIssuesByAlbum] = React.useState(() => new Map())
+  const [counting, setCounting] = React.useState(false)
+  const [tagSettings, setTagSettings] = React.useState(null)
+  const [pick, setPick] = React.useState(null)
+  const [openKey, setOpenKey] = React.useState(null)
+  const [fixAlbum, setFixAlbum] = React.useState(null)
+  const [refetchAlbum, setRefetchAlbum] = React.useState(null)
+  const loadId = React.useRef(0)
+
+  const load = React.useCallback(async () => {
+    const id = ++loadId.current
+    setLoadError(null)
+    try {
+      const s = await fetchHealthSummary(getJSON)
+      if (id !== loadId.current) return
+      setSummary(s)
+      // Each album's issues, a few requests at a time; the list fills in as they come
+      setCounting(true)
+      const keys = new Set(s.albums.map(a => a.key))
+      setIssuesByAlbum(prev => new Map([...prev].filter(([k]) => keys.has(k))))
+      await mapLimit(s.albums, 4, async a => {
+        const issues = await fetchAlbumIssues(sendJSON, a.paths).catch(() => null)
+        if (id === loadId.current) setIssuesByAlbum(prev => new Map(prev).set(a.key, issues))
+      })
+      if (id === loadId.current) setCounting(false)
+    } catch (e) {
+      if (id === loadId.current) { setLoadError(errorMessage(e)); setCounting(false) }
+    }
+  }, [])
+
+  React.useEffect(() => {
+    load()
+    getJSON('/api/settings').then(c => setTagSettings(c?.tagSettings ?? {})).catch(() => setTagSettings({}))
+    window.addEventListener('gt:library-refresh', load)
+    return () => window.removeEventListener('gt:library-refresh', load)
+  }, [load])
+
+  const mandatory = tagSettings && Object.entries(tagSettings).filter(([, v]) => v === 'mandatory').map(([k]) => k)
+  const ignoredCount = tagSettings && Object.values(tagSettings).filter(v => v === 'ignored').length
+  const totals = issueTotals(issuesByAlbum)
+  const albums = summary ? albumsWithIssue(summary.albums, issuesByAlbum, pick) : []
+  const openAlbum = summary?.albums.find(a => a.key === openKey) ?? null
+  const unhealthyPaths = summary ? summary.albums.flatMap(a => a.paths) : []
+  const pad = isMobile ? 14 : 28
+
+  const albumsPanel = summary && (
+    <div className="panel" style={{ minWidth: 0 }}>
+      <div className="panel-hd">
+        <span className="title">Albums with issues</span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--ink-4)' }}>
+          {pick ? `${label({ key: pick, label: totals.find(t => t.key === pick)?.label })}: ${albums.length}` : `${summary.albumsWithIssues}`}
+          {pick && <button type="button" className="btn ghost sm" onClick={() => setPick(null)}>Show all</button>}
+        </span>
+      </div>
+      {summary.albums.length === 0
+        ? <div style={{ padding: 14, fontSize: 12, color: 'var(--green)' }}>Every album passes.</div>
+        : <AlbumList albums={albums} issuesByAlbum={issuesByAlbum} isMobile={isMobile}
+            onOpen={a => setOpenKey(a.key)} onFix={a => setFixAlbum(a)} />}
+    </div>
+  )
+
+  const tools = summary && (
+    <aside aria-labelledby="health-tools" style={{ minWidth: 0 }}>
+      <div className="panel">
+        <div className="panel-hd"><span className="title" id="health-tools">Tools</span></div>
+        <HealthTools unhealthyPaths={unhealthyPaths} albumsWithIssues={summary.albumsWithIssues} ignoredCount={ignoredCount} onChanged={load} />
+      </div>
+      {!isMobile && <EventsLink isMobile={isMobile} />}
+    </aside>
+  )
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: 'var(--bg-0)' }}>
+      <TopNav active="health" onAddMusic={onAddMusic} />
+      <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
+        {loadError && (
+          <div role="alert" style={{ padding: 40, textAlign: 'center', color: 'var(--ink-3)' }}>
+            <div style={{ fontFamily: 'var(--f-display)', fontSize: 24, marginBottom: 12, color: 'var(--pink)' }}>COULD NOT LOAD HEALTH</div>
+            <div style={{ fontSize: 13, marginBottom: 20 }}>{loadError}</div>
+            <button className="btn primary" onClick={load}>Retry</button>
+          </div>
+        )}
+        {!summary && !loadError && <div style={{ padding: pad, color: 'var(--ink-3)', fontSize: 13 }}>Loading…</div>}
+        {summary && (
+          <div style={{ padding: pad, display: 'flex', flexDirection: 'column', gap: isMobile ? 16 : 24, maxWidth: 1500 }}>
+            {isMobile && <EventsLink isMobile />}
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'minmax(0, 1fr) minmax(320px, 440px)', gap: isMobile ? 16 : 28, alignItems: 'start' }}>
+              <Headline summary={summary} mandatory={mandatory} isMobile={isMobile} />
+              <IssuesByKind totals={totals} pick={pick} onPick={setPick} loading={counting} />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'minmax(0, 1fr) 340px', gap: isMobile ? 16 : 24, alignItems: 'start' }}>
+              {albumsPanel}
+              {tools}
+            </div>
+          </div>
+        )}
+      </div>
+      <StatusBar
+        left={summary ? `${summary.complete} / ${summary.tracks} tracks complete` : 'Health'}
+        right={summary ? `${summary.albumsWithIssues} album${summary.albumsWithIssues !== 1 ? 's' : ''} with issues` : ''}
+      />
+
+      {openAlbum && (
+        <AlbumDetail album={openAlbum} issues={issuesByAlbum.get(openAlbum.key)} isMobile={isMobile}
+          covered={Boolean(fixAlbum || refetchAlbum)}
+          onClose={() => setOpenKey(null)}
+          onFix={() => setFixAlbum(openAlbum)}
+          onRefetch={() => setRefetchAlbum(openAlbum)} />
+      )}
+      {fixAlbum && (
+        <FixDialog paths={fixAlbum.paths} scope="album" albumName={albumTitle(fixAlbum)} onClose={() => { setFixAlbum(null); load() }} />
+      )}
+      {refetchAlbum && (
+        <BatchRefetchDialog paths={refetchAlbum.paths} onClose={() => setRefetchAlbum(null)} onComplete={load} />
+      )}
+    </div>
+  )
+}
