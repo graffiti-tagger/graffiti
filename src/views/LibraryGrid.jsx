@@ -382,12 +382,9 @@ const LibraryGrid = ({ onAddMusic }) => {
         }}>{rgRunning ? 'Scanning…' : '♪ ReplayGain (selected)'}</button>}
         {!unhealthyOnly && <button className="btn primary sm" onClick={async () => {
           try {
-            const [albumResponse, trackResponse] = await Promise.all([fetch('/api/library/albums?unhealthy=1'), fetch('/api/library/tracks')])
-            if (!albumResponse.ok || !trackResponse.ok) throw new Error('Unable to load unhealthy albums')
-            const albums = (await albumResponse.json()).albums ?? []
-            const tracks = (await trackResponse.json()).tracks ?? []
-            const keys = new Set(albums.map(a => `${a.albumartist || ''}\u0000${a.album || ''}`))
-            const paths = tracks.filter(t => keys.has(`${t.albumartist || t.artist || ''}\u0000${t.album || 'Unknown Album'}`)).map(t => t.path).filter(Boolean)
+            const response = await fetch('/api/library/albums/paths?unhealthy=1')
+            if (!response.ok) throw new Error('Unable to load unhealthy albums')
+            const paths = (await response.json()).paths ?? []
             if (paths.length) setBatchPaths(paths)
           } catch (e) { console.error(e); toast(e.message, { tone: 'error' }) }
         }}>↻ Refetch unhealthy</button>}

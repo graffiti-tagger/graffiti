@@ -122,12 +122,17 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
     try {
     const completedRepresentatives = statusEntries.filter(([, s]) => isResolved(s.status)).map(([path]) => path)
     if (!completedRepresentatives.length) return run(paths)
-    const response = await fetch('/api/library/tracks')
+    // The album and release of only the tracks in this run
+    const response = await fetch('/api/library/track-albums', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths: [...new Set([...paths, ...completedRepresentatives])] }),
+    })
     if (!response.ok) throw new Error('Could not load tracks for checkpoint resume')
-    const tracks = (await response.json()).tracks ?? []
-    const completedTracks = completedRepresentatives.map(path => tracks.find(t => t.path === path)).filter(Boolean)
+    const tracks = new Map(((await response.json()).tracks ?? []).map(t => [t.path, t]))
+    const completedTracks = completedRepresentatives.map(path => tracks.get(path)).filter(Boolean)
     const remaining = paths.filter(path => {
-      const track = tracks.find(t => t.path === path)
+      const track = tracks.get(path)
       if (!track) return true
       return !completedTracks.some(done => {
         const doneRelease = done.musicbrainz_releaseid || done.release_id

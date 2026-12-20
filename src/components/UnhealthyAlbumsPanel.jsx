@@ -6,25 +6,18 @@ const albumKey = album => `${album.albumartist || ''}\u0000${album.album || ''}`
 
 export default function UnhealthyAlbumsPanel() {
   const [albums, setAlbums] = React.useState([])
-  const [tracks, setTracks] = React.useState([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState(null)
   const [dialogPaths, setDialogPaths] = React.useState(null)
 
   const refresh = React.useCallback(() => {
     setLoading(true)
-    Promise.all([
-      fetch('/api/library/albums?unhealthy=1').then(r => {
-        if (!r.ok) throw new Error(`Albums request failed (${r.status})`)
-        return r.json()
-      }),
-      fetch('/api/library/tracks').then(r => {
-        if (!r.ok) throw new Error(`Tracks request failed (${r.status})`)
-        return r.json()
-      }),
-    ]).then(([albumData, trackData]) => {
+    // Each album with its tracks' paths, in library order
+    fetch('/api/library/albums?unhealthy=1&paths=1').then(r => {
+      if (!r.ok) throw new Error(`Albums request failed (${r.status})`)
+      return r.json()
+    }).then(albumData => {
       setAlbums(albumData.albums ?? [])
-      setTracks(trackData.tracks ?? [])
       setError(null)
     }).catch(e => setError(e.message)).finally(() => setLoading(false))
   }, [])
@@ -36,11 +29,6 @@ export default function UnhealthyAlbumsPanel() {
     return () => window.removeEventListener('gt:library-refresh', listener)
   }, [refresh])
 
-
-  const pathsFor = album => tracks.filter(t =>
-    (t.albumartist || t.artist || 'Unknown Artist') === (album.albumartist || 'Unknown Artist') &&
-    (t.album || 'Unknown Album') === (album.album || 'Unknown Album')
-  ).map(t => t.path).filter(Boolean)
 
   return (
     <>
@@ -58,7 +46,7 @@ export default function UnhealthyAlbumsPanel() {
           </thead>
           <tbody>
             {albums.map((album, i) => {
-              const paths = pathsFor(album)
+              const paths = album.paths ?? []
               const missing = [
                 album.missing_cover > 0 && `cover ${album.missing_cover}`,
                 album.missing_duration > 0 && `duration ${album.missing_duration}`,

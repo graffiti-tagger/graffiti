@@ -1097,3 +1097,171 @@ export function queryTracks(db: Database.Database, query: TrackQuery): TrackQuer
     .all(JSON.stringify(ids)) as TrackRow[]).map(r => [r.id, r]))
   return { rows: ids.map(id => trackToApiRow(byId.get(id)!)), total: keys.length }
 }
+
+// --- Track aggregates (Dashboard, unhealthy albums, batch refetch resume) ---
+//
+// The Dashboard used to download every track and add them up in the browser.
+// These give it the same numbers from SQL. Albums and artists are grouped as
+// it grouped them: by album artist, else artist (blank counts as missing),
+// and album.
+
+export interface LibraryStats {
+  libraryPath: string
+  tracks: number
+  artists: number
+  albums: number
+  /** Durations read as "m:ss" ("1:02:03" reads as 62 minutes, as before). */
+  totalSecs: number
+  totalBytes: number
+  /** Most tracks first. */
+  formats: Array<{ fmt: string; count: number; secs: number; bytes: number }>
+  /** Ten artists with the longest runtime; path is the artist's first track. */
+  topArtists: Array<{ name: string; secs: number; count: number; path: string }>
+  /** Five most common genres. */
+  topGenres: Array<{ genre: string; count: number }>
+  /** Tracks per decade, from years after 1900. */
+  decades: Array<{ decade: number; count: number }>
+  /** Six albums whose earliest file is newest; the fields are of that file. */
+  recentAlbums: Array<{ path: string; albumartist: string; album: string; date: string; file_birthtime: number | null; scanned_at: number }>
+  /** The first FLAC or MP3 track of up to ten albums, for background art. */
+  artPaths: string[]
+  unhealthyAlbumCount: number
+  /** The ten albums with the lowest average health, with their tracks. */
+  unhealthyAlbums: Array<{ albumartist: string; album: string; path: string; avgHealth: number; paths: string[] }>
+}
+
+// trackToApiRow's values, with the Dashboard's album artist and album keys,
+// and each track's place in library order. Sorting into library order is the
+// slow part, so it is done once, into a temp table the queries below read.
+const STATS_TABLE = `
+  CREATE TEMP TABLE library_stats (
+    pos INTEGER PRIMARY KEY, path TEXT, fmt TEXT, who TEXT, album TEXT, secs INTEGER, bytes INTEGER,
+    genre TEXT, date TEXT, file_birthtime INTEGER, scanned_at INTEGER, health_score INTEGER
+  );
+  INSERT INTO library_stats
+  SELECT ROW_NUMBER() OVER (ORDER BY ${LIBRARY_ORDER}),
+    path, upper(format),
+    COALESCE(NULLIF(albumartist, ''), NULLIF(artist, ''), ''),
+    COALESCE(album, ''),
+    CASE
+      WHEN COALESCE(duration, '') = '' THEN 0
+      WHEN instr(duration, ':') > 0 THEN
+        CAST(substr(duration, 1, instr(duration, ':') - 1) AS INTEGER) * 60
+        + CAST(substr(duration, instr(duration, ':') + 1) AS INTEGER)
+      ELSE CAST(duration AS INTEGER) * 60
+    END,
+    COALESCE(file_size, 0), COALESCE(genre, ''), COALESCE(date, ''),
+    file_birthtime, scanned_at, health_score
+  FROM tracks;
+  CREATE INDEX temp.library_stats_album ON library_stats (who, album, pos);`
+
+export function getLibraryStats(db: Database.Database, libraryPath: string): LibraryStats {
+  db.exec('DROP TABLE IF EXISTS temp.library_stats')
+  try {
+    return db.transaction(() => {
+      db.exec(STATS_TABLE)
+      return libraryStats(db, libraryPath)
+    })()
+  } finally {
+    db.exec('DROP TABLE IF EXISTS temp.library_stats')
+  }
+}
+
+// Ties keep library order (pos), as the Dashboard's stable sorts did. A
+// group's first track is the one at its MIN(pos).
+function libraryStats(db: Database.Database, libraryPath: string): LibraryStats {
+  const all = <T>(sql: string, ...params: unknown[]) => db.prepare(sql).all(...params) as T[]
+
+  const totals = all<{ tracks: number; artists: number; albums: number; totalSecs: number; totalBytes: number }>(`
+    SELECT COUNT(*) AS tracks,
+      COUNT(DISTINCT NULLIF(who, '')) AS artists,
+      COUNT(DISTINCT NULLIF(who || '__' || album, '__')) AS albums,
+      COALESCE(SUM(secs), 0) AS totalSecs,
+      COALESCE(SUM(bytes), 0) AS totalBytes
+    FROM library_stats`)[0]
+
+  const formats = all<LibraryStats['formats'][number]>(`
+    SELECT fmt, COUNT(*) AS count, SUM(secs) AS secs, SUM(bytes) AS bytes
+    FROM library_stats GROUP BY fmt ORDER BY count DESC, MIN(pos)`)
+
+  const topArtists = all<LibraryStats['topArtists'][number]>(`
+    SELECT a.who AS name, a.secs, a.count, f.path FROM (
+      SELECT who, SUM(secs) AS secs, COUNT(*) AS count, MIN(pos) AS first
+      FROM library_stats WHERE who <> '' GROUP BY who
+    ) AS a JOIN library_stats AS f ON f.pos = a.first
+    ORDER BY a.secs DESC, a.first LIMIT 10`)
+
+  const topGenres = all<LibraryStats['topGenres'][number]>(`
+    SELECT genre, COUNT(*) AS count
+    FROM library_stats WHERE genre <> '' GROUP BY genre ORDER BY count DESC, MIN(pos) LIMIT 5`)
+
+  // parseInt(date) > 1900; CAST reads the leading number the same way
+  const decades = all<LibraryStats['decades'][number]>(`
+    SELECT CAST(date AS INTEGER) / 10 * 10 AS decade, COUNT(*) AS count
+    FROM library_stats WHERE CAST(date AS INTEGER) > 1900 GROUP BY decade ORDER BY decade`)
+
+  // Each album's earliest file (the first in library order on a tie), newest first
+  const recentAlbums = all<LibraryStats['recentAlbums'][number]>(`
+    SELECT r.path, r.who AS albumartist, r.album, r.date, r.file_birthtime, r.scanned_at FROM (
+      SELECT who, album, MIN(pos) AS first FROM library_stats GROUP BY who, album
+    ) AS a JOIN library_stats AS r ON r.pos = (
+      SELECT pos FROM library_stats AS f WHERE f.who = a.who AND f.album = a.album
+      ORDER BY COALESCE(f.file_birthtime, 0), f.pos LIMIT 1
+    )
+    ORDER BY COALESCE(r.file_birthtime, 0) DESC, a.first LIMIT 6`)
+
+  const artPaths = all<{ path: string }>(`
+    SELECT f.path FROM (
+      SELECT MIN(pos) AS first FROM library_stats WHERE fmt IN ('FLAC', 'MP3') GROUP BY who, album
+    ) AS a JOIN library_stats AS f ON f.pos = a.first
+    ORDER BY a.first LIMIT 10`).map(r => r.path)
+
+  // Average health of the checked tracks, rounded down
+  const unhealthy = all<{ albumartist: string; album: string; path: string; avgHealth: number }>(`
+    SELECT a.who AS albumartist, a.album, f.path, CAST(a.total * 1.0 / a.checked AS INTEGER) AS avgHealth FROM (
+      SELECT who, album, MIN(pos) AS first, SUM(health_score) AS total, COUNT(health_score) AS checked
+      FROM library_stats GROUP BY who, album
+    ) AS a JOIN library_stats AS f ON f.pos = a.first
+    WHERE a.checked > 0 AND avgHealth < 100
+    ORDER BY avgHealth, a.first`)
+  const albumPaths = db.prepare('SELECT path FROM library_stats WHERE who = ? AND album = ? ORDER BY pos').pluck()
+
+  return {
+    libraryPath, ...totals, formats, topArtists, topGenres, decades, recentAlbums, artPaths,
+    unhealthyAlbumCount: unhealthy.length,
+    unhealthyAlbums: unhealthy.slice(0, 10).map(a => ({ ...a, paths: albumPaths.all(a.albumartist, a.album) as string[] })),
+  }
+}
+
+/**
+ * The tracks of the albums in getUnhealthyAlbums, in library order, with the
+ * album artist and album they are listed under there.
+ */
+export function getUnhealthyAlbumTracks(db: Database.Database): Array<{ path: string; albumartist: string; album: string }> {
+  return db.prepare(`
+    SELECT path,
+      COALESCE(albumartist, artist, 'Unknown Artist') AS albumartist,
+      COALESCE(album, 'Unknown Album') AS album
+    FROM tracks
+    WHERE (COALESCE(albumartist, artist, 'Unknown Artist'), COALESCE(album, 'Unknown Album'))
+      IN (SELECT albumartist, album FROM v_albums_below_full_health)
+    ORDER BY ${LIBRARY_ORDER}`).all() as Array<{ path: string; albumartist: string; album: string }>
+}
+
+/**
+ * The album fields of these tracks as trackToApiRow gives them, in the order
+ * asked; paths not in the index are left out.
+ */
+export function getTrackAlbums(db: Database.Database, paths: string[]): Array<Record<string, unknown>> {
+  const rows = db.prepare('SELECT * FROM tracks WHERE path IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify(paths)) as TrackRow[]
+  const byPath = new Map(rows.map(r => [r.path, r]))
+  return paths.flatMap(p => {
+    const row = byPath.get(p)
+    if (!row) return []
+    const api = trackToApiRow(row)
+    const out: Record<string, unknown> = { path: p, albumartist: api.albumartist, artist: api.artist, album: api.album }
+    for (const key of ['musicbrainz_releaseid', 'release_id']) if (api[key] !== undefined) out[key] = api[key]
+    return [out]
+  })
+}
