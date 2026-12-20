@@ -1,0 +1,222 @@
+// Where each tag is stored in MP3 (ID3v2) and M4A (MP4 atoms) files. The
+// mapping follows MusicBrainz Picard (picard/formats/id3.py and mp4.py), which
+// the main players and taggers also follow.
+// Only these places are read and written. Tags stored elsewhere under the same
+// name (TXXX:LYRICS, ----:com.apple.iTunes:LYRICS, as older Graffiti versions
+// wrote them) are not read, and are left in the file.
+import { createRequire } from 'module'
+
+// --- ID3 ---
+
+export type Id3Spec =
+  | { kind: 'text'; id: string }                         // a text frame
+  | { kind: 'number'; id: 'TRCK' | 'TPOS'; part: 0 | 1 } // "n/total"
+  | { kind: 'date' }                                     // TDRC, plus TYER for ID3v2.3 readers
+  | { kind: 'comment' }                                  // COMM, empty description
+  | { kind: 'lyrics' }                                   // USLT, empty description
+  | { kind: 'txxx'; desc: string }                       // TXXX, description matched in any case
+  | { kind: 'ufid'; owner: string }                      // UFID
+  | { kind: 'people'; id: 'TIPL' | 'TMCL'; role?: string } // role/name pairs
+
+export const MB_UFID_OWNER = 'http://musicbrainz.org'
+
+const ID3: Record<string, Id3Spec> = {
+  title:          { kind: 'text', id: 'TIT2' },
+  artist:         { kind: 'text', id: 'TPE1' },
+  albumartist:    { kind: 'text', id: 'TPE2' },
+  album:          { kind: 'text', id: 'TALB' },
+  tracknumber:    { kind: 'number', id: 'TRCK', part: 0 },
+  tracktotal:     { kind: 'number', id: 'TRCK', part: 1 },
+  discnumber:     { kind: 'number', id: 'TPOS', part: 0 },
+  disctotal:      { kind: 'number', id: 'TPOS', part: 1 },
+  date:           { kind: 'date' },
+  genre:          { kind: 'text', id: 'TCON' },
+  composer:       { kind: 'text', id: 'TCOM' },
+  lyricist:       { kind: 'text', id: 'TEXT' },
+  conductor:      { kind: 'text', id: 'TPE3' },
+  remixedby:      { kind: 'text', id: 'TPE4' },
+  performer:      { kind: 'people', id: 'TMCL' },
+  producer:       { kind: 'people', id: 'TIPL', role: 'producer' },
+  engineer:       { kind: 'people', id: 'TIPL', role: 'engineer' },
+  mixer:          { kind: 'people', id: 'TIPL', role: 'mix' },
+  comment:        { kind: 'comment' },
+  lyrics:         { kind: 'lyrics' },
+  grouping:       { kind: 'text', id: 'TIT1' },
+  bpm:            { kind: 'text', id: 'TBPM' },
+  key:            { kind: 'text', id: 'TKEY' },
+  mood:           { kind: 'text', id: 'TMOO' },
+  label:          { kind: 'text', id: 'TPUB' },
+  media:          { kind: 'text', id: 'TMED' },
+  isrc:           { kind: 'text', id: 'TSRC' },
+  copyright:      { kind: 'text', id: 'TCOP' },
+  compilation:    { kind: 'text', id: 'TCMP' },
+  encoder:        { kind: 'text', id: 'TSSE' },
+  originalalbum:  { kind: 'text', id: 'TOAL' },
+  originalartist: { kind: 'text', id: 'TOPE' },
+  catalognumber:  { kind: 'txxx', desc: 'CATALOGNUMBER' },
+  barcode:        { kind: 'txxx', desc: 'BARCODE' },
+  releasecountry: { kind: 'txxx', desc: 'MusicBrainz Album Release Country' },
+  releasestatus:  { kind: 'txxx', desc: 'MusicBrainz Album Status' },
+  releasetype:    { kind: 'txxx', desc: 'MusicBrainz Album Type' },
+  replaygain_track_gain: { kind: 'txxx', desc: 'REPLAYGAIN_TRACK_GAIN' },
+  replaygain_track_peak: { kind: 'txxx', desc: 'REPLAYGAIN_TRACK_PEAK' },
+  replaygain_album_gain: { kind: 'txxx', desc: 'REPLAYGAIN_ALBUM_GAIN' },
+  replaygain_album_peak: { kind: 'txxx', desc: 'REPLAYGAIN_ALBUM_PEAK' },
+  musicbrainz_recordingid:    { kind: 'ufid', owner: MB_UFID_OWNER },
+  musicbrainz_releaseid:      { kind: 'txxx', desc: 'MusicBrainz Album Id' },
+  musicbrainz_artistid:       { kind: 'txxx', desc: 'MusicBrainz Artist Id' },
+  musicbrainz_albumartistid:  { kind: 'txxx', desc: 'MusicBrainz Album Artist Id' },
+  musicbrainz_releasegroupid: { kind: 'txxx', desc: 'MusicBrainz Release Group Id' },
+  musicbrainz_releasetrackid: { kind: 'txxx', desc: 'MusicBrainz Release Track Id' },
+  acoustid_id:          { kind: 'txxx', desc: 'Acoustid Id' },
+  acoustid_fingerprint: { kind: 'txxx', desc: 'Acoustid Fingerprint' },
+}
+
+// --- MP4 ---
+
+export type Mp4Spec =
+  | { kind: 'atom'; atom: string; flag: string } // set with an AtomicParsley flag
+  | { kind: 'number'; atom: 'trkn' | 'disk'; part: 0 | 1 }
+  | { kind: 'freeform'; name: string }          // ----:com.apple.iTunes:<name>, name matched in any case
+
+const MP4: Record<string, Mp4Spec> = {
+  title:        { kind: 'atom', atom: '©nam', flag: '--title' },
+  artist:       { kind: 'atom', atom: '©ART', flag: '--artist' },
+  albumartist:  { kind: 'atom', atom: 'aART', flag: '--albumArtist' },
+  album:        { kind: 'atom', atom: '©alb', flag: '--album' },
+  tracknumber:  { kind: 'number', atom: 'trkn', part: 0 },
+  tracktotal:   { kind: 'number', atom: 'trkn', part: 1 },
+  discnumber:   { kind: 'number', atom: 'disk', part: 0 },
+  disctotal:    { kind: 'number', atom: 'disk', part: 1 },
+  date:         { kind: 'atom', atom: '©day', flag: '--year' },
+  genre:        { kind: 'atom', atom: '©gen', flag: '--genre' },
+  composer:     { kind: 'atom', atom: '©wrt', flag: '--composer' },
+  comment:      { kind: 'atom', atom: '©cmt', flag: '--comment' },
+  lyrics:       { kind: 'atom', atom: '©lyr', flag: '--lyrics' },
+  grouping:     { kind: 'atom', atom: '©grp', flag: '--grouping' },
+  bpm:          { kind: 'atom', atom: 'tmpo', flag: '--bpm' },
+  copyright:    { kind: 'atom', atom: 'cprt', flag: '--copyright' },
+  compilation:  { kind: 'atom', atom: 'cpil', flag: '--compilation' },
+  encoder:      { kind: 'atom', atom: '©too', flag: '--encodingTool' },
+  lyricist:     { kind: 'freeform', name: 'LYRICIST' },
+  conductor:    { kind: 'freeform', name: 'CONDUCTOR' },
+  remixedby:    { kind: 'freeform', name: 'REMIXER' },
+  producer:     { kind: 'freeform', name: 'PRODUCER' },
+  engineer:     { kind: 'freeform', name: 'ENGINEER' },
+  mixer:        { kind: 'freeform', name: 'MIXER' },
+  key:          { kind: 'freeform', name: 'initialkey' },
+  mood:         { kind: 'freeform', name: 'MOOD' },
+  label:        { kind: 'freeform', name: 'LABEL' },
+  media:        { kind: 'freeform', name: 'MEDIA' },
+  isrc:         { kind: 'freeform', name: 'ISRC' },
+  catalognumber:  { kind: 'freeform', name: 'CATALOGNUMBER' },
+  barcode:        { kind: 'freeform', name: 'BARCODE' },
+  releasecountry: { kind: 'freeform', name: 'MusicBrainz Album Release Country' },
+  releasestatus:  { kind: 'freeform', name: 'MusicBrainz Album Status' },
+  releasetype:    { kind: 'freeform', name: 'MusicBrainz Album Type' },
+  replaygain_track_gain: { kind: 'freeform', name: 'REPLAYGAIN_TRACK_GAIN' },
+  replaygain_track_peak: { kind: 'freeform', name: 'REPLAYGAIN_TRACK_PEAK' },
+  replaygain_album_gain: { kind: 'freeform', name: 'REPLAYGAIN_ALBUM_GAIN' },
+  replaygain_album_peak: { kind: 'freeform', name: 'REPLAYGAIN_ALBUM_PEAK' },
+  musicbrainz_recordingid:    { kind: 'freeform', name: 'MusicBrainz Track Id' },
+  musicbrainz_releaseid:      { kind: 'freeform', name: 'MusicBrainz Album Id' },
+  musicbrainz_artistid:       { kind: 'freeform', name: 'MusicBrainz Artist Id' },
+  musicbrainz_albumartistid:  { kind: 'freeform', name: 'MusicBrainz Album Artist Id' },
+  musicbrainz_releasegroupid: { kind: 'freeform', name: 'MusicBrainz Release Group Id' },
+  musicbrainz_releasetrackid: { kind: 'freeform', name: 'MusicBrainz Release Track Id' },
+  acoustid_id:          { kind: 'freeform', name: 'Acoustid Id' },
+  acoustid_fingerprint: { kind: 'freeform', name: 'Acoustid Fingerprint' },
+}
+
+// Other names for the keys above: Graffiti's logical keys (tagKeys.ts) and
+// Picard's names. Writes under these names go to the same place.
+const ALIASES: Record<string, string> = {
+  rg_track_gain: 'replaygain_track_gain',
+  rg_track_peak: 'replaygain_track_peak',
+  rg_album_gain: 'replaygain_album_gain',
+  rg_album_peak: 'replaygain_album_peak',
+  musicbrainz_albumid: 'musicbrainz_releaseid',
+  // Graffiti's musicbrainz_trackid is the release track ID (see db.ts)
+  musicbrainz_trackid: 'musicbrainz_releasetrackid',
+  totaltracks: 'tracktotal',
+  totaldiscs: 'disctotal',
+  initialkey: 'key',
+  remixer: 'remixedby',
+  encoded_by: 'encoder',
+}
+
+/** The key a tag is read back under, for a key being written. */
+export const canonicalKey = (key: string): string => {
+  const lower = key.toLowerCase()
+  return ALIASES[lower] ?? lower
+}
+
+export const id3Spec = (key: string): Id3Spec | undefined => ID3[canonicalKey(key)]
+export const mp4Spec = (key: string): Mp4Spec | undefined => MP4[canonicalKey(key)]
+export const id3Entries = Object.entries(ID3)
+export const mp4Entries = Object.entries(MP4)
+
+/**
+ * Whether a custom TXXX/freeform tag with this name is an old, non-standard
+ * home of a known key (TXXX:LYRICS, ----:LYRICS...). Those are not read.
+ */
+export const isKnownKey = (name: string, format: 'id3' | 'mp4'): boolean =>
+  (format === 'id3' ? id3Spec(name) : mp4Spec(name)) !== undefined
+
+// --- node-id3 frames ---
+
+// node-id3 0.2.9 drops frames it has no name for when it reads a tag (and so
+// also on every update), and strips the NUL separators out of text frames.
+// Teach it TCMP, and keep the separators of TIPL and TMCL (role/name pairs).
+const require = createRequire(import.meta.url)
+const defs = require('node-id3/src/ID3Definitions.js') as {
+  FRAME_IDENTIFIERS: Record<string, Record<string, string>>
+  FRAME_INTERNAL_IDENTIFIERS: Record<string, Record<string, string>>
+}
+const frames = require('node-id3/src/ID3Frames.js') as Record<string, {
+  create: (...args: unknown[]) => Buffer | null
+  read: (buffer: Buffer, version?: number) => unknown
+}>
+
+defs.FRAME_IDENTIFIERS.v4.compilation = 'TCMP'
+defs.FRAME_INTERNAL_IDENTIFIERS.v4.TCMP = 'compilation'
+
+/** Decodes an ID3 text frame body, keeping NUL separators. */
+export function decodeId3Text(body: Buffer): string {
+  const enc = body[0]
+  const b = body.subarray(1)
+  if (enc === 0) return b.toString('latin1')
+  if (enc === 3) return b.toString('utf8')
+  // UTF-16: every NUL-separated string may start with its own byte order mark
+  const parts: string[] = []
+  let bigEndian = enc === 2
+  for (let i = 0; i < b.length;) {
+    let j = i
+    while (j + 1 < b.length && !(b[j] === 0 && b[j + 1] === 0)) j += 2
+    let part = b.subarray(i, Math.min(j, b.length))
+    if (part[0] === 0xff && part[1] === 0xfe) { bigEndian = false; part = part.subarray(2) }
+    else if (part[0] === 0xfe && part[1] === 0xff) { bigEndian = true; part = part.subarray(2) }
+    parts.push(bigEndian ? Buffer.from(part).swap16().toString('utf16le') : part.toString('utf16le'))
+    i = j + 2
+  }
+  return parts.join('\0')
+}
+
+for (const id of ['TIPL', 'TMCL']) {
+  frames[id] = {
+    create: data => frames.GENERIC_TEXT.create(id, data),
+    read: buffer => decodeId3Text(buffer),
+  }
+}
+
+/** Role/name pairs of a TIPL or TMCL value. */
+export function peoplePairs(value: unknown): Array<[string, string]> {
+  if (typeof value !== 'string') return []
+  const parts = value.split('\0')
+  if (parts.length % 2 === 1 && parts[parts.length - 1] === '') parts.pop()
+  const pairs: Array<[string, string]> = []
+  for (let i = 0; i + 1 < parts.length; i += 2) pairs.push([parts[i], parts[i + 1]])
+  return pairs
+}
+
+export const joinPeople = (pairs: Array<[string, string]>): string => pairs.flat().join('\0')
