@@ -4,7 +4,7 @@ import { processFiles, type ProcessEvent } from './pipeline/process.js'
 import { albumGainGroups, runReplayGain } from './pipeline/replaygain.js'
 import { promoteFiles } from './pipeline/promote.js'
 import { errorDetails, log } from './eventLog.js'
-import { configRoots, isSymlinkedOut, SYMLINK_COPY_ONLY } from './pathGuard.js'
+import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from './pathGuard.js'
 
 export type BatchStage = 'queued' | 'processing' | 'replaygain' | 'promoting' | 'done' | 'error'
 
@@ -105,12 +105,12 @@ async function run(job: BatchJob, paths: string[], config: Config, opts: BatchOp
       toPromote = []
       for (const group of byDir.values()) {
         const mineInGroup = group.filter(p => readySet.has(p))
-        // rsgain writes to every file of the album folder, so not to a folder
-        // holding inbox symlinks to files elsewhere
+        // rsgain writes to every file of the album folder, including ones not
+        // in this job, so not to a folder holding symlinks to files elsewhere
         const linked = []
         for (const p of group) if (await isSymlinkedOut(p, roots)) linked.push(p)
         if (linked.length) {
-          const error = `ReplayGain: not run, the folder has symlinked files (${SYMLINK_COPY_ONLY}): ${linked.map(p => p.replace(/^.*\//, '')).join(', ')}`
+          const error = `ReplayGain: not run, the folder has symlinked files (${SYMLINK_OUTSIDE}): ${linked.map(p => p.replace(/^.*\//, '')).join(', ')}`
           for (const p of mineInGroup) job.failed.push({ path: p, error })
           log.warn('security', error, { path: group[0].replace(/\/[^/]*$/, '') })
           continue

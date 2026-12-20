@@ -31,7 +31,7 @@ test('a file already in a running job is skipped by a second job, not processed 
   assert.deepEqual(third.skipped, [])
 })
 
-test('a symlinked inbox file in a copy batch is reported, not processed or written', async t => {
+test('a symlinked inbox file is reported, not processed or written, even in a copy batch', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'gt-batch-'))
   const outside = await mkdtemp(join(tmpdir(), 'gt-batch-outside-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -52,6 +52,6 @@ test('a symlinked inbox file in a copy batch is reported, not processed or writt
   assert.equal(job.stage, 'done')
   assert.equal(job.promoted, 0)
   assert.equal(job.failed.length, 1)
-  assert.match(job.failed[0].error, /only be imported with Copy/)
+  assert.match(job.failed[0].error, /Symlinks that point outside the library and inbox are not supported/)
   assert.equal(await readFile(target, 'utf8'), 'original bytes')
 })

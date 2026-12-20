@@ -184,8 +184,19 @@ const copiedAside = new Set<string>()
 /** Copies a config.json that cannot be parsed to config.json.corrupt-<timestamp>. */
 async function keepCorruptCopy(p: string, raw: string): Promise<void> {
   if (copiedAside.has(raw)) return
-  const dest = `${p}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
-  await fs.writeFile(dest, raw, { flag: 'wx' })
+  const stamp = `${p}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
+  // Two copies in the same millisecond would share a name: add a counter
+  // rather than fail or overwrite the earlier copy.
+  let dest = stamp
+  for (let n = 1; ; n++) {
+    try {
+      await fs.writeFile(dest, raw, { flag: 'wx' })
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || n > 99) throw error
+      dest = `${stamp}-${n}`
+    }
+  }
   copiedAside.add(raw)
   log.error('config', `config.json could not be parsed; a copy was saved as ${path.basename(dest)}. Default settings are in use until settings are saved; scan, rebuild and organize are disabled unless GT_LIBRARY_PATH sets the library folder.`, { path: p })
 }

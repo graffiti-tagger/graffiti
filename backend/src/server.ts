@@ -21,7 +21,7 @@ import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
 import { toFileKeys, toLogicalTags } from './tagKeys.js'
 import { generateFingerprint } from './fingerprint.js'
-import { isSupportedAudio, SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
+import { SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
 import { runTool, ToolTimeoutError, VERSION_TIMEOUT_MS } from './runTool.js'
 import { fetchWithTimeout, MUSICBRAINZ_TIMEOUT_MS } from './fetchWithTimeout.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, MAX_INGEST_BYTES, type IngestEvent } from './inbox-ingest.js'
@@ -42,7 +42,8 @@ import { startInboxWatcher } from './watcher.js'
 import { applyPuidPgid } from './privileges.js'
 import { log, LOG_LEVELS, setLogLevel, getLogLevel, errorDetails, isLogLevel, queryEvents, eventSources, clearEvents, errorsSince } from './eventLog.js'
 import { folderProblems } from './folderAccess.js'
-import { assertWithinRoots, assertAllWithinRoots, configRoots, PathAccessError, type PathAccess } from './pathGuard.js'
+import { assertWithinRoots, assertAllWithinRoots, configRoots, PathAccessError, SYMLINK_OUTSIDE } from './pathGuard.js'
+import { listInbox, newlySymlinked } from './inboxList.js'
 import { registerSecurity } from './security.js'
 import { redactSettings, settingsFromUpdate, SettingsError } from './settingsApi.js'
 import { HttpError, handleError } from './httpError.js'
@@ -88,18 +89,18 @@ async function start() {
   registerSecurity(app, { onError: handleError })
   await app.register(multipart, { limits: { fileSize: MAX_INGEST_BYTES } })
 
-  // Client-supplied paths must be inside the library, inbox or backup folder,
-  // as configured now. Throws PathAccessError (400/403, handled in security.ts).
-  // guard*: the request writes, moves or deletes. read*: it only reads or
-  // copies, which is also allowed for inbox files that are symlinks to elsewhere.
-  const checkPaths = async (paths: unknown, access: PathAccess) => {
-    const config = await readConfig()
-    await assertAllWithinRoots(paths, configRoots(config), { access, inbox: config.inboxPath })
+  // Client-supplied paths must be inside the library or inbox folder, as
+  // configured now, after following symlinks. Throws PathAccessError (400/403,
+  // handled in security.ts).
+  const guardPaths = async (paths: unknown) => {
+    await assertAllWithinRoots(paths, configRoots(await readConfig()))
   }
-  const guardPath = (...paths: unknown[]) => checkPaths(paths, 'write')
-  const guardPaths = (paths: unknown) => checkPaths(paths, 'write')
-  const readPath = (...paths: unknown[]) => checkPaths(paths, 'read')
-  const readPaths = (paths: unknown) => checkPaths(paths, 'read')
+  const guardPath = (...paths: unknown[]) => guardPaths(paths)
+
+  // Inbox files that are symlinks to elsewhere, found by the inbox listing or the watcher
+  const reportSymlinked = (paths: string[]) => {
+    if (paths.length) log.warn('security', `${paths.length} symlinked file(s) in the inbox were left alone. ${SYMLINK_OUTSIDE}.`, { path: path.dirname(paths[0]), details: { files: paths } })
+  }
 
   if (process.env.NODE_ENV === 'production') {
     const publicDir = path.join(__dirname, '..', 'public')
@@ -249,7 +250,7 @@ async function start() {
   app.get<{ Querystring: { path: string; index?: string } }>('/api/art', async (req, reply) => {
     const { path: filePath, index: indexStr } = req.query
     if (!filePath) return reply.code(400).send({ error: 'path required' })
-    await readPath(filePath)
+    await guardPath(filePath)
 
     const ext = path.extname(filePath).toLowerCase()
     const hasIndex = indexStr !== undefined
@@ -286,7 +287,7 @@ async function start() {
   app.get<{ Querystring: { folder: string; sampleTrack?: string } }>('/api/art/list', async (req, reply) => {
     const { folder, sampleTrack } = req.query
     if (!folder) return reply.code(400).send({ error: 'folder required' })
-    await readPath(folder, ...(sampleTrack ? [sampleTrack] : []))
+    await guardPath(folder, ...(sampleTrack ? [sampleTrack] : []))
 
     const embedded: Array<{
       index: number; mimeType: string; pictureType: number
@@ -330,7 +331,7 @@ async function start() {
     if (!trackPaths?.length) return reply.code(400).send({ error: 'trackPaths required' })
     if (!data && !fromFilePath) return reply.code(400).send({ error: 'data or fromFilePath required' })
     await guardPaths(trackPaths)
-    if (fromFilePath) await readPath(fromFilePath)
+    if (fromFilePath) await guardPath(fromFilePath)
 
     const config = await readConfig()
     let imageData: Buffer
@@ -378,7 +379,7 @@ async function start() {
   app.get<{ Querystring: { path: string } }>('/api/art/file', async (req, reply) => {
     const { path: filePath } = req.query
     if (!filePath) return reply.code(400).send({ error: 'path required' })
-    await readPath(filePath)
+    await guardPath(filePath)
     try {
       const data = await fs.readFile(filePath)
       const ext = path.extname(filePath).toLowerCase()
@@ -467,7 +468,7 @@ async function start() {
   app.get<{ Querystring: { path: string } }>('/api/tags', async (req, reply) => {
     const { path: filePath } = req.query
     if (!filePath) return reply.code(400).send({ error: 'path required' })
-    await readPath(filePath)
+    await guardPath(filePath)
     const driver = driverFor(filePath)
     const [tags, info] = await Promise.all([
       driver.readTags(filePath),
@@ -511,33 +512,11 @@ async function start() {
     const config = await readConfig()
     if (!config.inboxPath) return reply.code(400).send({ error: 'inboxPath not configured' })
 
-    interface InboxEntry {
-      name: string; path: string; type: 'file' | 'dir'; ext?: string; children?: InboxEntry[]
-    }
-
-    async function walk(dir: string): Promise<InboxEntry[]> {
-      let entries: import('fs').Dirent[]
-      try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return [] }
-
-      const result: InboxEntry[] = []
-      for (const e of entries) {
-        if (e.name.startsWith('.')) continue
-        const fullPath = path.join(dir, e.name)
-        if (e.isDirectory()) {
-          const children = await walk(fullPath)
-          if (children.length) result.push({ name: e.name, path: fullPath, type: 'dir', children })
-        } else {
-          if (isSupportedAudio(e.name))
-            result.push({ name: e.name, path: fullPath, type: 'file', ext: path.extname(e.name).toLowerCase().slice(1) })
-        }
-      }
-      return result.sort((a, b) => {
-        if (a.type !== b.type) return a.type === 'dir' ? -1 : 1
-        return a.name.localeCompare(b.name)
-      })
-    }
-
-    return { inboxPath: config.inboxPath, entries: await walk(config.inboxPath) }
+    // Symlinks to files outside the library and inbox can't be imported, so
+    // they are left out of the list and reported once in the event log
+    const { entries, symlinked } = await listInbox(config.inboxPath, configRoots(config))
+    reportSymlinked(newlySymlinked(symlinked))
+    return { inboxPath: config.inboxPath, entries }
   })
 
   // --- Inbox ingest ---
@@ -642,7 +621,7 @@ async function start() {
   app.post<{ Body: { paths: string[] } }>('/api/inbox/process', async (req, reply) => {
     const { paths } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
-    await readPaths(paths)
+    await guardPaths(paths)
 
     reply.hijack()
     const raw = reply.raw
@@ -825,7 +804,7 @@ async function start() {
   app.post<{ Body: { paths: string[] } }>('/api/library/musicbrainz/lookup', async (req, reply) => {
     const { paths: filePaths } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
-    await readPaths(filePaths)
+    await guardPaths(filePaths)
     const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
     try {
       const config = await readConfig()
@@ -1149,10 +1128,8 @@ async function start() {
   app.post<{ Body: { paths: string[]; copy?: string[] } }>('/api/inbox/promote', async (req, reply) => {
     const { paths: filePaths, copy } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
-    // Copying only reads the original, so symlinked inbox files may be copied
     if (!Array.isArray(filePaths) || (copy !== undefined && !Array.isArray(copy))) { reply.code(400); return { error: 'paths and copy must be arrays' } }
-    await readPaths(filePaths.filter(p => copy?.includes(p)))
-    await guardPaths(filePaths.filter(p => !copy?.includes(p)))
+    await guardPaths(filePaths)
 
     const config = await readConfig()
     if (!config.libraryPath) { reply.code(400); return { error: 'libraryPath not configured' } }
@@ -1170,8 +1147,7 @@ async function start() {
   app.post<{ Body: { paths: string[]; replaygain?: boolean; promote?: boolean; copy?: boolean } }>('/api/inbox/batch', async (req, reply) => {
     const { paths, replaygain = true, promote = true, copy = false } = req.body
     if (!paths?.length) { reply.code(400); return { error: 'paths required' } }
-    // Copy mode only reads the originals; processing refuses per file any it would write to
-    await (copy ? readPaths(paths) : guardPaths(paths))
+    await guardPaths(paths)
     const config = await readConfig()
     if (promote && !config.libraryPath) { reply.code(400); return { error: 'libraryPath not configured' } }
     const job = startBatchJob(paths, config, { replaygain, promote, copy })
@@ -1325,7 +1301,7 @@ async function start() {
     if (repair && !paths?.length) {
       reply.code(400); return { error: 'paths required for repair' }
     }
-    if (paths) await (repair ? guardPaths(paths) : readPaths(paths))
+    if (paths) await guardPaths(paths)
     return { results: await auditTags(paths ? [...new Set(paths)] : undefined, repair) }
   })
 
@@ -1593,6 +1569,7 @@ async function start() {
     paths => log.info('watcher', `${paths.length} new file(s) in the inbox; starting a job`, { path: paths.length ? path.dirname(paths[0]) : null, details: { files: paths } }),
     paths => log.warn('watcher', `${paths.length} file(s) in the inbox can't be tagged and were left alone. Graffiti tags ${SUPPORTED_FORMATS_TEXT}`, { path: path.dirname(paths[0]), details: { files: paths } }),
     (watching, inboxPath) => log.info('watcher', watching ? 'Watching the inbox for new files' : 'Stopped watching the inbox', { path: inboxPath }),
+    reportSymlinked,
   )
 
   await app.listen({ port: PORT, host: '0.0.0.0' })

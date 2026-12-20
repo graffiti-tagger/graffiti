@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { assertWithinRoots, assertAllWithinRoots, configRoots, isSymlinkedOut, PathAccessError, SYMLINK_COPY_ONLY } from '../pathGuard.js'
+import { assertWithinRoots, assertAllWithinRoots, configRoots, isSymlinkedOut, PathAccessError, SYMLINK_OUTSIDE } from '../pathGuard.js'
 
 async function setup(t: { after: (fn: () => Promise<void>) => void }) {
   const dir = await mkdtemp(join(tmpdir(), 'gt-guard-'))
@@ -90,7 +90,7 @@ test('configRoots uses the library and inbox folders that are set', () => {
   assert.deepEqual(configRoots({ libraryPath: '/m', inboxPath: '/i', backupPath: '/b' } as { libraryPath: string; inboxPath: string }), ['/m', '/i'])
 })
 
-// Symlinks in the inbox may be read or copied into the library, never moved or written.
+// Symlinks that point outside the roots are refused everywhere, inbox included.
 async function symlinkedInbox(t: { after: (fn: () => Promise<void>) => void }) {
   const s = await setup(t)
   await writeFile(join(s.outside, 'track.flac'), 'x')
@@ -99,33 +99,36 @@ async function symlinkedInbox(t: { after: (fn: () => Promise<void>) => void }) {
   return { ...s, linkedFile: join(s.inbox, 'linked.flac'), underLinkedDir: join(s.inbox, 'linkeddir', 'track.flac') }
 }
 
-test('a symlinked inbox file may be read', async t => {
+async function refusedAsSymlink(p: string, roots: string[]) {
+  await assert.rejects(assertWithinRoots(p, roots), (err: unknown) => {
+    assert.ok(err instanceof PathAccessError, `expected PathAccessError, got ${err}`)
+    assert.equal(err.statusCode, 403)
+    assert.equal(err.message, SYMLINK_OUTSIDE)
+    return true
+  })
+}
+
+test('a symlink in the inbox that points outside is refused', async t => {
   const { inbox, roots, linkedFile, underLinkedDir } = await symlinkedInbox(t)
-  await assertWithinRoots(linkedFile, roots, { access: 'read', inbox })
-  await assertWithinRoots(underLinkedDir, roots, { access: 'read', inbox })
-  await assertWithinRoots(join(inbox, 'linkeddir'), roots, { access: 'read', inbox })
+  await refusedAsSymlink(linkedFile, roots)
+  await refusedAsSymlink(underLinkedDir, roots)
+  await refusedAsSymlink(join(inbox, 'linkeddir'), roots)
+  await refusedAsSymlink(join(inbox, 'linkeddir', 'new.flac'), roots)
 })
 
-test('a symlinked inbox file may not be written, moved or deleted', async t => {
-  const { inbox, roots, linkedFile, underLinkedDir } = await symlinkedInbox(t)
-  for (const p of [linkedFile, underLinkedDir]) {
-    await assert.rejects(assertWithinRoots(p, roots, { access: 'write', inbox }), (err: unknown) => {
-      assert.ok(err instanceof PathAccessError)
-      assert.equal(err.statusCode, 403)
-      assert.equal(err.message, SYMLINK_COPY_ONLY)
-      return true
-    })
-    // writing is the default
-    await refused(p, roots, 403)
-  }
-})
-
-test('the inbox exception does not cover symlinks in the library', async t => {
-  const { library, inbox, outside, roots } = await setup(t)
+test('a symlink in the library that points outside gets the same message', async t => {
+  const { library, outside, roots } = await setup(t)
   await symlink(join(outside, 'secret.txt'), join(library, 'link.flac'))
-  await assert.rejects(assertWithinRoots(join(library, 'link.flac'), roots, { access: 'read', inbox }),
-    (e: unknown) => e instanceof PathAccessError && e.statusCode === 403 && e.message !== SYMLINK_COPY_ONLY)
-  await assert.rejects(assertWithinRoots(join(outside, 'secret.txt'), roots, { access: 'read', inbox }), PathAccessError)
+  await refusedAsSymlink(join(library, 'link.flac'), roots)
+  await assert.rejects(assertWithinRoots(join(outside, 'secret.txt'), roots),
+    (e: unknown) => e instanceof PathAccessError && e.statusCode === 403 && e.message !== SYMLINK_OUTSIDE)
+})
+
+test('a symlink in the inbox that points into the library is allowed', async t => {
+  const { library, inbox, roots } = await setup(t)
+  await symlink(join(library, 'Artist', 'Album', '01.flac'), join(inbox, 'fromlib.flac'))
+  await assertWithinRoots(join(inbox, 'fromlib.flac'), roots)
+  assert.equal(await isSymlinkedOut(join(inbox, 'fromlib.flac'), roots), false)
 })
 
 test('paths with .. segments are rejected, since symlinks make them ambiguous', async t => {

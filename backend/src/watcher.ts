@@ -2,6 +2,8 @@ import fs from 'fs/promises'
 import path from 'path'
 import type { Config } from './config.js'
 import { isSupportedAudio, isUnsupportedAudio } from './audioFormats.js'
+import { configRoots, isSymlinkedOut } from './pathGuard.js'
+import { newlySymlinked } from './inboxList.js'
 
 export const WATCH_INTERVAL_MS = 15_000
 
@@ -11,30 +13,36 @@ export function intervalMsFor(cfg: Pick<Config, 'watchIntervalSec'>): number {
   return Math.min(3600, Math.max(5, sec)) * 1000
 }
 
-// Supported audio files (path -> size:mtime), audio files Graffiti can't tag,
-// and folders that can't be read (folder -> error), so an unreadable inbox
-// isn't mistaken for an empty one.
+interface Walk {
+  audio: Map<string, string>      // supported audio files, path -> size:mtime
+  unsupported: string[]           // audio files Graffiti can't tag
+  symlinked: string[]             // supported audio files that are symlinks to outside `roots`
+  unreadable: Map<string, string> // folder -> error, so an unreadable inbox isn't mistaken for an empty one
+}
+
+// Symlinked folders are not followed (Dirent.isDirectory is false for them)
 async function walkAudio(
-  dir: string, out: Map<string, string> = new Map(), unsupported: string[] = [], unreadable: Map<string, string> = new Map(),
-): Promise<{ audio: Map<string, string>; unsupported: string[]; unreadable: Map<string, string> }> {
+  dir: string, roots: string[], out: Walk = { audio: new Map(), unsupported: [], symlinked: [], unreadable: new Map() },
+): Promise<Walk> {
   let entries: import('fs').Dirent[]
   try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch (e) {
-    unreadable.set(dir, (e as Error).message)
-    return { audio: out, unsupported, unreadable }
+    out.unreadable.set(dir, (e as Error).message)
+    return out
   }
   for (const e of entries) {
     if (e.name.startsWith('.')) continue
     const full = path.join(dir, e.name)
-    if (e.isDirectory()) await walkAudio(full, out, unsupported, unreadable)
-    else if (isUnsupportedAudio(e.name)) unsupported.push(full)
+    if (e.isDirectory()) await walkAudio(full, roots, out)
+    else if (isUnsupportedAudio(e.name)) out.unsupported.push(full)
     else if (isSupportedAudio(e.name)) {
+      if (e.isSymbolicLink() && await isSymlinkedOut(full, roots)) { out.symlinked.push(full); continue }
       try {
         const st = await fs.stat(full)
-        out.set(full, `${st.size}:${st.mtimeMs}`)
+        out.audio.set(full, `${st.size}:${st.mtimeMs}`)
       } catch { /* vanished */ }
     }
   }
-  return { audio: out, unsupported, unreadable }
+  return out
 }
 
 // Polls the inbox recursively. A file is handed to `process` once while it
@@ -53,6 +61,8 @@ export function startInboxWatcher(
   onUnsupported: (paths: string[]) => void = () => {},
   /** Called when watching the inbox starts or stops (watchFolders or inboxPath changed, or stop()). */
   onWatching: (watching: boolean, inboxPath: string) => void = () => {},
+  /** Called once with audio files that are symlinks to outside the library and inbox; they are left alone. */
+  onSymlinked: (paths: string[]) => void = () => {},
 ): () => void {
   const pending = new Map<string, string>() // path -> signature last seen
   const handled = new Set<string>()          // paths already handed over
@@ -75,7 +85,9 @@ export function startInboxWatcher(
         watchingPath = active
       }
       if (!active) { pending.clear(); return }
-      const { audio: current, unsupported, unreadable } = await walkAudio(active)
+      const { audio: current, unsupported, symlinked, unreadable } = await walkAudio(active, configRoots(cfg))
+      const newlyLinked = newlySymlinked(symlinked)
+      if (newlyLinked.length) onSymlinked(newlyLinked)
       // Warn once per unreadable folder, again only after it was readable in between
       for (const [dir, error] of unreadable) {
         if (!reportedUnreadable.has(dir)) warn('Inbox folder not readable', error, dir)
