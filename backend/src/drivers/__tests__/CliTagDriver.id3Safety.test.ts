@@ -334,11 +334,37 @@ describe('keys with more than one frame', () => {
 })
 
 describe('ID3v2.3 has one value per text frame', () => {
-  test('only the first value is written, and it reads back as written', async t => {
+  test('several values are written joined with "/", none dropped', async t => {
     if (await skip(t)) return
     const f = await mk(tag(3, txt(3, 'TIT2', 'Old')))
     await driver.writeTags(f, { mykey: ['a', 'b'], artist: ['X', 'Y'] })
-    assert.deepEqual(await driver.readTags(f), { title: 'Old', mykey: 'a', artist: 'X' })
+    assert.deepEqual(await driver.readTags(f), { title: 'Old', mykey: 'a/b', artist: 'X/Y' })
+  })
+
+  test('two frames of a key keep both values when the key is written', async t => {
+    if (await skip(t)) return
+    const f = await mk(tag(3, Buffer.concat([txt(3, 'TPE1', 'A'), txt(3, 'TPE1', 'B')])))
+    assert.deepEqual((await driver.readTags(f)).artist, ['A', 'B'])
+    await driver.writeTags(f, { artist: ['A', 'B', 'C'] })
+    assert.equal((await driver.readTags(f)).artist, 'A/B/C')
+  })
+
+  test('two dates or two MusicBrainz recording IDs keep both values', async t => {
+    if (await skip(t)) return
+    const ufid = (id: string) => fr(4, 'UFID', Buffer.from(`http://musicbrainz.org\0${id}`, 'latin1'))
+    const f = await mk(tag(4, Buffer.concat([txt(4, 'TDRC', '2020'), txt(4, 'TDRC', '2021'), ufid('a'), ufid('b')])))
+    assert.deepEqual(await driver.readTags(f), { date: ['2020', '2021'], musicbrainz_recordingid: ['a', 'b'] })
+    await driver.writeTags(f, { date: ['2020', '2022'], musicbrainz_recordingid: ['a', 'c'] })
+    assert.deepEqual(await driver.readTags(f), { date: ['2020', '2022'], musicbrainz_recordingid: ['a', 'c'] })
+  })
+
+  test('writing another key leaves duplicate frames as they are', async t => {
+    if (await skip(t)) return
+    const frames = Buffer.concat([txt(3, 'TPE1', 'A'), txt(3, 'TPE1', 'B')])
+    const f = await mk(tag(3, Buffer.concat([frames, txt(3, 'TIT2', 'Old')])))
+    await driver.writeTags(f, { title: 'New' })
+    assert.ok((await readFile(f)).includes(frames), 'both TPE1 frames untouched')
+    assert.deepEqual(await driver.readTags(f), { artist: ['A', 'B'], title: 'New' })
   })
 
   test('bytes after a value\'s NUL are not part of it', async t => {

@@ -241,8 +241,8 @@ const newFrame = (id: string, body: Buffer): Id3Frame => ({ id, flags: Buffer.al
 
 export function textFrame(version: Id3Version, id: string, values: string[]): Id3Frame {
   // ID3v2.4 separates values with NUL. v2.3 has no form for more than one
-  // value, so only the first is written there.
-  const { enc, bytes } = encode(version, version === 4 ? values.join('\0') : values[0] ?? '')
+  // value: they are joined with "/", as mutagen and Picard do, so none is lost
+  const { enc, bytes } = encode(version, values.join(version === 4 ? '\0' : '/'))
   return newFrame(id, Buffer.concat([Buffer.from([enc]), bytes]))
 }
 

@@ -204,7 +204,7 @@ export function applyId3Tags(tag: Id3Tag, tags: TagMap): void {
     // Keep the name's case as found in the file (replaygain_track_gain...)
     const name = found(txxxNamed(desc))[0]
     const d = name ? readDescribed('TXXX', name.body).desc : desc
-    replace(txxxNamed(desc), vals.length ? [describedFrame(version, 'TXXX', d, version === 4 ? vals.join('\0') : vals[0])] : [])
+    replace(txxxNamed(desc), vals.length ? [describedFrame(version, 'TXXX', d, vals.join(version === 4 ? '\0' : '/'))] : [])
   }
   /** One COMM or USLT per value, keeping the language and description of those it replaces. */
   const setLang = (match: Match, id: 'COMM' | 'USLT', lang: string, desc: string, vals: string[]) => {
@@ -236,7 +236,6 @@ export function applyId3Tags(tag: Id3Tag, tags: TagMap): void {
   const people: Partial<Record<'TIPL' | 'TMCL', Array<[string, string]>>> = {}
   for (const [key, value] of Object.entries(tags)) {
     const vals = values(value)
-    const val = vals[0]
     const spec = id3Spec(key)
     if (!spec) {
       const other = id3Other(key)
@@ -247,13 +246,13 @@ export function applyId3Tags(tag: Id3Tag, tags: TagMap): void {
     switch (spec.kind) {
       case 'text': replace(byId(spec.id), vals.length ? [textFrame(version, spec.id, vals)] : []); break
       case 'number': break
-      case 'date': setDate(val); break
+      case 'date': setDate(vals); break
       // A comment in English, lyrics in an unknown language ("XXX") with no
       // description, as Picard reads them
       case 'comment': setLang(specMatch(spec), 'COMM', 'eng', '', vals); break
       case 'lyrics': setLang(specMatch(spec), 'USLT', 'XXX', '', vals); break
       case 'txxx': setTxxx(spec.desc, vals); break
-      case 'ufid': replace(specMatch(spec), val ? [ownerFrame('UFID', spec.owner, Buffer.from(val, 'latin1'))] : []); break
+      case 'ufid': replace(specMatch(spec), vals.map(v => ownerFrame('UFID', spec.owner, Buffer.from(v, 'latin1')))); break
       case 'people': {
         const pairs = people[spec.id] ??= peoplePairs(found(byId(spec.id))[0] ? readText(found(byId(spec.id))[0].body) : '')
         if (spec.role !== undefined) {
@@ -276,18 +275,20 @@ export function applyId3Tags(tag: Id3Tag, tags: TagMap): void {
   }
   tag.frames = frames
 
-  function setDate(val: string | undefined): void {
+  function setDate(vals: string[]): void {
+    const val = vals[0]
     // Removing the date removes every frame that holds one
     if (!val) { replace(f => DATE_FRAMES.includes(f.id), []); return }
     const own = dateFrames(frames, version)
     const holds = (f: Readable) => own.includes(f.id)
     if (version === 4) {
       // Into TDRC, where the date was (TYER... in a tag without TDRC)
-      replace(own.length ? holds : byId('TDRC'), [textFrame(4, 'TDRC', [val])])
+      replace(own.length ? holds : byId('TDRC'), [textFrame(4, 'TDRC', vals)])
       return
     }
-    const m = val.match(/^(\d{4})(?:-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d))?)?$/)
-    const next = !m ? [textFrame(3, 'TYER', [val])] : [
+    const m = vals.length > 1 ? null : val.match(/^(\d{4})(?:-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d))?)?$/)
+    // More than one date, or one TYER can't hold, goes to TYER as it is
+    const next = !m ? [textFrame(3, 'TYER', vals)] : [
       textFrame(3, 'TYER', [m[1]]),
       ...(m[2] ? [textFrame(3, 'TDAT', [m[3] + m[2]])] : []),
       ...(m[4] ? [textFrame(3, 'TIME', [m[4] + m[5]])] : []),
