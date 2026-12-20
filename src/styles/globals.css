@@ -97,6 +97,7 @@ body { margin: 0; font-family: var(--f-ui); color: var(--ink); background: var(-
 .btn.danger { background: transparent; color: var(--pink); border-color: var(--pink); }
 .btn.ghost { background: transparent; }
 .btn.sm { padding: 4px 9px; font-size: 11px; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 /* Pointer targets at least 24×24 CSS px (WCAG 2.5.8) */
 .btn { min-height: 24px; }
 

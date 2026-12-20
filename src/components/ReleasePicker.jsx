@@ -137,7 +137,9 @@ export default function ReleasePicker({
     } finally { setApplying(false) }
   }
 
-  const canApply = !applying && !previewLoading && (preview ? true : !selectedId && !!onApplyNoRelease)
+  // Finding the release IDs only: no button that writes 0 tags
+  const nothingToWrite = !!onlyKeys && !!preview && tagCount === 0
+  const canApply = !applying && !previewLoading && !nothingToWrite && (preview ? true : !selectedId && !!onApplyNoRelease)
 
   return (
     <>
@@ -192,7 +194,7 @@ export default function ReleasePicker({
         {applyError ? <span role="alert" style={{ fontSize: 11, color: 'var(--pink)', flex: 1 }}>{applyError}</span> : <span style={{ flex: 1 }} />}
         <button className="btn ghost sm" onClick={onCancel} disabled={applying}>Cancel</button>
         <button className="btn primary sm" onClick={apply} disabled={!canApply}>
-          {applying ? 'Writing…' : preview || selectedId ? applyLabel(tagCount) : noReleaseApplyLabel}
+          {applying ? 'Writing…' : previewLoading ? 'Loading…' : nothingToWrite ? 'Nothing to write' : preview || selectedId ? applyLabel(tagCount) : noReleaseApplyLabel}
         </button>
       </div>
     </>

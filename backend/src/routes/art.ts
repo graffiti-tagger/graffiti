@@ -17,9 +17,10 @@ import { refreshFolderCovers } from '../scanner.js'
 import { replaceViaWorkFile } from '../workFile.js'
 import { HttpError } from '../httpError.js'
 import type { CoreDeps, TagIoDeps } from './types.js'
+import type { MusicBrainzRouteDeps } from './musicbrainz.js'
 import { object, digits, pathList, pathString, requiredString, shortString } from './schemas.js'
 
-export interface ArtRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFile'> {
+export interface ArtRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFile'>, Pick<MusicBrainzRouteDeps, 'musicbrainz' | 'credentials'> {
   /** Downloads a front cover from the Cover Art Archive. */
   fetchCoverArt: typeof fetchCoverArt
   /** A release's (or release group's) images on the Cover Art Archive. */
@@ -48,6 +49,18 @@ const imageData = { type: 'string', maxLength: ART_BODY_LIMIT } as const
 const pictureType = { type: 'integer', minimum: 0, maximum: 20 } as const
 const mbid = { type: 'string', minLength: 1, maxLength: 100 } as const
 const caaSize = { type: 'string', enum: ['original', '1200', '500', '250'] } as const
+
+/** At most this many releases found by search are looked up on the Cover Art Archive. */
+const MAX_SEARCH_LOOKUPS = 8
+
+/**
+ * Search results in the order the art step shows them: the album's track
+ * count and year first, then MusicBrainz's score. Stable otherwise.
+ */
+export function rankArtSearch<T extends { date: string; totalTracks: number; score: number }>(releases: T[], year?: string, trackCount?: number): T[] {
+  const fit = (r: T) => (trackCount && r.totalTracks === trackCount ? 2 : 0) + (year && r.date.slice(0, 4) === year.slice(0, 4) ? 1 : 0)
+  return releases.map((r, i) => ({ r, i })).sort((a, b) => fit(b.r) - fit(a.r) || b.r.score - a.r.score || a.i - b.i).map(x => x.r)
+}
 
 /** Logs a cover art change made to several files, and fails the request if any file failed. */
 function artOutcome(deps: CoreDeps, action: string, paths: string[], results: PromiseSettledResult<unknown>[]): void {
@@ -301,6 +314,54 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     } catch (e) {
       throw HttpError.wrap(e, 'art', { status: 502, message: 'Could not reach the Cover Art Archive', details: { releaseId, releaseGroupId } })
     }
+  })
+
+  // Art found by keywords, for tracks without a usable release ID: releases
+  // found by artist and album (the MusicBrainz client's shared rate limit),
+  // best fit first, each with its Cover Art Archive images, or its release
+  // group's when it has none (artFrom; imageReleaseId is the release the
+  // images belong to). Releases without art are left out. Nothing is written.
+  app.post<{ Body: { artist?: string; album?: string; year?: string; trackCount?: number } }>('/api/art/search', {
+    schema: { body: object({ artist: shortString, album: shortString, year: shortString, trackCount: { type: 'integer', minimum: 0, maximum: 10000 } }) },
+  }, async (req, reply) => {
+    const { artist, album, year, trackCount } = req.body
+    if (!artist && !album) return reply.code(400).send({ error: 'artist or album required' })
+    let found: Awaited<ReturnType<typeof deps.musicbrainz.searchReleases>>
+    try {
+      found = await deps.musicbrainz.searchReleases(artist ?? '', album ?? '', { limit: 25, creds: await deps.credentials() })
+    } catch (e) {
+      throw HttpError.wrap(e, 'art', { status: 502, message: 'MusicBrainz search failed', details: { artist, album } })
+    }
+    const releases = []
+    const groupsSeen = new Set<string>()
+    const list = async (kind: 'release' | 'release-group', id: string) => {
+      try { return await deps.listCoverArt(kind, id) } catch (err) {
+        deps.log.debug('art', `Cover Art Archive not reached for ${kind} ${id}: ${(err as Error).message}`)
+        return null
+      }
+    }
+    for (const r of rankArtSearch(found, year, trackCount).slice(0, MAX_SEARCH_LOOKUPS)) {
+      // The release's own art; otherwise its release group's (once per group)
+      let listing = await list('release', r.id)
+      let artFrom: 'release' | 'release-group' = 'release'
+      if (r.releaseGroupId) {
+        if (listing?.images.length) groupsSeen.add(r.releaseGroupId)
+        else if (!groupsSeen.has(r.releaseGroupId)) {
+          groupsSeen.add(r.releaseGroupId)
+          listing = await list('release-group', r.releaseGroupId)
+          artFrom = 'release-group'
+        }
+      }
+      if (!listing?.images.length) continue
+      const imageReleaseId = listing.releaseId
+      releases.push({
+        id: r.id, title: r.title, artist: r.artist, date: r.date, country: r.country, format: r.format,
+        totalTracks: r.totalTracks, releaseGroupId: r.releaseGroupId ?? null, disambiguation: r.disambiguation,
+        artFrom, imageReleaseId,
+        images: listing.images.map(i => ({ ...i, thumbUrl: `/api/art/caa?release=${imageReleaseId}&image=${i.imageId}&size=250` })),
+      })
+    }
+    return { releases, searched: found.length }
   })
 
   app.get<{ Querystring: { release: string; image: string; size?: string } }>('/api/art/caa', {

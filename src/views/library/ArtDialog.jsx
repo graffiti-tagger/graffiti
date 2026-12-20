@@ -3,7 +3,8 @@ import ArtStep from './ArtStep.jsx'
 
 // The album's cover art: the art step (ArtStep) in a dialog. targets: the
 // missing art types to offer (the Fix dialog passes them); the front cover
-// otherwise.
+// otherwise. The dialog closes once nothing is left to add (the step says
+// what was done in a toast), back to where it was opened from.
 const ArtDialog = ({ albumObj, targets, onClose, onChanged }) => {
   const trackPaths = React.useMemo(() => albumObj?.tracks.map(t => t.path) ?? [], [albumObj])
   return (
@@ -18,7 +19,7 @@ const ArtDialog = ({ albumObj, targets, onClose, onChanged }) => {
           <button className="btn ghost" aria-label="Close" onClick={onClose} style={{ padding: '4px 10px', fontSize: 12 }}>✕</button>
         </div>
         <div style={{ flex: 1, overflow: 'auto', padding: 20 }}>
-          {trackPaths.length > 0 && <ArtStep trackPaths={trackPaths} targets={targets} onChanged={onChanged} />}
+          {trackPaths.length > 0 && <ArtStep trackPaths={trackPaths} targets={targets} albumName={albumObj?.name} onChanged={onChanged} onComplete={onClose} />}
         </div>
       </div>
     </div>

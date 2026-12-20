@@ -1,17 +1,26 @@
 import React from 'react'
+import { createPortal } from 'react-dom'
 import { getJSON, sendJSON, errorMessage } from '../../lib/api.js'
+import { toast } from '../../components/Toast.jsx'
+import LibraryReleaseDialog from '../../components/LibraryReleaseDialog.jsx'
+import { RELEASE_ID_KEYS } from '../../components/healthFixes.js'
 import { ArtCard, Lightbox } from './ArtCard.jsx'
-import { planArtApply, releaseIdsFrom, archiveSections, sortCandidates, describeImage } from './coverArt.js'
+import {
+  planArtApply, archiveSections, sortCandidates, describeImage, releaseIdStatus, releaseFixReason,
+  embedEach, applySummary, searchedReleaseLabel, releaseIdTags, artActions,
+} from './coverArt.js'
 
 // The cover art step, shared by the art dialog and the Fix dialog: which
 // tracks lack art, and the images that can fill it: the art other tracks of
 // the album carry, the folder's images, the Cover Art Archive (the release,
-// or its release group) and an upload. An image goes into the tracks
-// without art; using it on every track replaces other tracks' art only
-// after the per-file review.
+// its release group, or releases found by artist and album) and an upload.
+// An image goes into the tracks without art; using it on every track
+// replaces other tracks' art only after the per-file review. Embedding goes
+// one file at a time behind a progress overlay that can stop between files.
 
 const FRONT = { key: 'cover_art', label: 'Front cover', pictureType: 3 }
 const fileName = p => p.split('/').pop()
+const first = v => (Array.isArray(v) ? v[0] : v) || ''
 
 const toDataUrl = blob => new Promise((resolve, reject) => {
   const fr = new FileReader()
@@ -38,6 +47,17 @@ async function fetchBlob(url) {
   return r.blob()
 }
 
+/** Scrolls a panel into view and moves focus to it when it opens. */
+function useReveal(ref, openKey) {
+  React.useEffect(() => {
+    const el = ref.current
+    if (!openKey || !el) return
+    const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    el.scrollIntoView?.({ block: 'nearest', behavior: still ? 'auto' : 'smooth' })
+    el.focus?.({ preventScroll: true })
+  }, [ref, openKey])
+}
+
 const Section = ({ title, hint, children }) => (
   <section style={{ marginBottom: 18 }}>
     <div className="label" style={{ marginBottom: 4 }}>{title}</div>
@@ -50,37 +70,73 @@ const Empty = ({ children }) => (
   <div style={{ color: 'var(--ink-3)', fontSize: 12, padding: 10, border: '1px dashed var(--line)' }}>{children}</div>
 )
 
-export default function ArtStep({ trackPaths, targets, onChanged }) {
+/** Blocks the step while files are written: what, n of N, the file, and Cancel (between files). */
+const ProgressOverlay = ({ progress, onCancel }) => {
+  const cancelRef = React.useRef(null)
+  React.useEffect(() => { cancelRef.current?.focus() }, [])
+  const { label, done, total, file, cancelling } = progress
+  return createPortal(
+    <div className="dialog-backdrop" style={{ zIndex: 300 }} onClick={e => e.stopPropagation()}>
+      <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="art-progress-label" aria-describedby="art-progress-count"
+        style={{ width: 'min(92vw, 440px)', padding: 20, gap: 12 }}>
+        <div id="art-progress-label" style={{ fontSize: 14, fontWeight: 600 }}>{label}</div>
+        <progress max={total} value={done} aria-label={label} style={{ width: '100%', height: 10, accentColor: 'var(--green)' }} />
+        <div id="art-progress-count" aria-live="polite" style={{ fontSize: 12, color: 'var(--ink-2)', fontFamily: 'var(--f-mono)', overflowWrap: 'anywhere' }}>
+          {done} of {total}{file ? ` · ${fileName(file)}` : ''}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <button ref={cancelRef} className="btn" onClick={onCancel} disabled={cancelling}>
+            {cancelling ? 'Stopping after this file…' : 'Cancel'}
+          </button>
+          <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>Files already done keep their new art.</span>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
+export default function ArtStep({ trackPaths, targets, albumName, onChanged, onComplete }) {
   const artTargets = targets?.length ? targets : [FRONT]
   const [target, setTarget] = React.useState(artTargets[0])
+  const [finished, setFinished] = React.useState(() => new Set()) // target keys with nothing left
   const [album, setAlbum] = React.useState(null)
   const [loadError, setLoadError] = React.useState(null)
   const [settings, setSettings] = React.useState(null)
-  const [ids, setIds] = React.useState(null)
+  const [tagsVersion, setTagsVersion] = React.useState(0)
+  const [idInfo, setIdInfo] = React.useState(null) // { status, artist, album, year }
   const [archive, setArchive] = React.useState(null)
   const [archiveError, setArchiveError] = React.useState(null)
   const [archiveLoading, setArchiveLoading] = React.useState(false)
-  const [chosen, setChosen] = React.useState(null) // { source, key?, label, load: () => Promise<Blob>, sizes? }
+  const [search, setSearch] = React.useState(null) // { loading, error, releases, searched }
+  const [fixOpen, setFixOpen] = React.useState(false)
+  const [chosen, setChosen] = React.useState(null) // { source, key?, label, load: () => Promise<Blob>, release? }
   const [preview, setPreview] = React.useState(null) // { url, blob, mimeType, width, height, size }
   const [archiveSize, setArchiveSize] = React.useState(null)
   const [saveToFolder, setSaveToFolder] = React.useState(false)
+  const [setIds, setSetIds] = React.useState(false)
   const [review, setReview] = React.useState(null) // { plan, ticked: Set }
   const [busy, setBusy] = React.useState(null)
+  const [progress, setProgress] = React.useState(null) // { label, done, total, file, cancelling }
   const [error, setError] = React.useState(null)
   const [done, setDone] = React.useState(null)
   const [lightbox, setLightbox] = React.useState(null)
   const uploadRef = React.useRef(null)
   const replaceRef = React.useRef(null)
   const replacing = React.useRef(null)
+  const cancelled = React.useRef(false)
+  const panelRef = React.useRef(null)
+  const reviewRef = React.useRef(null)
+  const autoSearched = React.useRef(false)
 
   const pictureType = target.pictureType
   const folder = trackPaths[0] ? trackPaths[0].slice(0, trackPaths[0].lastIndexOf('/')) : null
 
   const loadAlbum = React.useCallback(() => {
     setLoadError(null)
-    sendJSON('/api/art/album', 'POST', { trackPaths, pictureType })
-      .then(setAlbum)
-      .catch(e => setLoadError(errorMessage(e)))
+    return sendJSON('/api/art/album', 'POST', { trackPaths, pictureType })
+      .then(a => { setAlbum(a); return a })
+      .catch(e => { setLoadError(errorMessage(e)); return null })
   }, [trackPaths, pictureType])
   React.useEffect(() => { setAlbum(null); loadAlbum() }, [loadAlbum])
 
@@ -92,24 +148,33 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
     }).catch(() => { setSettings({}); setArchiveSize('1200') })
   }, [])
 
-  // The release IDs the tracks carry now (after any refetch), for the archive
+  // Every track's release IDs (do they agree?), and the artist, album and
+  // year for the keyword search. Read again after the release is fixed.
   React.useEffect(() => {
     let live = true
+    setIdInfo(null)
     ;(async () => {
-      const found = []
+      const all = []
       for (const p of trackPaths) {
         const r = await fetch(`/api/tags?path=${encodeURIComponent(p)}`).catch(() => null)
-        if (!r?.ok) continue
-        found.push((await r.json()).tags ?? {})
-        const got = releaseIdsFrom(found)
-        if (got.releaseId && got.releaseGroupId) break
+        all.push(r?.ok ? ((await r.json().catch(() => ({}))).tags ?? {}) : {})
+        if (!live) return
       }
-      if (live) setIds(releaseIdsFrom(found))
+      const named = all.find(t => first(t.album)) ?? {}
+      setIdInfo({
+        status: releaseIdStatus(all),
+        trackReleaseIds: all.map(t => first(t.musicbrainz_releaseid)),
+        artist: first(named.albumartist) || first(named.artist),
+        album: first(named.album) || albumName || '',
+        year: (first(named.date) || first(named.originaldate) || first(named.year)).slice(0, 4),
+      })
     })()
     return () => { live = false }
-  }, [trackPaths])
+  }, [trackPaths, tagsVersion, albumName])
 
+  const ids = idInfo?.status ?? null
   const loadArchive = React.useCallback((group = false) => {
+    setArchive(null)
     if (!ids || (!ids.releaseId && !ids.releaseGroupId)) return
     const qs = new URLSearchParams()
     if (ids.releaseId) qs.set('releaseId', ids.releaseId)
@@ -123,6 +188,25 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
       .finally(() => setArchiveLoading(false))
   }, [ids])
   React.useEffect(() => { loadArchive(false) }, [loadArchive])
+
+  const fixReason = idInfo ? releaseFixReason(ids, archive) : null
+
+  const runSearch = React.useCallback(() => {
+    if (!idInfo || (!idInfo.artist && !idInfo.album)) return
+    setSearch({ loading: true })
+    sendJSON('/api/art/search', 'POST', {
+      artist: idInfo.artist, album: idInfo.album, trackCount: trackPaths.length, ...(idInfo.year ? { year: idInfo.year } : {}),
+    })
+      .then(r => setSearch({ releases: r.releases, searched: r.searched }))
+      .catch(e => setSearch({ error: errorMessage(e) }))
+  }, [idInfo, trackPaths.length])
+
+  // No release ID, or a release without art: search by artist and album right away (once)
+  React.useEffect(() => {
+    if (autoSearched.current || !fixReason || (fixReason.kind !== 'missing' && fixReason.kind !== 'no-art')) return
+    autoSearched.current = true
+    runSearch()
+  }, [fixReason, runSearch])
 
   // The chosen image, loaded (again when the archive size changes)
   React.useEffect(() => {
@@ -140,9 +224,12 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
     return () => { live = false; if (objectUrl) URL.revokeObjectURL(objectUrl) }
   }, [chosen, archiveSize])
 
-  const choose = c => { setChosen(c); setReview(null); setDone(null) }
+  useReveal(panelRef, chosen)
+  useReveal(reviewRef, review ? 'open' : null)
 
-  const changed = () => { loadAlbum(); onChanged?.() }
+  const choose = c => { setChosen(c); setReview(null); setSetIds(false); if (c) setDone(null) }
+
+  const changed = () => { onChanged?.(); return loadAlbum() }
 
   const saveFolderImage = async (dataUrl, mimeType) => {
     try {
@@ -154,6 +241,35 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
     }
   }
 
+  /** Runs one write per file behind the progress overlay. */
+  const runEach = async (label, paths, one) => {
+    cancelled.current = false
+    setProgress({ label, done: 0, total: paths.length, file: paths[0] ?? null, cancelling: false })
+    try {
+      return await embedEach(paths, one, {
+        cancelled: () => cancelled.current,
+        onProgress: (n, total, file) => setProgress(p => p && { ...p, done: n, total, file }),
+      })
+    } finally { setProgress(null) }
+  }
+
+  // After a write: say what happened, collapse the panel, and close (or go
+  // to the next missing art type) when nothing is left to add.
+  const finish = async (message, result) => {
+    toast(message, { tone: result.failed.length || result.stopped ? 'warn' : 'success', timeout: 6000 })
+    choose(null)
+    setDone(message)
+    const now = await changed()
+    if (!now || result.failed.length || result.stopped || result.unreadable.length) return
+    const left = now.tracks.filter(t => !t.has && !t.unreadable && !(now.cannotHold ?? []).some(c => c.path === t.path))
+    if (left.length) return
+    const doneKeys = new Set(finished).add(target.key)
+    setFinished(doneKeys)
+    const next = artTargets.find(t => !doneKeys.has(t.key))
+    if (next) setTarget(next)
+    else onComplete?.(message)
+  }
+
   // add: tracks without art (checked again on the server, under each file's
   // lock, so one that gained art meanwhile is skipped); replace: reviewed tracks
   const apply = async ({ add = [], replace = [] }) => {
@@ -162,29 +278,24 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
     setError(null)
     try {
       const dataUrl = await toDataUrl(preview.blob)
-      const embed = (trackPaths, onlyMissing) => trackPaths.length
-        ? sendJSON('/api/art/embed', 'POST', { trackPaths, data: dataUrl, mimeType: preview.mimeType, pictureType, onlyMissing })
-        : { embedded: [], skipped: [] }
-      const results = [await embed(add, true), await embed(replace, false)]
+      const reviewed = new Set(replace)
+      const result = await runEach(`Embedding the ${target.label.toLowerCase()}`, [...add, ...replace], p =>
+        sendJSON('/api/art/embed', 'POST', { trackPaths: [p], data: dataUrl, mimeType: preview.mimeType, pictureType, onlyMissing: !reviewed.has(p) }))
       let saved = null
-      if (saveToFolder && (chosen.source === 'archive' || chosen.source === 'upload')) saved = await saveFolderImage(dataUrl, preview.mimeType)
-      const n = results.reduce((sum, r) => sum + r.embedded.length, 0)
-      const skipped = results.reduce((sum, r) => sum + (r.skipped?.length ?? 0), 0)
-      const unreadable = results.flatMap(r => r.unreadable ?? [])
-      setDone(`${target.label} embedded in ${n} track${n === 1 ? '' : 's'}` +
-        (skipped ? ` · ${skipped} already had one` : '') +
-        (saved ? ` · saved as ${saved.name}` : ''))
-      if (unreadable.length) setError(`${unreadable.length} track${unreadable.length === 1 ? ' was' : 's were'} left alone: ${unreadable[0].error}`)
-      setReview(null)
-      changed()
+      if (!result.stopped && saveToFolder && (chosen.source === 'archive' || chosen.source === 'search' || chosen.source === 'upload')) {
+        saved = await saveFolderImage(dataUrl, preview.mimeType)
+      }
+      let idsNote = ''
+      if (!result.stopped && setIds && chosen.release) {
+        const tags = releaseIdTags(chosen.release)
+        await sendJSON('/api/library/musicbrainz/apply-tags', 'POST', { writes: trackPaths.map(path => ({ path, tags })) })
+        idsNote = ' · release IDs set'
+        setTagsVersion(v => v + 1)
+      }
+      if (result.unreadable.length) setError(`${result.unreadable.length} track${result.unreadable.length === 1 ? ' was' : 's were'} left alone: ${result.unreadable[0].error}`)
+      await finish(applySummary(target.label, result, saved?.name) + idsNote, result)
     } catch (e) { setError(errorMessage(e)) }
     finally { setBusy(null) }
-  }
-
-  const useOnAll = () => {
-    // Review only when replacing, as for tags
-    if (plan.replace.length === 0) apply({ add: plan.add })
-    else setReview({ plan, ticked: new Set(plan.replace) })
   }
 
   const removeEmbedded = async () => {
@@ -192,7 +303,17 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
     setBusy('remove')
     setError(null)
     try {
-      await sendJSON('/api/art/embed', 'DELETE', { trackPaths })
+      const result = await runEach('Removing embedded art', trackPaths, async p => {
+        await sendJSON('/api/art/embed', 'DELETE', { trackPaths: [p] })
+        return { embedded: [p] }
+      })
+      const n = result.embedded.length
+      const message = [result.stopped ? `Stopped after ${result.done} of ${result.total}` : null,
+        `Embedded art removed from ${n} track${n === 1 ? '' : 's'}`,
+        result.failed.length ? `${result.failed.length} failed: ${result.failed[0].error}` : null].filter(Boolean).join(' · ')
+      toast(message, { tone: result.failed.length ? 'warn' : 'success', timeout: 6000 })
+      choose(null)
+      setDone(message)
       changed()
     } catch (e) { setError(errorMessage(e)) }
     finally { setBusy(null) }
@@ -230,7 +351,7 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
     setError(null)
     try {
       const saved = await saveFolderImage(await toDataUrl(preview.blob), preview.mimeType)
-      if (saved) setDone(`Saved as ${saved.name}`)
+      if (saved) { toast(`Saved as ${saved.name}`, { tone: 'success' }); choose(null); setDone(`Saved as ${saved.name}`) }
       changed()
     } catch (e) { setError(errorMessage(e)) }
     finally { setBusy(null) }
@@ -243,23 +364,138 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
     choose({ source: 'upload', label: file.name, load: async () => file })
   }
 
-  const sections = archiveSections(archive, ids)
+  const sections = archiveSections(archive, ids).filter(s => s.kind !== 'no-ids' && s.kind !== 'release-missing')
   const missing = album?.tracks.filter(t => !t.has && !t.unreadable) ?? []
   const unreadableTracks = album?.unreadable ?? []
   const cannotHold = new Set((album?.cannotHold ?? []).map(c => c.path))
   const folderName = settings?.folderArtFileName ?? 'cover.jpg'
   const writable = album?.tracks.filter(t => !cannotHold.has(t.path)) ?? []
   const plan = album && chosen ? planArtApply(writable, chosen.source === 'track' ? chosen.key : null, 'all') : null
-  const addable = missing.filter(t => !cannotHold.has(t.path)).length
+  const addPaths = missing.filter(t => !cannotHold.has(t.path)).map(t => t.path)
+  const actions = artActions(addPaths.length, plan)
+  // Tracks whose release ID setting the found release's IDs would change
+  const otherIds = chosen?.release ? (idInfo?.trackReleaseIds ?? []).filter(id => id && id !== chosen.release.id).length : 0
 
-  const archiveCard = (section, img) => (
-    <ArtCard key={`${section.releaseId}-${img.imageId}`} url={img.thumbUrl}
-      label={img.types.join(', ') || 'Untyped'} sublabel={img.comment || (section.kind === 'release-group' ? 'Release group' : 'This release')}
-      selected={chosen?.key === `${section.releaseId}/${img.imageId}`}
+  const useOnAll = () => setReview({ plan, ticked: new Set(plan.replace) })
+
+  const archiveCard = (releaseId, img, sublabel, extra = {}) => (
+    <ArtCard key={`${releaseId}-${img.imageId}`} url={img.thumbUrl}
+      label={img.types.join(', ') || 'Untyped'} sublabel={img.comment || sublabel}
+      selected={chosen?.key === `${releaseId}/${img.imageId}`}
       onSelect={() => choose({
-        source: 'archive', key: `${section.releaseId}/${img.imageId}`, label: `Cover Art Archive: ${img.types.join(', ') || 'image'}`,
-        load: size => fetchBlob(`/api/art/caa?release=${section.releaseId}&image=${img.imageId}&size=${size ?? '1200'}`),
+        source: 'archive', key: `${releaseId}/${img.imageId}`, label: `Cover Art Archive: ${img.types.join(', ') || 'image'}`,
+        load: size => fetchBlob(`/api/art/caa?release=${releaseId}&image=${img.imageId}&size=${size ?? '1200'}`),
+        ...extra,
       })} />
+  )
+
+  // The chosen image's panel, shown right under the group it was picked from
+  const panelFor = (...sources) => chosen && sources.includes(chosen.source) && (
+    <div ref={panelRef} tabIndex={-1} role="region" aria-label={`Use ${chosen.label}`}
+      style={{ marginTop: 10, padding: 12, border: '1.5px solid var(--cyan)', background: 'var(--bg-1)', display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start', outline: 'none', scrollMargin: 12 }}>
+      <div style={{ width: 96, height: 96, background: 'var(--bg-2)', flex: '0 0 auto' }}>
+        {preview && <img src={preview.url} alt="" onClick={() => setLightbox(preview)} style={{ width: 96, height: 96, objectFit: 'cover', cursor: 'zoom-in' }} />}
+      </div>
+      <div style={{ flex: '1 1 240px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, overflowWrap: 'anywhere' }}>{chosen.label}</div>
+        {chosen.release && <div style={{ fontSize: 12, color: 'var(--yellow)' }}>{searchedReleaseLabel(chosen.release)}</div>}
+        <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+          {preview ? `${describeImage(preview)} · embeds as ${target.label}` : error ? '' : 'Loading…'}
+        </div>
+        {(chosen.source === 'archive' || chosen.source === 'search') && (
+          <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
+            Size
+            <select className="field" value={archiveSize ?? '1200'} onChange={e => setArchiveSize(e.target.value)}>
+              <option value="1200">1200 px</option>
+              <option value="500">500 px</option>
+              <option value="original">Original</option>
+            </select>
+          </label>
+        )}
+        {(chosen.source === 'archive' || chosen.source === 'search' || chosen.source === 'upload') && (
+          <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input type="checkbox" checked={saveToFolder} onChange={e => setSaveToFolder(e.target.checked)} />
+            Also save as a folder image ({folderName.replace(/\.[^.]+$/, '')}.{(preview?.mimeType ?? 'image/jpeg').split('/')[1].replace('jpeg', 'jpg')})
+          </label>
+        )}
+        {chosen.release && (
+          <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'flex-start' }}>
+            <input type="checkbox" checked={setIds} onChange={e => setSetIds(e.target.checked)} style={{ marginTop: 2 }} />
+            <span>
+              And set this release's IDs on all {trackPaths.length} tracks (release and release group IDs only)
+              {setIds && otherIds > 0 && <span style={{ color: 'var(--yellow)' }}> · replaces the release ID on {otherIds} track{otherIds === 1 ? '' : 's'}</span>}
+            </span>
+          </label>
+        )}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+          {actions.add > 0 && (
+            <button className="btn primary" disabled={!preview || !!busy} onClick={() => apply({ add: addPaths })}>
+              Add to {actions.add} track{actions.add === 1 ? '' : 's'} without art
+            </button>
+          )}
+          {actions.every && (
+            <button className="btn" disabled={!preview || !!busy || !!review} onClick={useOnAll}
+              title="Tracks whose art would be replaced are listed for review first">
+              Use on every track…
+            </button>
+          )}
+          {(chosen.source === 'archive' || chosen.source === 'search' || chosen.source === 'upload') && (
+            <button className="btn ghost" disabled={!preview || !!busy} onClick={addFolderImage}>Save as folder image only</button>
+          )}
+          <button className="btn ghost" onClick={() => choose(null)} disabled={!!busy}>Cancel</button>
+        </div>
+        {actions.add === 0 && !actions.every && (
+          <div role="note" style={{ fontSize: 12, color: 'var(--ink-3)' }}>Every track already carries this image.</div>
+        )}
+        {error && <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>{error}</div>}
+      </div>
+
+      {review && (
+        <div ref={reviewRef} tabIndex={-1} role="group" aria-label="Review art to replace"
+          style={{ flex: '1 1 100%', padding: 12, border: '1.5px solid var(--yellow)', background: 'var(--bg-0)', outline: 'none', scrollMargin: 12 }}>
+          <div style={{ fontSize: 13, marginBottom: 8 }}>
+            These tracks have another {target.label.toLowerCase()}. Tick the ones to replace{review.plan.add.length ? `; ${review.plan.add.length} track${review.plan.add.length === 1 ? '' : 's'} without art get it too` : ''}.
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflow: 'auto' }}>
+            {review.plan.replace.map(p => {
+              const current = album.images.find(i => i.paths.includes(p))
+              return (
+                <label key={p} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12 }}>
+                  <input type="checkbox" checked={review.ticked.has(p)} onChange={() => setReview(r => {
+                    const ticked = new Set(r.ticked)
+                    if (ticked.has(p)) ticked.delete(p); else ticked.add(p)
+                    return { ...r, ticked }
+                  })} />
+                  {current && <img src={current.url} alt="Current" style={{ width: 40, height: 40, objectFit: 'cover' }} />}
+                  <span aria-hidden="true">→</span>
+                  {preview && <img src={preview.url} alt="New" style={{ width: 40, height: 40, objectFit: 'cover' }} />}
+                  <span className="mono" style={{ overflowWrap: 'anywhere' }}>{fileName(p)}</span>
+                </label>
+              )
+            })}
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+            {(review.ticked.size > 0 || review.plan.add.length > 0) && (
+              <button className="btn primary" disabled={!!busy}
+                onClick={() => apply({ add: review.plan.add, replace: review.plan.replace.filter(p => review.ticked.has(p)) })}>
+                {[review.ticked.size ? `Replace ${review.ticked.size}` : null, review.plan.add.length ? `add ${review.plan.add.length}` : null].filter(Boolean).join(', ').replace(/^a/, 'A')}
+              </button>
+            )}
+            <button className="btn ghost" onClick={() => setReview(null)} disabled={!!busy}>Back</button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+
+  const releaseFix = fixReason && (
+    <div role="status" style={{ fontSize: 12, color: 'var(--yellow)', marginBottom: 8, padding: 10, border: '1px solid var(--yellow)' }}>
+      {fixReason.note}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+        <button className="btn sm" onClick={() => setFixOpen(true)} disabled={!!busy}>Fix the release on MusicBrainz…</button>
+        <span style={{ color: 'var(--ink-4)', alignSelf: 'center' }}>Writes the release IDs only, then looks for art again.</span>
+      </div>
+    </div>
   )
 
   return (
@@ -268,10 +504,15 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, marginBottom: 14 }}>
           Missing art to add
           <select className="field" value={target.key} onChange={e => { setTarget(artTargets.find(t => t.key === e.target.value)); choose(null) }}>
-            {artTargets.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
+            {artTargets.map(t => <option key={t.key} value={t.key}>{t.label}{finished.has(t.key) ? ' (done)' : ''}</option>)}
           </select>
         </label>
       )}
+
+      {done && (
+        <div role="status" style={{ fontSize: 13, marginBottom: 12, padding: 10, border: '1.5px solid var(--green)', color: 'var(--green)' }}>{done}</div>
+      )}
+      {error && !chosen && <div role="alert" style={{ fontSize: 12, marginBottom: 12, color: 'var(--pink)' }}>{error}</div>}
 
       {loadError && (
         <div role="alert" style={{ color: 'var(--pink)', fontSize: 12, marginBottom: 12 }}>
@@ -282,7 +523,7 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
 
       {album && (<>
         <Section title={`${target.label}: tracks`}>
-          <div role="status" style={{ fontSize: 13, color: missing.length ? 'var(--yellow)' : 'var(--green)', marginBottom: 6 }}>
+          <div style={{ fontSize: 13, color: missing.length ? 'var(--yellow)' : 'var(--green)', marginBottom: 6 }}>
             {missing.length === 0
               ? `Every track has a ${target.label.toLowerCase()}.`
               : `${missing.length} of ${album.tracks.length} track${album.tracks.length === 1 ? '' : 's'} without a ${target.label.toLowerCase()}`}
@@ -317,9 +558,10 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
                     onSelect={() => choose({ source: 'track', key: img.key, label: `The image on ${fileName(img.paths[0])}`, load: () => fetchBlob(img.url) })} />
                 ))}
               </div>}
+          {panelFor('track')}
           {album.images.length > 0 && (
             <button className="btn ghost sm" onClick={removeEmbedded} disabled={!!busy} style={{ marginTop: 8, color: 'var(--pink)' }}>
-              {busy === 'remove' ? 'Removing…' : 'Remove all embedded art…'}
+              Remove all embedded art…
             </button>
           )}
         </Section>
@@ -339,11 +581,13 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
                     ]} />
                 ))}
               </div>}
+          {panelFor('folder')}
           <input ref={replaceRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; replaceFolderImage(f) }} />
         </Section>
 
         <Section title="Cover Art Archive">
-          {ids === null && <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Reading the release ID…</div>}
+          {idInfo === null && <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Reading the release IDs…</div>}
+          {releaseFix}
           {archiveLoading && <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Searching the Cover Art Archive…</div>}
           {archiveError && (
             <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>
@@ -352,10 +596,10 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
           )}
           {sections.map(section => (
             <div key={section.kind} style={{ marginBottom: 10 }}>
-              {section.note && <div role={section.kind === 'release-missing' || section.kind === 'no-ids' ? 'status' : undefined} style={{ fontSize: 12, color: section.kind === 'release-group' ? 'var(--ink-3)' : 'var(--yellow)', marginBottom: 6 }}>{section.note}</div>}
+              {section.note && <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 6 }}>{section.note}</div>}
               {section.images.length > 0 && (
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  {sortCandidates(section.images, pictureType).map(img => archiveCard(section, img))}
+                  {sortCandidates(section.images, pictureType).map(img => archiveCard(section.releaseId, img, section.kind === 'release-group' ? 'Release group' : 'This release'))}
                 </div>
               )}
             </div>
@@ -363,93 +607,61 @@ export default function ArtStep({ trackPaths, targets, onChanged }) {
           {archive?.release && !archive.releaseGroup && ids?.releaseGroupId && (
             <button className="btn ghost sm" onClick={() => loadArchive(true)} disabled={archiveLoading}>Show the release group's art too</button>
           )}
+          {panelFor('archive')}
+
+          <div style={{ marginTop: 12 }}>
+            {!search && idInfo && (idInfo.artist || idInfo.album) && (
+              <button className="btn ghost sm" onClick={runSearch}>Search by artist and album</button>
+            )}
+            {search?.loading && <div role="status" style={{ fontSize: 12, color: 'var(--ink-3)' }}>Searching MusicBrainz for “{[idInfo?.artist, idInfo?.album].filter(Boolean).join(' – ')}”…</div>}
+            {search?.error && (
+              <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>
+                Search failed: {search.error} <button className="btn sm" onClick={runSearch}>Retry</button>
+              </div>
+            )}
+            {search?.releases && (
+              <div>
+                <div className="label" style={{ margin: '4px 0' }}>Found by artist and album</div>
+                {search.releases.length === 0 && (
+                  <Empty>No release found for “{[idInfo?.artist, idInfo?.album].filter(Boolean).join(' – ')}” has art on the Cover Art Archive ({search.searched} searched).</Empty>
+                )}
+                {search.releases.map(r => (
+                  <div key={r.id} style={{ marginBottom: 10 }}>
+                    <div style={{ fontSize: 12, color: 'var(--yellow)', marginBottom: 6 }}>{searchedReleaseLabel(r)}{r.totalTracks ? ` ${r.totalTracks} tracks.` : ''}</div>
+                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                      {sortCandidates(r.images, pictureType).map(img => archiveCard(r.imageReleaseId ?? r.id, img, r.title, { source: 'search', release: r }))}
+                    </div>
+                    {chosen?.release?.id === r.id && panelFor('search')}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </Section>
 
         <Section title="Your own image">
           <input ref={uploadRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onUpload} />
           <button className="btn" onClick={() => uploadRef.current?.click()} disabled={!!busy}>Upload an image…</button>
+          {panelFor('upload')}
         </Section>
       </>)}
 
-      {chosen && (
-        <div style={{ position: 'sticky', bottom: 0, marginTop: 8, padding: 12, border: '1.5px solid var(--cyan)', background: 'var(--bg-1)', display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-          <div style={{ width: 96, height: 96, background: 'var(--bg-2)', flex: '0 0 auto' }}>
-            {preview && <img src={preview.url} alt="" onClick={() => setLightbox(preview)} style={{ width: 96, height: 96, objectFit: 'cover', cursor: 'zoom-in' }} />}
-          </div>
-          <div style={{ flex: '1 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, overflowWrap: 'anywhere' }}>{chosen.label}</div>
-            <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
-              {preview ? `${describeImage(preview)} · embeds as ${target.label}` : error ? '' : 'Loading…'}
-            </div>
-            {chosen.source === 'archive' && (
-              <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
-                Size
-                <select className="field" value={archiveSize ?? '1200'} onChange={e => setArchiveSize(e.target.value)}>
-                  <option value="1200">1200 px</option>
-                  <option value="500">500 px</option>
-                  <option value="original">Original</option>
-                </select>
-              </label>
-            )}
-            {(chosen.source === 'archive' || chosen.source === 'upload') && (
-              <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
-                <input type="checkbox" checked={saveToFolder} onChange={e => setSaveToFolder(e.target.checked)} />
-                Also save as a folder image ({folderName.replace(/\.[^.]+$/, '')}.{(preview?.mimeType ?? 'image/jpeg').split('/')[1].replace('jpeg', 'jpg')})
-              </label>
-            )}
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
-              <button className="btn primary" disabled={!preview || !!busy || addable === 0}
-                onClick={() => apply({ add: missing.filter(t => !cannotHold.has(t.path)).map(t => t.path) })}>
-                {busy === 'apply' && !review ? 'Embedding…' : `Add to ${addable} track${addable === 1 ? '' : 's'} without art`}
-              </button>
-              <button className="btn" disabled={!preview || !!busy || !plan || (plan.replace.length === 0 && addable === 0)} onClick={useOnAll}
-                title="Tracks whose art would be replaced are listed for review first">
-                Use on every track{plan?.replace.length ? '…' : ''}
-              </button>
-              {(chosen.source === 'archive' || chosen.source === 'upload') && (
-                <button className="btn ghost" disabled={!preview || !!busy} onClick={addFolderImage}>Save as folder image only</button>
-              )}
-              <button className="btn ghost" onClick={() => choose(null)} disabled={!!busy}>Cancel</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {progress && <ProgressOverlay progress={progress} onCancel={() => { cancelled.current = true; setProgress(p => p && { ...p, cancelling: true }) }} />}
 
-      {review && (
-        <div role="dialog" aria-label="Review art to replace" style={{ marginTop: 10, padding: 12, border: '1.5px solid var(--yellow)', background: 'var(--bg-1)' }}>
-          <div style={{ fontSize: 13, marginBottom: 8 }}>
-            These tracks have another {target.label.toLowerCase()}. Tick the ones to replace{review.plan.add.length ? `; ${review.plan.add.length} track${review.plan.add.length === 1 ? '' : 's'} without art get it too` : ''}.
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflow: 'auto' }}>
-            {review.plan.replace.map(p => {
-              const current = album.images.find(i => i.paths.includes(p))
-              return (
-                <label key={p} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12 }}>
-                  <input type="checkbox" checked={review.ticked.has(p)} onChange={() => setReview(r => {
-                    const ticked = new Set(r.ticked)
-                    if (ticked.has(p)) ticked.delete(p); else ticked.add(p)
-                    return { ...r, ticked }
-                  })} />
-                  {current && <img src={current.url} alt="Current" style={{ width: 40, height: 40, objectFit: 'cover' }} />}
-                  <span aria-hidden="true">→</span>
-                  {preview && <img src={preview.url} alt="New" style={{ width: 40, height: 40, objectFit: 'cover' }} />}
-                  <span className="mono" style={{ overflowWrap: 'anywhere' }}>{fileName(p)}</span>
-                </label>
-              )
-            })}
-          </div>
-          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-            <button className="btn primary" disabled={!!busy || (review.ticked.size === 0 && review.plan.add.length === 0)}
-              onClick={() => apply({ add: review.plan.add, replace: review.plan.replace.filter(p => review.ticked.has(p)) })}>
-              {busy === 'apply' ? 'Embedding…' : `Replace ${review.ticked.size}, add ${review.plan.add.length}`}
-            </button>
-            <button className="btn ghost" onClick={() => setReview(null)} disabled={!!busy}>Back</button>
-          </div>
-        </div>
-      )}
-
-      {(error || done) && (
-        <div role={error ? 'alert' : 'status'} style={{ fontSize: 12, marginTop: 10, color: error ? 'var(--pink)' : 'var(--green)' }}>{error ?? done}</div>
+      {fixOpen && (
+        <LibraryReleaseDialog paths={trackPaths} artist={idInfo?.artist ?? ''} album={idInfo?.album ?? albumName ?? ''}
+          onlyKeys={RELEASE_ID_KEYS} addArt={false}
+          title="MUSICBRAINZ — FIX THE RELEASE FOR COVER ART"
+          note={`${fixReason?.note ?? ''} Only the release IDs are written.`.trim()}
+          onClose={() => setFixOpen(false)}
+          onApplied={writes => {
+            const n = (writes ?? []).filter(w => Object.keys(w.tags ?? {}).length).length
+            setDone(n ? `Release IDs written to ${n} track${n === 1 ? '' : 's'}. Looking for art again.` : 'No release IDs changed. Looking for art again.')
+            autoSearched.current = false
+            setSearch(null)
+            setTagsVersion(v => v + 1)
+            onChanged?.()
+          }} />
       )}
 
       {lightbox && <Lightbox url={lightbox.url} label={chosen?.label ?? ''} sublabel={describeImage(lightbox)} actions={[]} onClose={() => setLightbox(null)} />}
