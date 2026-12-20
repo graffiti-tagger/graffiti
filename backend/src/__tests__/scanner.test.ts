@@ -7,20 +7,19 @@ import assert from 'node:assert/strict'
 import { BINS, execFileP, hasBin, makeSilentFlac, makeSilentMp3 } from './helpers.js'
 
 // Point the DB singleton at a temp dir unique to this test file
-const dbDir = join(tmpdir(), `gt-scanner-db-${Date.now()}`)
+const dbDir = mkdtempSync(join(tmpdir(), 'gt-scanner-db-'))
 process.env.GT_DATA_DIR = dbDir
 
 import { getDb, upsertTrack } from '../db.js'
 import { queryEvents } from '../eventLog.js'
 import { rescanFile, scanLibrary, rebuildLibrary } from '../scanner.js'
 import { TagDrivers } from '../drivers/index.js'
-import { mkdirSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, symlinkSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { addEmbeddedArt } from '../art.js'
 import { getHealthSummary } from '../db.js'
 import { healthPolicy } from '../pipeline/health.js'
 
-mkdirSync(dbDir, { recursive: true })
 
 const driver = new TagDrivers({ metaflac: BINS.metaflac })
 

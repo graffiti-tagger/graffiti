@@ -176,16 +176,11 @@ test('library queries refuse invalid input', async () => {
 
 test('rebuild runs as a job; its status shows the result', async () => {
   const app = await routeApp(libraryRoutes)
-  const res = await app.inject(post('/api/library/rebuild'))
-  assert.equal(res.statusCode, 202)
-  const { jobId } = res.json()
-  let status
-  for (let i = 0; i < 100; i++) {
-    status = (await app.inject({ url: '/api/library/rebuild/status' })).json()
-    if (!status.running) break
-    await new Promise(r => setTimeout(r, 50))
-  }
-  assert.equal(status.jobId, jobId)
+  const job = await finishedJob(await app.inject(post('/api/library/rebuild')))
+  assert.equal(job.status, 'done')
+  const status = (await app.inject({ url: '/api/library/rebuild/status' })).json()
+  assert.equal(status.running, false)
+  assert.equal(status.jobId, job.id)
   assert.equal(status.status, 'done')
 })
 
