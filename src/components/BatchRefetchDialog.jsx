@@ -127,16 +127,16 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
   }
 
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => !running && onClose()}>
-      <div onClick={e => e.stopPropagation()} style={{ background: 'var(--bg-1)', border: '2px solid var(--line)', boxShadow: '4px 4px 0 var(--cyan)', width: 'min(96vw, 700px)', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }}>
-        <div style={{ padding: '14px 20px', borderBottom: '1.5px solid var(--line)', display: 'flex', alignItems: 'center', gap: 10, background: 'var(--bg-2)' }}>
+    <div className="dialog-backdrop" style={{ zIndex: 200 }} onClick={() => !running && onClose()}>
+      <div onClick={e => e.stopPropagation()} className="dialog" style={{ boxShadow: '4px 4px 0 var(--cyan)', width: 700, maxHeight: '85dvh' }}>
+        <div className="dialog-bar" style={{ padding: '14px 20px', borderBottom: '1.5px solid var(--line)', background: 'var(--bg-2)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 13 }}>BATCH REFETCH</span>
           <span style={{ flex: 1 }} />
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--ink-3)' }}>
             <input type="checkbox" checked={dryRun} disabled={started} onChange={e => setDryRun(e.target.checked)} style={{ accentColor: 'var(--green)' }} />
             Dry run
           </label>
-          <button className="btn ghost" disabled={running} onClick={onClose} style={{ padding: '3px 10px', fontSize: 11 }}>✕</button>
+          <button className="btn ghost" aria-label="Close" disabled={running} onClick={onClose} style={{ padding: '3px 10px', fontSize: 11 }}>✕</button>
         </div>
         <div style={{ flex: 1, overflow: 'auto', padding: '16px 20px' }}>
           {!started && <p style={{ fontSize: 12, color: 'var(--ink-3)' }}>Ready to refetch metadata and cover art for {paths.length} tracks. Albums are processed sequentially with MusicBrainz rate limiting.</p>}
@@ -148,8 +148,8 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
           {error && <div style={{ color: 'var(--pink)', fontSize: 12, marginBottom: 10 }}>{error}</div>}
           {statusEntries.map(([path, item]) => {
             return (
-              <div key={path} style={{ padding: '8px 10px', borderBottom: '1px solid var(--line-soft)', display: 'flex', gap: 10, alignItems: 'baseline' }}>
-                <span style={{ flex: 1, fontSize: 12 }}>{item.albumartist ? `${item.albumartist} — ` : ''}{item.album || path}</span>
+              <div key={path} style={{ padding: '8px 10px', borderBottom: '1px solid var(--line-soft)', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'baseline' }}>
+                <span style={{ flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere', fontSize: 12 }}>{item.albumartist ? `${item.albumartist} — ` : ''}{item.album || path}</span>
                 <span style={{ color: STATUS_COLOR[item.status] || 'var(--ink-4)', fontSize: 10, textTransform: 'uppercase' }}>{albumStatusLabel(item)}</span>
                 {item.healthAfter != null && <span style={{ color: item.diff > 0 ? 'var(--green)' : 'var(--ink-3)', fontSize: 10 }}>{item.healthBefore}% → {item.healthAfter}% · {item.nWritten} updated · {item.nSkipped} skipped</span>}
                 {dryRun && item.previewed && item.paths?.length > 0 && <button className="btn primary" disabled={running} onClick={() => applyAlbum(path, item.paths)} style={{ padding: '3px 8px', fontSize: 10 }}>Apply album</button>}
@@ -163,7 +163,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
             </div>
           ))}
         </div>
-        <div style={{ padding: '12px 20px', borderTop: '1.5px solid var(--line)', display: 'flex', alignItems: 'center', gap: 8, background: 'var(--bg-2)' }}>
+        <div className="dialog-bar wrap" style={{ padding: '12px 20px', borderTop: '1.5px solid var(--line)', gap: 8, background: 'var(--bg-2)' }}>
           {!started && <button className="btn primary" disabled={!paths.length || (automatic && (minScore === '' || !Number.isFinite(Number(minScore)) || Number(minScore) < 0 || Number(minScore) >= 100))} onClick={() => run(paths)}>{automatic ? 'Start automatic refetch' : 'Start refetch'}</button>}
           {!running && started && !dryRun && <button className="btn" onClick={resume}>Resume unfinished</button>}
           {!running && started && automatic && <button className="btn" onClick={startNewRun}>Start new run</button>}

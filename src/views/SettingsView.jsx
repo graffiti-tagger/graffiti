@@ -11,34 +11,41 @@ import { readSSEStream } from '../components/ProcessPanel.jsx'
 import { toast } from '../components/Toast.jsx'
 import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
 
+// Gives controls inside a SettingRow the row's label as their accessible name.
+const RowLabelContext = React.createContext(undefined)
+
 const SettingRow = ({ label, hint, children, style }) => {
   const isMobile = useIsMobile()
+  const labelId = React.useId()
   return (
     <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "240px 1fr", gap: isMobile ? 6 : 24, padding: "14px 0", borderBottom: "1px solid var(--line-soft)", ...style }}>
       <div>
-        <div style={{ fontSize: 13, fontWeight: 600 }}>{label}</div>
+        <div id={labelId} style={{ fontSize: 13, fontWeight: 600 }}>{label}</div>
         {hint && <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 3 }}>{hint}</div>}
       </div>
-      <div>{children}</div>
+      <div><RowLabelContext.Provider value={labelId}>{children}</RowLabelContext.Provider></div>
     </div>
   )
 }
 
-const Toggle = ({ on, onChange, disabled }) => (
-  <span onClick={() => !disabled && onChange(!on)} style={{
-    display: "inline-block", width: 42, height: 22,
+const Toggle = ({ on, onChange, disabled }) => {
+  const labelId = React.useContext(RowLabelContext)
+  return (
+  <button type="button" role="switch" aria-checked={!!on} aria-labelledby={labelId} disabled={disabled} onClick={() => onChange(!on)} style={{
+    display: "inline-block", width: 42, height: 24, padding: 0,
     background: on ? "var(--green)" : "var(--bg-3)",
     border: "1.5px solid var(--line)",
-    position: "relative", cursor: "pointer",
+    position: "relative", cursor: "pointer", verticalAlign: "middle",
   }}>
-    <span style={{
-      position: "absolute", top: 1, left: on ? 21 : 1,
-      width: 16, height: 16,
+    <span aria-hidden="true" style={{
+      position: "absolute", top: 2, left: on ? 21 : 1,
+      width: 17, height: 17,
       background: "var(--ink)",
       transition: "left 120ms",
     }} />
-  </span>
-)
+  </button>
+  )
+}
 
 const TAG_MODE_COLOR = {
   mandatory: 'var(--green)',
@@ -57,8 +64,8 @@ const TagModeToggle = ({ tagKey, value, onChange, readOnly }) => {
       {opts.map((opt, i) => {
         const active = value === opt
         return (
-          <button key={opt} onClick={() => onChange(opt)} style={{
-            padding: '3px 11px', fontSize: 11, fontWeight: active ? 700 : 400,
+          <button key={opt} aria-pressed={active} onClick={() => onChange(opt)} style={{
+            padding: '3px 11px', minHeight: 24, fontSize: 11, fontWeight: active ? 700 : 400,
             letterSpacing: '0.04em',
             background: active ? TAG_MODE_COLOR[opt] : 'var(--bg-2)',
             color: active ? 'oklch(0.12 0 0)' : 'var(--ink-3)',
@@ -76,9 +83,11 @@ const TagModeToggle = ({ tagKey, value, onChange, readOnly }) => {
 // typing replaces it, Clear removes it.
 const SecretField = ({ mb, field, onChange, type = "text", placeholder }) => {
   const stored = mb[`${field}Set`] && !mb[field]
+  const labelId = React.useContext(RowLabelContext)
   return (
     <div style={{ display: "flex", gap: 6 }}>
       <input
+        aria-labelledby={labelId}
         type={type}
         className="field"
         autoComplete="off"
@@ -93,13 +102,16 @@ const SecretField = ({ mb, field, onChange, type = "text", placeholder }) => {
 
 const PathField = ({ value, onChange, mode = "dir" }) => {
   const [open, setOpen] = React.useState(false)
+  const labelId = React.useContext(RowLabelContext)
   return (
     <>
-      <div style={{ display: "flex", gap: 6 }}>
+      <div style={{ display: "flex", gap: 6, minWidth: 0 }}>
         <input
+          aria-labelledby={labelId}
           className="field path"
           value={value}
           onChange={e => onChange(e.target.value)}
+          style={{ minWidth: 0 }}
         />
         <button className="btn" onClick={() => setOpen(true)}>Browse…</button>
       </div>
@@ -201,7 +213,7 @@ const TagManagerPanel = () => {
                 <span style={{ fontFamily: "var(--f-mono)", color: "var(--ink-3)" }}>{t.key}</span>
                 <span style={{ flex: 1 }}>{t.label}</span>
                 {t.readOnly && <span style={{ fontSize: 10, color: "var(--ink-4)" }}>ro</span>}
-                <button className="btn ghost" style={{ padding: "0 6px", fontSize: 10 }} disabled={busy} onClick={() => call('DELETE', '/api/tags/schema/definitions', { key: t.key })}>×</button>
+                <button className="btn ghost" aria-label={`Delete ${t.key}`} style={{ padding: "0 6px", fontSize: 10 }} disabled={busy} onClick={() => call('DELETE', '/api/tags/schema/definitions', { key: t.key })}>×</button>
               </div>
             ))}
           </div>
@@ -428,10 +440,11 @@ const SettingsView = ({ onAddMusic }) => {
             {isMobile && <div style={{ padding: "14px 16px 6px", fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.06em", borderBottom: "1.5px solid var(--line)" }}>SETTINGS</div>}
             <div style={isMobile ? { flex: 1, overflowY: "auto" } : {}}>
               {sections.map(s => (
-                <div key={s.id} onClick={() => {
+                <button type="button" key={s.id} aria-current={section === s.id && !isMobile && !s.path ? "true" : undefined} onClick={() => {
                   if (s.path) { navigate(s.path); return }
                   setSection(s.id); if (isMobile) setMobileShowContent(true)
                 }} style={{
+                  width: "100%", textAlign: "left", font: "inherit", borderTop: "none", borderRight: "none", borderRadius: 0,
                   padding: isMobile ? "14px 20px" : "8px 16px",
                   fontSize: 13, fontWeight: section === s.id && !isMobile ? 700 : 500,
                   background: section === s.id && !isMobile ? "color-mix(in oklch, var(--green) 12%, transparent)" : "transparent",
@@ -442,8 +455,8 @@ const SettingsView = ({ onAddMusic }) => {
                   display: "flex", alignItems: "center", justifyContent: "space-between",
                 }}>
                   <span>{s.label}<Marker tone={s.marker} /></span>
-                  {(isMobile || s.path) && <span style={{ color: "var(--ink-4)", fontSize: 16 }}>›</span>}
-                </div>
+                  {(isMobile || s.path) && <span aria-hidden="true" style={{ color: "var(--ink-4)", fontSize: 16 }}>›</span>}
+                </button>
               ))}
             </div>
           </div>
@@ -481,7 +494,7 @@ const SettingsView = ({ onAddMusic }) => {
           {section === "logging" && (
             <div style={{ maxWidth: isMobile ? '100%' : 720 }}>
               <SettingRow label="Log level" hint="Lowest level kept in the event log (Settings → Events). Info records imports, promotes and jobs; Debug adds every pipeline step and is meant for tracking down a problem.">
-                <select className="field" value={config.logLevel ?? "info"} onChange={e => set("logLevel")(e.target.value)}>
+                <select className="field" aria-label="Log level" value={config.logLevel ?? "info"} onChange={e => set("logLevel")(e.target.value)}>
                   <option value="debug">Debug</option>
                   <option value="info">Info</option>
                   <option value="warn">Warning</option>
@@ -508,10 +521,11 @@ const SettingsView = ({ onAddMusic }) => {
               <SettingRow label="Watch interval" hint="How often the inbox is checked for new files (seconds, 5–3600).">
                 <input
                   type="number" min={5} max={3600} step={5}
+                  aria-label="Watch interval in seconds"
                   value={config.watchIntervalSec ?? 15}
                   onChange={e => set("watchIntervalSec")(Math.min(3600, Math.max(5, Number(e.target.value) || 15)))}
                   disabled={!config.watchFolders}
-                  style={{ width: 90, fontFamily: "var(--f-mono)", fontSize: 13 }}
+                  style={{ width: 90, minHeight: 24, fontFamily: "var(--f-mono)", fontSize: 13 }}
                 />
               </SettingRow>
               <SettingRow
@@ -538,7 +552,7 @@ const SettingsView = ({ onAddMusic }) => {
           {section === "naming" && (
             <div style={{ maxWidth: isMobile ? '100%' : 820 }}>
               <SettingRow label="Path template" hint="Used when promoting from inbox or renaming from tags.">
-                <input className="field path" value={config.pathTemplate} onChange={e => set("pathTemplate")(e.target.value)} />
+                <input className="field path" aria-label="Path template" value={config.pathTemplate} onChange={e => set("pathTemplate")(e.target.value)} />
               </SettingRow>
 
               <div style={{ marginTop: 16, padding: 14, background: "var(--bg-2)", border: "1.5px solid var(--line)" }}>
@@ -562,12 +576,12 @@ const SettingsView = ({ onAddMusic }) => {
                 <div className="label" style={{ marginBottom: 8 }}>Available placeholders</div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {placeholders.map(p => (
-                    <span key={p} onClick={() => set("pathTemplate")(config.pathTemplate + p)} style={{
+                    <button type="button" key={p} aria-label={`Add ${p} to the template`} onClick={() => set("pathTemplate")(config.pathTemplate + p)} style={{
                       fontFamily: "var(--f-mono)", fontSize: 12,
                       padding: "4px 10px", background: "var(--bg-2)",
                       border: "1.5px solid var(--line)", color: "var(--cyan)",
                       cursor: "pointer",
-                    }}>{p}</span>
+                    }}>{p}</button>
                   ))}
                 </div>
               </div>
@@ -596,7 +610,7 @@ const SettingsView = ({ onAddMusic }) => {
               </div>
 
               <SettingRow label="Username">
-                <input className="field" value={config.musicbrainz.username} onChange={e => setMb("username")(e.target.value)} />
+                <input className="field" aria-label="MusicBrainz username" value={config.musicbrainz.username} onChange={e => setMb("username")(e.target.value)} />
               </SettingRow>
               <SettingRow label="Password">
                 <SecretField type="password" mb={config.musicbrainz} field="password" onChange={setMbSecrets} />
@@ -635,6 +649,7 @@ const SettingsView = ({ onAddMusic }) => {
                   {["r128", "legacy"].map(opt => (
                     <button
                       key={opt}
+                      aria-pressed={config.replaygainStandard === opt}
                       onClick={() => set("replaygainStandard")(opt)}
                       style={{
                         padding: "5px 16px", fontSize: 12, fontWeight: 700, letterSpacing: "0.04em",
@@ -655,6 +670,7 @@ const SettingsView = ({ onAddMusic }) => {
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                   <input
                     type="range" min={0} max={1} step={0.05}
+                    aria-label="AcoustID confidence threshold"
                     value={config.acoustidConfidenceThreshold}
                     onChange={e => set("acoustidConfidenceThreshold")(Number(e.target.value))}
                     style={{ flex: 1, accentColor: "var(--cyan)" }}
@@ -806,16 +822,19 @@ const SettingsView = ({ onAddMusic }) => {
                 const ok = status?.ok ?? null
                 const ver = status?.version ?? null
                 return (
-                  <div key={key} style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr 90px 30px" : "150px 1fr 90px 30px", gap: 14, alignItems: "center", padding: "10px 0", borderBottom: "1px solid var(--line-soft)" }}>
-                    <div>
+                  // Phones: name, version and status dot on one line, the path field full width below
+                  <div key={key} style={{ display: "grid", gridTemplateColumns: isMobile ? "minmax(0, 1fr) minmax(0, auto) 10px" : "150px minmax(0, 1fr) 90px 30px", gridTemplateAreas: isMobile ? '"name ver dot" "path path path"' : '"name path ver dot"', gap: isMobile ? "8px 12px" : 14, alignItems: "center", padding: "10px 0", borderBottom: "1px solid var(--line-soft)" }}>
+                    <div style={{ gridArea: "name", minWidth: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: 13 }}>{label}</div>
                       <div style={{ fontSize: 11, color: "var(--ink-3)" }}>{desc}</div>
                     </div>
-                    <PathField value={config.bins[key]} onChange={setBinAndCheck(key)} mode="file" />
-                    <div style={{ fontSize: 12, color: ok === null ? "var(--ink-4)" : ok ? "var(--green)" : "var(--ink-4)", fontFamily: "var(--f-mono)" }}>
+                    <div style={{ gridArea: "path", minWidth: 0 }}>
+                      <PathField value={config.bins[key]} onChange={setBinAndCheck(key)} mode="file" />
+                    </div>
+                    <div style={{ gridArea: "ver", minWidth: 0, overflowWrap: "anywhere", fontSize: 12, color: ok === null ? "var(--ink-4)" : ok ? "var(--green)" : "var(--ink-4)", fontFamily: "var(--f-mono)" }}>
                       {ok === null ? "…" : ok ? `v${ver}` : "missing"}
                     </div>
-                    <span style={{ width: 10, height: 10, borderRadius: "50%", background: ok === null ? "var(--bg-3)" : ok ? "var(--green)" : "var(--pink)", display: "block", margin: "0 auto" }} />
+                    <span style={{ gridArea: "dot", width: 10, height: 10, borderRadius: "50%", background: ok === null ? "var(--bg-3)" : ok ? "var(--green)" : "var(--pink)", display: "block", margin: "0 auto" }} />
                   </div>
                 )
               })}

@@ -71,26 +71,26 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
 
   return (
     <div
-      style={{ position: 'fixed', inset: 0, zIndex: 110, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+      className="dialog-backdrop"
+      style={{ zIndex: 110 }}
       onClick={onClose}
     >
       <div
         onClick={e => e.stopPropagation()}
+        className="dialog"
         style={{
-          width: 'min(92vw, 1200px)', height: 'min(90vh, 820px)',
-          background: 'var(--bg-1)', border: '2px solid var(--line)',
+          width: 'min(92vw, 1200px)', height: 'min(90dvh, 820px)',
           boxShadow: '4px 4px 0 var(--cyan)',
-          display: 'flex', flexDirection: 'column',
         }}
       >
         {/* Header */}
-        <div style={{ padding: '0 16px', height: 48, display: 'flex', alignItems: 'center', gap: 12, borderBottom: '1.5px solid var(--line)', flex: '0 0 auto', background: 'var(--bg-2)' }}>
+        <div className="dialog-bar" style={{ padding: '8px 16px', minHeight: 48, gap: 12, borderBottom: '1.5px solid var(--line)', background: 'var(--bg-2)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 14, letterSpacing: '0.04em' }}>{headerLabel}</span>
-          <span style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)' }}>
+          <span style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap', flexShrink: 0 }}>
             {paths.length} track{paths.length !== 1 ? 's' : ''}
           </span>
           {issues !== null && issues.length > 0 && (
-            <span style={{ fontSize: 11, color: 'var(--yellow)', fontFamily: 'var(--f-mono)' }}>
+            <span style={{ fontSize: 11, color: 'var(--yellow)', fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap', flexShrink: 0 }}>
               · {issues.length} issue{issues.length !== 1 ? 's' : ''}
             </span>
           )}
@@ -112,9 +112,9 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
           </div>
         ) : (
           /* Two-column layout: left panel + process panel */
-          <div style={{ flex: 1, display: 'flex', minHeight: 0, background: 'var(--bg-0)' }}>
-            {/* Left: issues + track list */}
-            <div style={{ width: 260, borderRight: '1.5px solid var(--line)', display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--bg-1)' }}>
+          <div className="dialog-split" style={{ background: 'var(--bg-0)' }}>
+            {/* Left (top on phones): issues + track list */}
+            <div className="dialog-side" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'auto', background: 'var(--bg-1)' }}>
 
               {/* Issues section */}
               <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', flex: '0 0 auto' }}>
@@ -176,7 +176,7 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
                             cursor: 'pointer', userSelect: 'none',
                           }}
                         >
-                          <input type="checkbox" checked={active} onChange={() => {}} onClick={e => e.stopPropagation()}
+                          <input type="checkbox" checked={active} onChange={() => togglePath(p)} onClick={e => e.stopPropagation()} aria-label={filename}
                             style={{ accentColor: 'var(--cyan)', flex: '0 0 auto', pointerEvents: 'none' }} />
                           <span style={{ fontSize: 11, fontFamily: 'var(--f-mono)', color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {filename}

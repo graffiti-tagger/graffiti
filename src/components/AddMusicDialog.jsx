@@ -1,4 +1,5 @@
 import React from 'react'
+import { pressable } from '../lib/a11y.js'
 import { useNavigate } from 'react-router-dom'
 import ProcessPanel from './ProcessPanel.jsx'
 import BatchJobs, { startBatch } from './BatchJobs.jsx'
@@ -70,7 +71,7 @@ const IngestProgress = ({ job, onDismiss }) => {
     <div style={{ padding: '6px 0', borderBottom: '1px solid var(--line-soft)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
         <span style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
-        {isDone && <button className="btn ghost" onClick={onDismiss} style={{ padding: '1px 7px', fontSize: 10, color: 'var(--ink-4)', flex: '0 0 auto' }}>✕</button>}
+        {isDone && <button className="btn ghost" aria-label="Dismiss" onClick={onDismiss} style={{ padding: '1px 7px', fontSize: 10, color: 'var(--ink-4)', flex: '0 0 auto' }}>✕</button>}
       </div>
       <div style={{ height: 3, background: 'var(--bg-3)', position: 'relative', overflow: 'hidden', marginBottom: 4 }}>
         {pct !== null ? (
@@ -191,7 +192,8 @@ const FileDropZone = ({ onJobUpdate, onJobAdd }) => {
         Drag and drop audio files or a .zip archive here, or click to open the file picker.
       </div>
       <div
-        onClick={() => inputRef.current?.click()}
+        {...pressable(() => inputRef.current?.click())}
+        aria-label="Choose audio files or a .zip archive to upload"
         onDragOver={e => { e.preventDefault(); setDragging(true) }}
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
@@ -324,7 +326,7 @@ const ServerBrowser = ({ onFilesSelected }) => {
           <React.Fragment key={crumb.path}>
             {i > 0 && <span style={{ color: 'var(--ink-4)', fontSize: 11 }}>/</span>}
             <span
-              onClick={() => loadDir(crumb.path)}
+              {...(i === breadcrumbs.length - 1 ? {} : pressable(() => loadDir(crumb.path)))}
               style={{
                 fontSize: 11, fontFamily: 'var(--f-mono)',
                 color: i === breadcrumbs.length - 1 ? 'var(--ink-2)' : 'var(--cyan)',
@@ -365,13 +367,14 @@ const ServerBrowser = ({ onFilesSelected }) => {
               }}
             >
               {isAudio ? (
-                <input type="checkbox" checked={isSel} onChange={() => {}}
-                  onClick={ev => { ev.stopPropagation(); toggle(e.path) }}
+                <input type="checkbox" checked={isSel} onChange={() => toggle(e.path)}
+                  onClick={ev => ev.stopPropagation()}
+                  aria-label={e.name}
                   style={{ accentColor: 'var(--cyan)', flex: '0 0 auto', pointerEvents: 'none' }} />
               ) : (
                 <span style={{ width: 14, flex: '0 0 auto', fontSize: 10, color: 'var(--ink-4)' }}>▶</span>
               )}
-              <span style={{
+              <span {...(e.isDir ? { ...pressable(() => loadDir(e.path)), 'aria-label': `Open folder ${e.name}` } : {})} style={{
                 fontSize: e.isDir ? 13 : 12, fontWeight: e.isDir ? 600 : 400,
                 color: e.isDir ? 'var(--ink-2)' : 'var(--ink-3)',
                 flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -523,23 +526,23 @@ const AddMusicDialog = ({ onClose }) => {
 
   return (
     <div
-      style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+      className="dialog-backdrop"
+      style={{ zIndex: 100 }}
       onClick={onClose}
     >
       <div
         onClick={e => e.stopPropagation()}
+        className="dialog"
         style={{
-          width: 'min(96vw, 1200px)', height: 'min(96dvh, 820px)',
-          background: 'var(--bg-1)', border: '2px solid var(--line)',
+          width: 1200, height: 820,
           boxShadow: '4px 4px 0 var(--pink)',
-          display: 'flex', flexDirection: 'column',
         }}
       >
         {/* Dialog header */}
-        <div style={{ padding: '0 12px', height: 48, display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1.5px solid var(--line)', flex: '0 0 auto', background: 'var(--bg-2)' }}>
+        <div className="dialog-bar" style={{ padding: '0 12px', height: 48, gap: 8, borderBottom: '1.5px solid var(--line)', background: 'var(--bg-2)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 14, letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>ADD MUSIC</span>
           <span style={{ flex: 1 }} />
-          <button className="btn ghost" onClick={onClose} style={{ padding: '3px 10px', fontSize: 11, flexShrink: 0 }}>✕</button>
+          <button className="btn ghost" aria-label="Close" onClick={onClose} style={{ padding: '3px 10px', fontSize: 11, flexShrink: 0 }}>✕</button>
         </div>
 
         {/* ── Phase 1: Add panel ── */}
@@ -603,7 +606,7 @@ const AddMusicDialog = ({ onClose }) => {
               </label>
               <label
                 title="Identify, tag, scan ReplayGain and promote to the library on the server. Keeps running if you close this dialog; tracks needing review stay in the inbox."
-                style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ink-3)', cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ink-3)', cursor: 'pointer', userSelect: 'none' }}
               >
                 <input
                   type="checkbox"

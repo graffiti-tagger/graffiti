@@ -1,4 +1,5 @@
 import React from 'react'
+import { pressable } from '../lib/a11y.js'
 import { toast } from './Toast.jsx'
 import { fingerprintReleases, rankReleaseCandidates } from './releaseCandidates.js'
 import { promoteOutcome } from './promoteOutcome.js'
@@ -391,14 +392,16 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
 
   return (
     <div
-      style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'oklch(0 0 0 / 0.75)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+      className="dialog-backdrop"
+      style={{ zIndex: 200, '--backdrop': 'oklch(0 0 0 / 0.75)' }}
       onClick={onClose}
     >
       <div
         onClick={e => e.stopPropagation()}
-        style={{ background: 'var(--bg-1)', border: '2px solid var(--line)', boxShadow: '4px 4px 0 var(--cyan)', width: 'min(96vw, 1200px)', maxHeight: '92vh', display: 'flex', flexDirection: 'column' }}
+        className="dialog"
+        style={{ boxShadow: '4px 4px 0 var(--cyan)', width: 1200, maxHeight: '92dvh' }}
       >
-        <div style={{ padding: '12px 16px', borderBottom: '1.5px solid var(--line)', display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 auto' }}>
+        <div className="dialog-bar" style={{ padding: '12px 16px', borderBottom: '1.5px solid var(--line)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em' }}>
             {masterResult?.bestMatch ? 'REVIEW ALBUM' : 'TAG ALBUM'}
           </span>
@@ -408,7 +411,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
           <span style={{ flex: 1 }} />
           <span style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 240 }}>{group.name}</span>
           <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>{group.paths.length} tracks</span>
-          <button className="btn ghost" onClick={onClose} style={{ padding: '3px 8px', fontSize: 11, flex: '0 0 auto' }}>✕</button>
+          <button className="btn ghost" aria-label="Close" onClick={onClose} style={{ padding: '3px 8px', fontSize: 11, flex: '0 0 auto' }}>✕</button>
         </div>
         <div style={{ overflow: 'auto', flex: 1 }}>
           <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--line-soft)' }}>
@@ -442,7 +445,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
                 const countryLabel = rel.country ? (COUNTRY_NAMES[rel.country] ?? rel.country) : null
                 const selected = rel.id === selectedId
                 return (
-                  <div key={rel.id} onClick={() => !tracklistLoading && pickRelease(rel)} style={{
+                  <div key={rel.id} {...pressable(() => pickRelease(rel), { disabled: tracklistLoading })} aria-pressed={selected} style={{
                     padding: '7px 10px', cursor: tracklistLoading ? 'wait' : 'pointer', fontSize: 12,
                     background: selected ? 'color-mix(in oklch, var(--cyan) 12%, transparent)' : 'var(--bg-2)',
                     border: `1.5px solid ${selected ? 'var(--cyan)' : 'var(--line)'}`,
@@ -656,7 +659,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
             )}
           </div>
         </div>
-        <div style={{ padding: '12px 16px', borderTop: '1.5px solid var(--line)', display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' }}>
+        <div className="dialog-bar wrap" style={{ padding: '12px 16px', borderTop: '1.5px solid var(--line)', gap: 8 }}>
           {error && <span style={{ fontSize: 11, color: 'var(--pink)', flex: 1, marginRight: 8 }}>{error}</span>}
           {!error && <span style={{ flex: 1 }} />}
           <button className="btn ghost sm" onClick={onClose}>Cancel</button>

@@ -26,19 +26,19 @@ export default function TagAuditDialog({ onClose, onComplete }) {
   const mismatches = results?.filter(item => item.differing.length) ?? []
   const failures = results?.filter(item => item.error) ?? []
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <div style={{ background: 'var(--bg-1)', border: '2px solid var(--line)', width: 'min(96vw, 700px)', maxHeight: '85vh', display: 'flex', flexDirection: 'column', padding: 20, gap: 12 }}>
+    <div className="dialog-backdrop" style={{ zIndex: 200 }}>
+      <div className="dialog" style={{ width: 700, maxHeight: '85dvh', padding: 20, gap: 12 }}>
         <strong>DATABASE TAG AUDIT</strong>
         <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Compare stored tags with files. Repair writes database values for differing tags and verifies them; other file tags are preserved.</div>
         {error && <div style={{ color: 'var(--pink)' }}>{error}</div>}
         {results && <div style={{ fontSize: 12 }}>{results.length} files checked · {mismatches.length} differ · {failures.length} errors</div>}
-        <div style={{ overflow: 'auto', fontSize: 12 }}>
+        <div style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', fontSize: 12, overflowWrap: 'anywhere' }}>
           {[...mismatches, ...failures].map(item => <div key={item.path} style={{ padding: 8, borderBottom: '1px solid var(--line-soft)' }}>
             <div>{item.path}</div>
             <div style={{ color: item.error ? 'var(--pink)' : 'var(--yellow)' }}>{item.error || item.differing.join(', ')}</div>
           </div>)}
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div className="dialog-bar wrap" style={{ gap: 8 }}>
           <button className="btn primary" disabled={running} onClick={() => run()}>{running ? 'Working…' : 'Scan tags'}</button>
           <button className="btn" disabled={running || !mismatches.length} onClick={() => {
             if (window.confirm(`Write database tags to ${mismatches.length} files?`)) run(mismatches.map(item => item.path), true)

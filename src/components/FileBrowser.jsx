@@ -1,4 +1,5 @@
 import React from 'react'
+import { isActivationKey, pressable } from '../lib/a11y.js'
 
 const useLs = (path, showHidden) => {
   const [state, setState] = React.useState({ data: null, loading: true, error: null })
@@ -54,20 +55,16 @@ export const FileBrowser = ({ initialPath, mode = 'dir', onSelect, onClose }) =>
   return (
     <div
       onClick={onClose}
-      style={{
-        position: 'fixed', inset: 0, zIndex: 100,
-        background: 'oklch(0 0 0 / 0.6)',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-      }}
+      className="dialog-backdrop"
+      style={{ zIndex: 100, '--backdrop': 'oklch(0 0 0 / 0.6)' }}
     >
       <div
         onClick={e => e.stopPropagation()}
+        className="dialog"
         style={{
-          width: 560, maxHeight: '70vh',
-          background: 'var(--bg-1)',
+          width: 560, maxHeight: '70dvh',
           border: '1.5px solid var(--green)',
           boxShadow: '6px 6px 0 var(--pink)',
-          display: 'flex', flexDirection: 'column',
         }}
       >
         {/* Header */}
@@ -100,13 +97,14 @@ export const FileBrowser = ({ initialPath, mode = 'dir', onSelect, onClose }) =>
           color: 'var(--ink-3)',
         }}>
           <span
-            onClick={() => navigate('/')}
+            {...pressable(() => navigate('/'))}
+            aria-label="Root folder"
             style={{ cursor: 'pointer', color: 'var(--cyan)' }}
           >/</span>
           {crumbs.map((c, i) => (
             <React.Fragment key={c.path}>
               <span
-                onClick={() => navigate(c.path)}
+                {...pressable(() => navigate(c.path))}
                 style={{
                   cursor: 'pointer',
                   color: i === crumbs.length - 1 ? 'var(--ink)' : 'var(--cyan)',
@@ -130,7 +128,8 @@ export const FileBrowser = ({ initialPath, mode = 'dir', onSelect, onClose }) =>
             <>
               {data.parent && (
                 <div
-                  onClick={() => navigate(data.parent)}
+                  {...pressable(() => navigate(data.parent))}
+                  aria-label="Up one folder"
                   style={rowStyle(false)}
                 >
                   <span style={{ color: 'var(--ink-3)' }}>↑</span>
@@ -143,7 +142,14 @@ export const FileBrowser = ({ initialPath, mode = 'dir', onSelect, onClose }) =>
                 return (
                   <div
                     key={entry.path}
-                    onClick={() => handleEntryClick(entry)}
+                    {...pressable(() => handleEntryClick(entry), { disabled: dimmed })}
+                    // Enter opens a folder (like double-click); Space selects it
+                    onKeyDown={dimmed ? undefined : e => {
+                      if (!isActivationKey(e)) return
+                      e.preventDefault()
+                      if (e.key === 'Enter' && entry.isDir) navigate(entry.path)
+                      else handleEntryClick(entry)
+                    }}
                     onDoubleClick={() => handleEntryDoubleClick(entry)}
                     style={{
                       ...rowStyle(isSelected),
@@ -180,7 +186,7 @@ export const FileBrowser = ({ initialPath, mode = 'dir', onSelect, onClose }) =>
         }}>
           <span style={{
             fontFamily: 'var(--f-mono)', fontSize: 11,
-            color: 'var(--ink-3)', flex: 1,
+            color: 'var(--ink-3)', flex: 1, minWidth: 0,
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>
             {selectedPath || <span style={{ color: 'var(--ink-4)' }}>nothing selected</span>}
