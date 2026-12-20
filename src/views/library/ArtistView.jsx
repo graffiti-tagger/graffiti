@@ -40,7 +40,7 @@ export default function ArtistView({ artist, artistNode, albums, albumsError, on
         setReview(null)
       }
       const moved = writes.find(w => w.tags.albumartist !== undefined)
-      onChanged?.({ albumartist: moved?.tags.albumartist })
+      onChanged?.({ albumartist: moved?.tags.albumartist, paths: writes.map(w => w.path) })
     } catch (e) { setError(errorMessage(e)) }
     finally { setBusy(false) }
   }

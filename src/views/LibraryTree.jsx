@@ -9,8 +9,11 @@ import { jobClient } from '../lib/jobClient.js'
 import { JobBar } from '../components/JobProgress.jsx'
 import { findSelectedTrack } from '../components/libraryTracks.js'
 import { getJSON } from '../lib/api.js'
+import { toast } from '../components/Toast.jsx'
 import { treeKeyAction } from '../lib/a11y.js'
 import { useLibraryTree, useTreeSearch } from './library/useLibraryTree.js'
+import { trackAlbums } from './library/libraryApi.js'
+import { followAlbum, followArtist, splitNote } from './library/albumIdentity.js'
 import { albumKey, treeRows, isSelectedRow, selectionFromParams, selectionToParams } from './library/treeRows.js'
 import { plural } from './library/format.js'
 import AlbumView from './library/AlbumView.jsx'
@@ -24,6 +27,15 @@ const MIN_PANEL = 220
 const MAX_PANEL = 600
 const SESSION_KEY = 'gt-library-state'
 const LS_PANEL_KEY = 'gt-library-panel-width'
+// The open album's files, so it can be found again once renamed elsewhere (the Grid)
+const PATHS_KEY = 'gt-library-album-paths'
+
+function savedAlbumPaths() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(PATHS_KEY) ?? 'null')
+    return typeof saved?.key === 'string' && Array.isArray(saved.paths) ? saved : null
+  } catch { return null }
+}
 
 // The artist an album lands under once its album artist is set: the first
 // of several split on ";" (as the tree splits them)
@@ -153,7 +165,24 @@ const LibraryTree = ({ onAddMusic }) => {
     }
   }, [openMap, result, sel, isMobile, ensureAlbums, ensureTracks, lib.albums, lib.tracks])
 
-  const selTracks = sel?.album != null ? lib.tracks[albumKey(sel.artist, sel.album)] : undefined
+  // After following a renamed album, its files are shown until they load under the new name
+  const carry = React.useRef(null)
+  const selKey = sel?.album != null ? albumKey(sel.artist, sel.album) : null
+  const loadedTracks = selKey != null ? lib.tracks[selKey] : undefined
+  const selTracks = loadedTracks ?? (selKey != null && carry.current?.key === selKey ? carry.current.tracks : undefined)
+  React.useEffect(() => { if (loadedTracks) carry.current = null }, [loadedTracks])
+
+  // The open album's files: where to look for it once it is renamed
+  const known = React.useRef(undefined)
+  if (known.current === undefined) known.current = savedAlbumPaths()
+  React.useEffect(() => {
+    if (selKey == null || !selTracks?.length) return
+    known.current = { key: selKey, paths: selTracks.map(t => t.path) }
+    try { sessionStorage.setItem(PATHS_KEY, JSON.stringify(known.current)) } catch { /* storage full or off */ }
+  }, [selKey, selTracks])
+
+  const selRef = React.useRef(sel)
+  selRef.current = sel
   // Links from before selections carried the path name the track by number
   React.useEffect(() => {
     if (sel?.kind !== 'track' || sel.path || !selTracks) return
@@ -162,7 +191,7 @@ const LibraryTree = ({ onAddMusic }) => {
   }, [sel, selTracks])
 
   React.useEffect(() => {
-    const handler = () => lib.refresh(keep())
+    const handler = () => changed()
     window.addEventListener('gt:library-refresh', handler)
     return () => window.removeEventListener('gt:library-refresh', handler)
   })
@@ -179,18 +208,71 @@ const LibraryTree = ({ onAddMusic }) => {
     return { artists: [...new Set(artists)], albums }
   }
 
-  // After an edit: an album or track whose album artist or album changed has moved
-  const changed = moved => {
-    let next = sel
-    if (sel && sel.kind !== 'artist' && (moved?.album || moved?.albumartist)) {
-      next = { ...sel, artist: (moved.albumartist && firstArtist(moved.albumartist)) || sel.artist, album: moved.album || sel.album }
-      select(next)
-    } else if (sel?.kind === 'artist' && moved?.albumartist) {
-      next = { kind: 'artist', artist: firstArtist(moved.albumartist) || sel.artist }
+  // Where the selection is after an edit, from the edit itself (when the
+  // index can't be asked): a new album artist or album moves it
+  const fromEdit = (from, moved) => {
+    if (from.kind !== 'artist' && (moved?.album || moved?.albumartist)) {
+      return { ...from, artist: (moved.albumartist && firstArtist(moved.albumartist)) || from.artist, album: moved.album || from.album }
+    }
+    if (from.kind === 'artist' && moved?.albumartist) return { kind: 'artist', artist: firstArtist(moved.albumartist) || from.artist }
+    return from
+  }
+
+  // After a write: an edit can rename the album or change its album artist,
+  // so ask the index where the selection's files are now and go there
+  // (replacing the URL). An album split by the edit opens where most of its
+  // tracks went. `renamed` says so when the rename was made elsewhere.
+  const follow = async (from, paths, moved, { renamed = false } = {}) => {
+    let next = from
+    let note = null
+    try {
+      const tracks = paths.length ? await trackAlbums(paths) : []
+      if (from.kind === 'artist') {
+        const to = followArtist(from.artist, tracks)
+        next = to ? (to.moved ? { kind: 'artist', artist: to.artist } : from) : fromEdit(from, moved)
+      } else {
+        const to = followAlbum(from, tracks)
+        if (to?.moved) {
+          next = from.kind === 'track'
+            ? { ...from, artist: to.artist, album: to.album, followed: true }
+            : { kind: 'album', artist: to.artist, album: to.album, followed: true }
+          if (renamed) note = `This album is now "${to.album}" by ${to.artist}`
+        } else if (!to) next = fromEdit(from, moved)
+        note = (to && splitNote(to)) || note
+      }
+    } catch {
+      next = fromEdit(from, moved)
+    }
+    // The user went elsewhere meanwhile: leave them there
+    if (selRef.current !== from) { lib.refresh(keep(selRef.current)); return }
+    if (next !== from) {
+      if (next.album != null && selTracks?.length) carry.current = { key: albumKey(next.artist, next.album), tracks: selTracks }
       select(next)
     }
+    if (note) toast(note, { timeout: 10000 })
     lib.refresh(keep(next))
   }
+
+  const changed = moved => {
+    if (!sel) { lib.refresh(keep()); return }
+    const paths = sel.kind === 'track' ? [sel.path].filter(Boolean)
+      : sel.kind === 'album' ? (selTracks ?? []).map(t => t.path)
+        : moved?.paths ?? []
+    follow(sel, paths, moved)
+  }
+
+  // The open album is gone (renamed in the Grid or another tab): look for
+  // its files before saying it is no longer in the library
+  const [recovering, setRecovering] = React.useState(null)
+  const tried = React.useRef(null)
+  React.useEffect(() => {
+    if (selKey == null || !Array.isArray(selTracks) || selTracks.length > 0) return
+    if (known.current?.key !== selKey || tried.current === selKey) return
+    tried.current = selKey
+    setRecovering(selKey)
+    follow(sel, known.current.paths, null, { renamed: true }).finally(() => setRecovering(null))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selKey, selTracks])
   const deleted = () => { setSel(null); lib.refresh(keep(null)) }
 
   // A scan job: n of N here, and in the top bar if the page is left
@@ -394,7 +476,7 @@ const LibraryTree = ({ onAddMusic }) => {
     )
   } else if (sel?.kind === 'album' || (sel?.kind === 'track' && selTrackIndex === -1 && Array.isArray(selTracks) && sel.path)) {
     detail = (
-      <AlbumView artist={sel.artist} album={sel.album} albumNode={albumNode} tracks={selTracks}
+      <AlbumView artist={sel.artist} album={sel.album} albumNode={albumNode} tracks={recovering === selKey ? undefined : selTracks} followed={!!sel.followed}
         tracksError={lib.tracksError(sel.artist, sel.album)} onRetry={() => lib.refresh(keep())}
         libraryPath={settings.libraryPath} tagSettings={settings.tagSettings} isMobile={isMobile} onBack={back}
         onOpenTrack={t => select({ kind: 'track', artist: sel.artist, album: sel.album, path: t.path })}

@@ -30,7 +30,7 @@ const issueName = key => key === COVER_ART ? 'Cover art' : tagLabel(key)
  * tags". Saving an edit that only fills empty tags writes at once; one that
  * replaces a value shows each file's change first.
  */
-export default function AlbumView({ artist, album, albumNode, tracks, tracksError, onRetry, libraryPath, tagSettings, isMobile, onBack, onOpenTrack, onChanged, onDeleted }) {
+export default function AlbumView({ artist, album, followed, albumNode, tracks, tracksError, onRetry, libraryPath, tagSettings, isMobile, onBack, onOpenTrack, onChanged, onDeleted }) {
   const [editing, setEditing] = React.useState(false)
   const [vals, setVals] = React.useState({})
   const [orig, setOrig] = React.useState({})
@@ -47,9 +47,11 @@ export default function AlbumView({ artist, album, albumNode, tracks, tracksErro
   const [rgStarting, setRgStarting] = React.useState(false)
   const [issues, setIssues] = React.useState(null)
 
-  // A new album starts read-only
+  // A new album starts read-only; the same album, renamed by a write, keeps its dialog open
   React.useEffect(() => {
+    if (followed) return
     setEditing(false); setAdded([]); setMoreOpen(false); setReview(null); setWriteError(null); setDialog(null)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [artist, album])
 
   const loaded = Array.isArray(tracks) && tracks.length > 0
