@@ -285,3 +285,18 @@ test('POST /api/art/fetch-missing: after a match is accepted, the release\'s cov
   assert.deepEqual((await app.inject({ method: 'POST', url: '/api/art/fetch-missing', payload: { trackPaths: [bare], releaseId: RID } })).json(),
     { added: [], had: [], source: null, notFound: true })
 })
+
+test('POST /api/art/fetch-missing does nothing when the setting is off', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const bare = await flacFile(join(env.library, 'Mixed', 'Off', '01.flac'))
+  await writeConfig({ ...(await readConfig()), fetchArtOnAccept: false })
+  try {
+    let asked = 0
+    const app = await routeApp(artRoutes, { fetchCoverArt: async () => { asked++; return null } })
+    assert.deepEqual((await app.inject({ method: 'POST', url: '/api/art/fetch-missing', payload: { trackPaths: [bare], releaseId: RID } })).json(),
+      { added: [], had: [], source: null, notFound: false, off: true })
+    assert.equal(asked, 0)
+  } finally {
+    await writeConfig({ ...(await readConfig()), fetchArtOnAccept: true })
+  }
+})

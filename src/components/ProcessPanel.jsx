@@ -7,8 +7,9 @@ import { promoteOutcome } from './promoteOutcome.js'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import {
   PIPELINE_STEPS, blankFileStatus, applyProcessEvent, cancelFile, failFile, fileOutcome, statusBadge, summarizeOutcomes, stepText,
-  resultHealth, acceptedResult,
+  resultHealth, acceptedResult, withAcceptedArt,
 } from './processStatus.js'
+import { artAfterAccept } from './acceptArt.js'
 import CancelJobButton from './CancelJobButton.jsx'
 import { getJob, cancelledText } from './jobs.js'
 import { spectrogramUrl } from '../data/health.js'
@@ -255,10 +256,13 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
   const applyFn = applyTagsFn ?? defaultApplyTags
 
   // A release: write the ticked changes
-  const acceptRelease = async ({ writes, prefsToSet, prefsToClear }) => {
+  const acceptRelease = async ({ release, writes, prefsToSet, prefsToClear }) => {
     for (const { path: p, tags } of writes) await applyFn(p, tags)
     if (persistPrefsFn) await persistPrefsFn(prefsToSet, prefsToClear)
-    onAccepted(group.paths)
+    // Accepting is the confirmation art waits for: the release's cover goes
+    // into the tracks without one (unless turned off in Settings)
+    const art = await artAfterAccept(group.paths, release)
+    onAccepted(group.paths, art)
   }
 
   // No release: write the typed-in fields
@@ -707,11 +711,12 @@ const ProcessPanel = ({
               throw new Error(`Tags were written, but the ignored-field choices were not saved: ${errorMessage(e)}`, { cause: e })
             }
           } : null)}
-          onAccepted={paths => {
+          onAccepted={(paths, art) => {
             for (const p of paths) {
-              const prev = fileStatuses[p]
+              const prev = withAcceptedArt(fileStatuses[p], art, p)
               patchFile(p, {
                 phase: 'tagged',
+                ...(prev ? { steps: prev.steps } : {}),
                 result: acceptedResult(prev?.result),
               })
             }

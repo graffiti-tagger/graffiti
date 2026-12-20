@@ -3,6 +3,8 @@ import ProcessPanel from './ProcessPanel.jsx'
 import TagName, { tagHintId } from './TagName.jsx'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import { toast } from './Toast.jsx'
+import ArtDialog from '../views/library/ArtDialog.jsx'
+import { artTargets } from '../views/library/coverArt.js'
 
 // Apply tags to a library file via PUT /api/tags
 async function applyLibraryTags(filePath, tags) {
@@ -31,6 +33,7 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
   const [completedCount, setCompletedCount] = React.useState(0)
   const [issues, setIssues] = React.useState(null) // null = loading
   const [issuesError, setIssuesError] = React.useState(null)
+  const [artOpen, setArtOpen] = React.useState(false)
 
   const loadIssues = React.useCallback(() => {
     setIssues(null)
@@ -51,8 +54,26 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
     await sendJSON('/api/library/recompute-health', 'POST')
       .catch(e => toast(`Health scores were not recalculated: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 }))
     window.dispatchEvent(new CustomEvent('gt:library-refresh'))
+    loadIssues()
     setFixComplete(true)
-  }, [])
+  }, [loadIssues])
+
+  // The art step: missing art is not fixed by tags, so it is offered on its own
+  const targets = artTargets(issues)
+  const artStep = targets.length > 0 && (
+    <div role="group" aria-label="Missing cover art" style={{ padding: '10px 12px', border: '1px solid var(--yellow)', background: 'color-mix(in oklch, var(--yellow) 6%, transparent)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={{ fontSize: 12, color: 'var(--ink-2)' }}>
+        {targets.map(t => `${t.label} missing on ${t.missing}${t.total > 1 ? ` of ${t.total}` : ''} track${(t.total ?? t.missing) === 1 ? '' : 's'}`).join(' · ')}
+      </div>
+      <div style={{ fontSize: 11, color: 'var(--ink-4)' }}>From the Cover Art Archive, a folder image, another track or a file.</div>
+      <button className="btn primary sm" onClick={() => setArtOpen(true)} style={{ alignSelf: 'flex-start' }}>Find cover art…</button>
+    </div>
+  )
+  const artDialog = artOpen && (
+    <ArtDialog albumObj={{ name: albumName ?? '', tracks: paths.map(path => ({ path })) }} targets={targets}
+      onChanged={() => window.dispatchEvent(new CustomEvent('gt:library-refresh'))}
+      onClose={() => { setArtOpen(false); loadIssues() }} />
+  )
 
   const togglePath = (p) => setActivePaths(prev => {
     const next = new Set(prev)
@@ -101,6 +122,7 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
             <div style={{ fontSize: 13, color: 'var(--ink-3)' }}>
               {completedCount} track{completedCount !== 1 ? 's' : ''} processed · library health updated
             </div>
+            {artStep}
             <button className="btn primary" onClick={onClose} style={{ marginTop: 8, padding: '8px 24px' }}>
               Close
             </button>
@@ -147,6 +169,8 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
                   </div>
                 )}
               </div>
+
+              {artStep && <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', flex: '0 0 auto' }}>{artStep}</div>}
 
               {/* Track list (with checkboxes for multi-track album) */}
               {paths.length > 1 && (
@@ -198,6 +222,7 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
           </div>
         )}
       </div>
+      {artDialog}
     </div>
   )
 }

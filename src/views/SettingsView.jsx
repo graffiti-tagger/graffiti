@@ -17,6 +17,7 @@ import CancelJobButton from '../components/CancelJobButton.jsx'
 import { cancelledText } from '../components/jobs.js'
 import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
 import { artPolicy, checkSettings, withCheck } from './healthPolicy.js'
+import { FOLDER_ART_NAMES } from './library/coverArt.js'
 import { CostBadge } from '../components/IntegrityRuns.jsx'
 
 // Gives controls inside a SettingRow the row's label as their accessible name.
@@ -52,6 +53,30 @@ const Toggle = ({ on, onChange, disabled }) => {
       transition: "left 120ms",
     }} />
   </button>
+  )
+}
+
+// The folder image name: a common one, or one of your own
+const FolderArtName = ({ value, onChange }) => {
+  const labelId = React.useContext(RowLabelContext)
+  const [editing, setEditing] = React.useState(!FOLDER_ART_NAMES.includes(value))
+  const custom = editing || !FOLDER_ART_NAMES.includes(value)
+  const [text, setText] = React.useState(FOLDER_ART_NAMES.includes(value) ? '' : value)
+  const valid = /^[^/\\.][^/\\]*\.(jpe?g|png|webp|gif|bmp)$/i.test(text)
+  return (
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+      <select className="field" aria-labelledby={labelId} value={custom ? "custom" : value} onChange={e => {
+        if (e.target.value === "custom") { setEditing(true); if (valid) onChange(text) } else { setEditing(false); onChange(e.target.value) }
+      }}>
+        {FOLDER_ART_NAMES.map(n => <option key={n} value={n}>{n}</option>)}
+        <option value="custom">Custom…</option>
+      </select>
+      {custom && (
+        <input className="field mono" aria-label="Custom folder image name" value={text} style={{ width: 180 }}
+          onChange={e => { setText(e.target.value); if (/^[^/\\.][^/\\]*\.(jpe?g|png|webp|gif|bmp)$/i.test(e.target.value)) onChange(e.target.value) }} />
+      )}
+      {custom && !valid && <span role="alert" style={{ fontSize: 12, color: "var(--pink)" }}>A file name ending in .jpg, .png, .webp, .gif or .bmp</span>}
+    </div>
   )
 }
 
@@ -798,6 +823,32 @@ const SettingsView = ({ onAddMusic }) => {
                     />
                   </div>
                 ))}
+              </div>
+
+              {/* Cover art: folder images and the Cover Art Archive */}
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ marginBottom: 6 }}>
+                  <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>COVER ART</span>
+                </div>
+                <SettingRow label="A folder image counts as front cover" hint="When on, a track without an embedded front cover passes the front cover check if its folder holds a cover image (cover, folder, front, album, the album's name, AlbumArt…; any case, any image format). Off: only embedded art counts.">
+                  <Toggle on={config.folderImageCountsAsCover === true} onChange={v => { tagSettingsChanged.current = true; set("folderImageCountsAsCover")(v) }} />
+                </SettingRow>
+                <SettingRow label="Folder image name" hint="The name art is saved under in the album folder. The extension follows the image (cover.png for a PNG). Windows Explorer shows folder.jpg as the folder's picture. An existing image is never replaced without asking.">
+                  <FolderArtName value={config.folderArtFileName ?? "cover.jpg"} onChange={set("folderArtFileName")} />
+                </SettingRow>
+                <SettingRow label="Also save art as a folder image" hint="Whether the art dialog's &quot;Also save as a folder image&quot; box starts ticked for Cover Art Archive images and uploads.">
+                  <Toggle on={config.saveArtToFolder === true} onChange={set("saveArtToFolder")} />
+                </SettingRow>
+                <SettingRow label="Add cover art when a match is accepted" hint="After you accept a release in a review (Process, Fix, Refetch), its front cover from the Cover Art Archive goes into the tracks that have none. Matches accepted without review always get it.">
+                  <Toggle on={config.fetchArtOnAccept !== false} onChange={set("fetchArtOnAccept")} />
+                </SettingRow>
+                <SettingRow label="Cover Art Archive size" hint="The size downloaded to embed. 1200 px keeps files small; Original can be several MB per track.">
+                  <select className="field" value={config.coverArtSize ?? "1200"} onChange={e => set("coverArtSize")(e.target.value)}>
+                    <option value="1200">1200 px</option>
+                    <option value="500">500 px</option>
+                    <option value="original">Original</option>
+                  </select>
+                </SettingRow>
               </div>
 
               {/* Integrity and album checks */}

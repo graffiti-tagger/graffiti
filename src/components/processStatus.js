@@ -123,3 +123,19 @@ export function acceptedResult(result) {
   if (!result) return result
   return { ...result, tagIssues: [], health: result.healthOnceTagged ?? result.health }
 }
+
+/**
+ * A file after art was fetched for its accepted match (POST
+ * /api/art/fetch-missing): the art step is done when art was added, or says
+ * the archive has none. A file that already had art is unchanged.
+ */
+export function withAcceptedArt(fs, outcome, path) {
+  if (!fs || !outcome) return fs
+  if (outcome.added?.includes(path)) {
+    return { ...fs, steps: { ...fs.steps, art: { status: 'ok', message: 'Added for the accepted release', detail: null } }, result: fs.result && { ...fs.result, artPresent: true } }
+  }
+  if (outcome.notFound && !outcome.had?.includes(path)) {
+    return { ...fs, steps: { ...fs.steps, art: { status: 'warn', message: 'The Cover Art Archive has no art for this release', detail: null } } }
+  }
+  return fs
+}

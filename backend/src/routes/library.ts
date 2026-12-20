@@ -10,6 +10,7 @@ import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
 import { healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, issueHint, storedTrackHealth } from '../pipeline/health.js'
 import { latestJob, getJob } from '../jobs.js'
+import { refreshFolderCovers } from '../scanner.js'
 import type { startScan } from '../jobKinds.js'
 import type { CoreDeps } from './types.js'
 import { conflictReply, isRunning } from './sse.js'
@@ -289,6 +290,12 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     const config = await deps.config()
     const ts = healthPolicy(config)
     const db = deps.db()
+    // Folders whose cover images have not been looked at (rows from before
+    // that was stored) are read now, so the folder cover option takes effect
+    if (ts.folderCover) {
+      const unread = db.prepare('SELECT path FROM tracks WHERE has_folder_cover IS NULL').all() as Array<{ path: string }>
+      for (const dir of new Set(unread.map(r => path.dirname(r.path)))) await refreshFolderCovers(dir, ts)
+    }
     const rows = getAllTracks(db)
     const stmt = db.prepare('UPDATE tracks SET health_score = ? WHERE path = ?')
     const update = db.transaction(() => {

@@ -138,3 +138,17 @@ test('accepting a release clears the missing tags and takes the tagged score', (
   assert.deepEqual(acceptedResult(result), { tagIssues: [], artPresent: false, health: 67, healthOnceTagged: 67 })
   assert.equal(acceptedResult(undefined), undefined)
 })
+
+test('art added after an accepted match marks the art step done; art not found says why', async () => {
+  const { withAcceptedArt } = await import('./processStatus.js')
+  const fs = run({ path: P, step: 'art', status: 'warn', message: 'No embedded cover art' }, { path: P, phase: 'needs-review', result: { artPresent: false } })
+  const added = withAcceptedArt(fs, { added: [P], had: [], notFound: false }, P)
+  assert.equal(added.steps.art.status, 'ok')
+  assert.equal(added.steps.art.message, 'Added for the accepted release')
+  assert.equal(added.result.artPresent, true)
+  const missing = withAcceptedArt(fs, { added: [], had: [], notFound: true }, P)
+  assert.equal(missing.steps.art.status, 'warn')
+  assert.match(missing.steps.art.message, /no art for this release/)
+  // A file that already had art is left as it was
+  assert.equal(withAcceptedArt(fs, { added: [], had: [P], notFound: false }, P), fs)
+})

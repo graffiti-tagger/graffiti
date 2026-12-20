@@ -247,11 +247,12 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
   }, async req => {
     const { trackPaths, releaseId, releaseGroupId } = req.body
     await deps.guardPaths(trackPaths)
+    const config = await deps.config()
+    if (config.fetchArtOnAccept === false) return { added: [], had: [], source: null, notFound: false, off: true }
     const has = await hasPicture(trackPaths, 3)
     const had = trackPaths.filter((_, i) => has[i])
     const missing = trackPaths.filter((_, i) => !has[i])
     if (missing.length === 0) return { added: [], had, source: null, notFound: false }
-    const config = await deps.config()
     let cover: Awaited<ReturnType<typeof fetchCoverArt>>
     try {
       cover = await deps.fetchCoverArt({ releaseId, releaseGroupId }, coverSizeSuffix(config.coverArtSize))

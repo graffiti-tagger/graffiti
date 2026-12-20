@@ -1,5 +1,6 @@
 import React from 'react'
 import ReleasePicker from './ReleasePicker.jsx'
+import { artAfterAccept } from './acceptArt.js'
 import { fingerprintReleases } from './releaseCandidates.js'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import { toast } from './Toast.jsx'
@@ -30,8 +31,9 @@ export default function LibraryReleaseDialog({ paths, artist, album, onClose, on
   const matches = React.useMemo(() => (lookup?.perPath ?? []).map(p => ({ path: p.path, recordingId: p.recordingId, acoustidId: p.acoustidId })), [lookup])
   const initialSearch = React.useMemo(() => ({ artist: artist ?? '', album: album ?? '' }), [artist, album])
 
-  const apply = async ({ writes, prefsToSet, prefsToClear }) => {
+  const apply = async ({ release, writes, prefsToSet, prefsToClear }) => {
     await sendJSON('/api/library/musicbrainz/apply-tags', 'POST', { writes, prefsToSet, prefsToClear })
+    await artAfterAccept(paths, release)
     // Backfill AcoustID in the background: submit fingerprints with recording IDs.
     // The server queues the submissions and writes acoustid_id tags once AcoustID imports them.
     const recordingIds = {}
