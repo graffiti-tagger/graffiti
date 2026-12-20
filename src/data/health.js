@@ -5,35 +5,30 @@
 // getJSON and sendJSON are passed in (the ones from lib/api.js in the app),
 // so the tests can answer for the server.
 
-const tracksTotal = async (getJSON, query = '') =>
-  (await getJSON(`/api/library/tracks?limit=1${query}`)).total ?? 0
-
 /** Whole percent of checked tracks that pass, rounded down; null when nothing is checked. */
 export function healthPercent(complete, checked) {
   return checked > 0 ? Math.floor((complete / checked) * 100) : null
 }
 
-/** How many albums have at least one track below full health. */
+/** How many albums have an issue (a track below full health, or a failing album check). */
 export async function fetchAlbumsWithIssues(getJSON) {
-  const data = await getJSON('/api/library/albums?unhealthy=1')
-  return data.total ?? data.albums?.length ?? 0
+  return (await getJSON('/api/library/health-summary')).albumsWithIssues ?? 0
 }
 
 const albumKey = a => `${a.albumartist ?? ''}\u0000${a.album ?? ''}`
 
 /**
- * The headline and the albums with issues. A track is complete when its
- * health score is 100 (every mandatory check passes); tracks not scored yet
- * are left out of both counts.
+ * The headline and the albums with issues. A track is complete when it
+ * passes every check: its health score is 100 and no album check fails on
+ * its album. Tracks not scored yet are left out of both counts.
  */
 export async function fetchHealthSummary(getJSON) {
-  const [all, complete, unscored, albumData] = await Promise.all([
-    tracksTotal(getJSON),
-    tracksTotal(getJSON, `&exact=${encodeURIComponent(JSON.stringify({ health: '100' }))}`),
-    tracksTotal(getJSON, '&empty=health'),
+  const [counts, albumData] = await Promise.all([
+    getJSON('/api/library/health-summary'),
     getJSON('/api/library/albums?unhealthy=1&paths=1'),
   ])
-  const tracks = all - unscored
+  const tracks = counts.checked ?? 0
+  const complete = counts.passing ?? 0
   const albums = (albumData.albums ?? []).map(a => ({
     key: albumKey(a),
     album: a.album,

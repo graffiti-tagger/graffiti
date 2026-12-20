@@ -1,5 +1,6 @@
 // A file's tags (read and write) and the tag schema (definitions and
 // vocabularies) the editors are built from.
+import { healthPolicy } from '../pipeline/health.js'
 import type { FastifyPluginAsync } from 'fastify'
 import { getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagVocabularyValue } from '../db.js'
 import { toLogicalTags } from '../tagKeys.js'
@@ -80,7 +81,7 @@ export const tagRoutes: FastifyPluginAsync<TagRouteDeps> = async (app, deps) => 
   app.post<{ Body: MappingBody }>('/api/tags/mappings', { schema: { body: mappingBody } }, async (req, reply) =>
     mappingRoute(req.body, reply, async () => {
       const { change, label, group } = req.body
-      const { tracks } = applyMappingChange(deps.db(), change, { tagSettings: (await deps.config()).tagSettings, label, group })
+      const { tracks } = applyMappingChange(deps.db(), change, { policy: healthPolicy(await deps.config()), label, group })
       deps.log.info('tags', change.kind === 'set'
         ? (change.mergedFrom ? `Tag ${change.mergedFrom} merged into ${change.key}` : `Tag names per format saved: ${change.key}`)
         : (change.mergedFrom ? `Tag ${change.mergedFrom} unmerged` : `Tag names per format reset: ${change.key}`),

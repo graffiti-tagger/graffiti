@@ -4,8 +4,7 @@ import { ITagDriver, TagMap } from './drivers/ITagDriver.js'
 import { getDb, upsertTrack, getTrackByPath, removeOrphanedTracks, TrackRow } from './db.js'
 import { readConfig } from './config.js'
 import { driverFor } from './drivers/index.js'
-import { computeHealth } from './pipeline/health.js'
-import { hasEmbeddedArt } from './pipeline/process.js'
+import { computeHealth, healthPolicy } from './pipeline/health.js'
 import { errorDetails, log } from './eventLog.js'
 import { isSupportedAudio } from './audioFormats.js'
 import { CancelledError, currentSignal, isCancelled } from './cancel.js'
@@ -87,16 +86,36 @@ function firstStr(tags: TagMap, key: string): string | null {
   return Array.isArray(v) ? (v[0] ?? null) : v
 }
 
+/** The picture types in a file; [] (with a warning) when they can't be read. */
+async function pictureTypesOrWarn(driver: ITagDriver, filePath: string): Promise<number[]> {
+  try {
+    return await driver.readPictureTypes(filePath)
+  } catch (err) {
+    log.warn('art', `Could not check for embedded art: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
+    return []
+  }
+}
+
+/** The art and health columns of a track. */
+function healthColumns(tagsJson: string, pictureTypes: number[], duration: string | null, policy: ReturnType<typeof healthPolicy>) {
+  return {
+    has_cover_art: pictureTypes.length > 0 ? 1 : 0,
+    picture_types: JSON.stringify(pictureTypes),
+    health_score: computeHealth(tagsJson, { pictureTypes, duration }, policy),
+  }
+}
+
 export async function rescanFile(filePath: string, driver: ITagDriver): Promise<void> {
   const db = getDb()
   const cfg = await readConfig()
   const existing = getTrackByPath(db, filePath)
-  const [stat, tags, info, hasCoverArt] = await Promise.all([
+  const [stat, tags, info, pictureTypes] = await Promise.all([
     fs.stat(filePath),
     driver.readTags(filePath),
     driver.readFileInfo(filePath),
-    hasEmbeddedArt(filePath),
+    pictureTypesOrWarn(driver, filePath),
   ])
+  const duration = info.duration ?? existing?.duration ?? null
   const ext = path.extname(filePath).toLowerCase().slice(1)
   const tagsJson = JSON.stringify(tags)
   upsertTrack(db, {
@@ -113,11 +132,10 @@ export async function rescanFile(filePath: string, driver: ITagDriver): Promise<
     discnumber:     firstStr(tags, 'discnumber'),
     date:           firstStr(tags, 'date'),
     genre:          firstStr(tags, 'genre'),
-    duration:       info.duration ?? existing?.duration ?? null,
+    duration,
     tags_json:      tagsJson,
-    has_cover_art:  hasCoverArt ? 1 : 0,
-    health_score:   computeHealth(tagsJson, hasCoverArt, cfg.tagSettings ?? {}),
-  } as Omit<TrackRow, 'id' | 'scanned_at'>)
+    ...healthColumns(tagsJson, pictureTypes, duration, healthPolicy(cfg)),
+  })
 }
 
 /**
@@ -167,7 +185,7 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
   const stopIfCancelled = () => { if (signal?.aborted) throw new CancelledError() }
   const start = Date.now()
   const db = getDb()
-  const cfg = await readConfig()
+  const policy = healthPolicy(await readConfig())
   const result: ScanResult = {
     scanned: 0, added: 0, updated: 0, skipped: 0, errors: 0, removed: 0, durationMs: 0,
   }
@@ -216,16 +234,16 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
     // Batch read tags, durations, and cover art for all files that need it
     let tagMap: Map<string, TagMap>
     let durationMap: Map<string, string | null>
-    let coverArtMap: Map<string, boolean>
+    let pictureMap: Map<string, number[]>
     try {
       const [tags, durations, artResults] = await Promise.all([
         driver.readTagsBatch(toScan),
         driver.readDurationsBatch(toScan),
-        Promise.all(toScan.map(async f => [f, await hasEmbeddedArt(f)] as [string, boolean])),
+        Promise.all(toScan.map(async f => [f, await pictureTypesOrWarn(driver, f)] as [string, number[]])),
       ])
       tagMap = tags
       durationMap = durations
-      coverArtMap = new Map(artResults)
+      pictureMap = new Map(artResults)
     } catch (err) {
       stopIfCancelled()
       log.error('scan', `Could not scan files in ${path.dirname(toScan[0])}`, { path: path.dirname(toScan[0]), details: errorDetails(err) })
@@ -249,7 +267,7 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
         const isNew = !existing
         const ext = path.extname(filePath).toLowerCase().slice(1)
         const tagsJson = JSON.stringify(tags)
-        const hasCoverArt = coverArtMap.get(filePath) ?? false
+        const duration = durationMap.get(filePath) ?? null
 
         upsertTrack(db, {
           path:        filePath,
@@ -265,11 +283,10 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
           discnumber:     firstStr(tags, 'discnumber'),
           date:           firstStr(tags, 'date'),
           genre:          firstStr(tags, 'genre'),
-          duration:       durationMap.get(filePath) ?? null,
+          duration,
           tags_json:      tagsJson,
-          has_cover_art:  hasCoverArt ? 1 : 0,
-          health_score:   computeHealth(tagsJson, hasCoverArt, cfg.tagSettings ?? {}),
-        } as Omit<TrackRow, 'id' | 'scanned_at'>)
+          ...healthColumns(tagsJson, pictureMap.get(filePath) ?? [], duration, policy),
+        })
 
         if (isNew) result.added++
         else result.updated++

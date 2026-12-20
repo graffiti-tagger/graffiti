@@ -140,14 +140,14 @@ test('healthIssues counts per key over the tracks, most missing first, as the ro
   assert.deepEqual(healthIssues(rows, ts), {
     total: 4,
     issues: [
-      { key: 'genre', missing: 3, total: 4 },
-      { key: 'cover_art', missing: 2, total: 4 },
-      { key: 'title', missing: 1, total: 4 },
-      { key: 'artist', missing: 1, total: 4 },
-      { key: 'albumartist', missing: 1, total: 4 },
-      { key: 'album', missing: 1, total: 4 },
-      { key: 'tracknumber', missing: 1, total: 4 },
-      { key: 'date', missing: 1, total: 4 },
+      { key: 'genre', kind: 'missing_tag', missing: 3, total: 4 },
+      { key: 'cover_art', kind: 'missing_art', missing: 2, total: 4 },
+      { key: 'title', kind: 'missing_tag', missing: 1, total: 4 },
+      { key: 'artist', kind: 'missing_tag', missing: 1, total: 4 },
+      { key: 'albumartist', kind: 'missing_tag', missing: 1, total: 4 },
+      { key: 'album', kind: 'missing_tag', missing: 1, total: 4 },
+      { key: 'tracknumber', kind: 'missing_tag', missing: 1, total: 4 },
+      { key: 'date', kind: 'missing_tag', missing: 1, total: 4 },
     ],
   })
   assert.deepEqual(healthIssues(rows, settings['nothing mandatory']), { issues: [], total: 0 }, 'as before: total 0 when nothing is mandatory')

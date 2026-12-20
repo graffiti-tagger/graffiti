@@ -1,9 +1,10 @@
 // Ogg Vorbis files, through vorbiscomment. vorbiscomment writes a new file
 // and renames it over the original, so its writes are already atomic.
-import { BaseTagDriver, type FileInfo, type TagMap } from './ITagDriver.js'
+import { BaseTagDriver, uniqueTypes, type FileInfo, type TagMap } from './ITagDriver.js'
 import type { VorbisKeyTable } from './standardTags.js'
 import { addVorbisComment, escapeVorbis, fromVorbis, toVorbis, unescapeVorbis, vorbisRemoveNames } from './vorbisComments.js'
-import { DEFAULT_BINS, extOf, MAX_BUFFER } from './cliTools.js'
+import { DEFAULT_BINS, extOf, formatDuration, MAX_BUFFER } from './cliTools.js'
+import { oggSeconds } from './audioLength.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS } from '../runTool.js'
 
 export class OggDriver extends BaseTagDriver {
@@ -48,7 +49,19 @@ export class OggDriver extends BaseTagDriver {
   }
 
   async readFileInfo(filePath: string): Promise<FileInfo> {
-    return { path: filePath, format: 'ogg', duration: undefined }
+    const secs = await oggSeconds(filePath)
+    return { path: filePath, format: 'ogg', duration: secs === null ? undefined : formatDuration(Math.round(secs)) }
+  }
+
+  // Pictures are METADATA_BLOCK_PICTURE comments: a FLAC PICTURE block in
+  // base64, which starts with the type
+  override async readPictureTypes(filePath: string): Promise<number[]> {
+    const raw = (await this.readComments(filePath)).metadata_block_picture
+    const values = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]
+    return uniqueTypes(values.flatMap(v => {
+      const block = Buffer.from(v, 'base64')
+      return block.length >= 4 ? [block.readUInt32BE(0)] : []
+    }))
   }
 
   /** The file's comments under their own names, in lower case. */

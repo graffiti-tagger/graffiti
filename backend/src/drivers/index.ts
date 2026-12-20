@@ -87,6 +87,10 @@ export class TagDrivers extends BaseTagDriver {
     return driver ? driver.readFileInfo(filePath) : { path: filePath, format: 'unknown' }
   }
 
+  override async readPictureTypes(filePath: string): Promise<number[]> {
+    return this.find(filePath)?.readPictureTypes(filePath) ?? []
+  }
+
   override readTagsBatch(filePaths: string[]): Promise<Map<string, TagMap>> {
     return this.batch(filePaths, (d, files) => d.readTagsBatch(files))
   }

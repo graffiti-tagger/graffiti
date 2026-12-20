@@ -91,3 +91,10 @@ test('PUT without bins keeps the stored ones', () => {
   const { bins: _bins, ...rest } = stored()
   assert.deepEqual(settingsFromUpdate(rest, stored()).bins, stored().bins)
 })
+
+test('PUT checks healthChecks: numbers for parameters, booleans for enabled', () => {
+  const ok = settingsFromUpdate({ healthChecks: { integrity: { track_length: { enabled: false, minDurationSeconds: 5 } } } }, stored())
+  assert.deepEqual(ok.healthChecks, { integrity: { track_length: { enabled: false, minDurationSeconds: 5 } } })
+  assert.throws(() => settingsFromUpdate({ healthChecks: { integrity: { track_length: { minDurationSeconds: -2 } } } }, stored()), SettingsError)
+  assert.throws(() => settingsFromUpdate({ healthChecks: { album: { album_gain_differs: { enabled: 1 } } } }, stored()), SettingsError)
+})

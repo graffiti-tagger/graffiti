@@ -1,5 +1,9 @@
 import React from 'react'
 import BatchRefetchDialog from './BatchRefetchDialog.jsx'
+import { TAG_BY_KEY } from '../data/tags.js'
+import { issueText } from '../views/healthPolicy.js'
+
+const tagLabel = key => TAG_BY_KEY[key]?.label ?? key
 
 const healthColor = score => score === 100 ? 'var(--green)' : score >= 71 ? 'var(--yellow)' : 'var(--pink)'
 const albumKey = album => `${album.albumartist || ''}\u0000${album.album || ''}`
@@ -39,7 +43,7 @@ export default function UnhealthyAlbumsPanel() {
         <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 13 }}>
           <thead>
             <tr style={{ background: 'var(--bg-1)', position: 'sticky', top: 0 }}>
-              {['Cover', 'Album', 'Artist', 'Year', 'Health', 'Tracks', 'Missing tags', ''].map(label =>
+              {['Cover', 'Album', 'Artist', 'Year', 'Health', 'Tracks', 'Issues', ''].map(label =>
                 <th key={label} style={{ textAlign: label === 'Health' || label === 'Tracks' ? 'center' : 'left', borderBottom: '1.5px solid var(--line)', fontSize: 10, color: 'var(--ink-3)', textTransform: 'uppercase' }}>{label}</th>
               )}
             </tr>
@@ -47,17 +51,14 @@ export default function UnhealthyAlbumsPanel() {
           <tbody>
             {albums.map((album, i) => {
               const paths = album.paths ?? []
-              const missing = [
-                album.missing_cover > 0 && `cover ${album.missing_cover}`,
-                album.missing_duration > 0 && `duration ${album.missing_duration}`,
-                album.missing_genre > 0 && `genre ${album.missing_genre}`,
-                album.missing_tracknumber > 0 && `track# ${album.missing_tracknumber}`,
-                album.missing_discnumber > 0 && `disc# ${album.missing_discnumber}`,
-              ].filter(Boolean)
+              // One count per failing check of the health policy; album checks by name only
+              const missing = (album.issues ?? []).map(issue => issue.kind === 'album_gain_differs'
+                ? issueText(issue, tagLabel)
+                : `${issueText(issue, tagLabel)} ${issue.count}`)
               return (
                 <tr key={albumKey(album)} style={{ background: i % 2 ? 'var(--bg-0)' : 'transparent' }}>
                   <td style={{ borderBottom: '1px solid var(--line-soft)', width: 56 }}>
-                    {paths[0] && album.missing_cover < album.n_tracks
+                    {paths[0] && album.tracks_with_art > 0
                       ? <img src={`/api/art?path=${encodeURIComponent(paths[0])}`} alt="" style={{ width: 40, height: 40, objectFit: 'cover' }} />
                       : <span title="Cover art missing" style={{ color: 'var(--ink-4)', fontSize: 10 }}>No art</span>}
                   </td>

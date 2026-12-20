@@ -3,7 +3,8 @@
 import { BaseTagDriver, type FileInfo, type TagMap, type TagValue } from './ITagDriver.js'
 import { customName, MP4_ATOM_FLAGS, otherNameKey, sameName, type Mp4KeyTable } from './standardTags.js'
 import { freeformName, M4A_NUMBER_ATOMS, m4aNumberArgs, m4aOther, m4aRemoveArgs, parseAtomList, type M4aAtom } from './m4aAtoms.js'
-import { DEFAULT_BINS, extOf, MAX_BUFFER } from './cliTools.js'
+import { DEFAULT_BINS, extOf, formatDuration, MAX_BUFFER } from './cliTools.js'
+import { mp4Seconds } from './audioLength.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS } from '../runTool.js'
 
 const first = (value: TagValue | undefined) => Array.isArray(value) ? value[0] : value
@@ -168,7 +169,13 @@ export class M4aDriver extends BaseTagDriver {
   }
 
   async readFileInfo(filePath: string): Promise<FileInfo> {
-    return { path: filePath, format: 'm4a', duration: undefined }
+    const secs = await mp4Seconds(filePath)
+    return { path: filePath, format: 'm4a', duration: secs === null ? undefined : formatDuration(Math.round(secs)) }
+  }
+
+  // M4A keeps artwork in covr with no picture type: it is the front cover
+  override async readPictureTypes(filePath: string): Promise<number[]> {
+    return (await this.listAtoms(filePath)).some(a => a.name === 'covr') ? [3] : []
   }
 
   private async listAtoms(filePath: string): Promise<M4aAtom[]> {

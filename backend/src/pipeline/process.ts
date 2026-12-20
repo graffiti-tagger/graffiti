@@ -1,5 +1,6 @@
 import path from 'path'
 import { checkIntegrity } from './integrity.js'
+import { processCheckOn } from './integrityChecks.js'
 import { getAudioInfo, checkFakeLossless } from './audio-info.js'
 import { lookupAcoustID, type AcoustIDMatch } from './acoustid.js'
 import { ACOUSTID_APP_KEY } from '../constants.js'
@@ -16,7 +17,7 @@ import { logicalTagKey } from '../tagKeys.js'
 import { otherNameKey } from '../drivers/standardTags.js'
 import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
 import { currentSignal, isCancelled, throwIfCancelled } from '../cancel.js'
-import { COVER_ART, scoreOnceTagged, trackHealth } from './health.js'
+import { healthPolicy, scoreOnceTagged, trackHealth } from './health.js'
 
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
 // 'cancelled': the job was cancelled before this file finished. Tags written
@@ -410,6 +411,7 @@ export async function processFiles(
 
   // Determine which pipeline steps to skip based on tag settings
   const ts = config.tagSettings ?? {}
+  const policy = healthPolicy(config)
   const skipAcoustid = ['acoustid_id', 'acoustid_fingerprint']
     .every(k => (ts[k] ?? 'optional') === 'ignored')
   const skipMusicbrainz = ['musicbrainz_recordingid', 'musicbrainz_releaseid', 'musicbrainz_artistid', 'musicbrainz_releasegroupid', 'musicbrainz_releasetrackid']
@@ -473,7 +475,7 @@ export async function processFiles(
       try {
         const { info, flags } = await getAudioInfo(filePath, config.bins.ffprobe)
 
-        if (config.fakeLosslessDetection) {
+        if (processCheckOn('fake_lossless', config)) {
           const fake = await checkFakeLossless(filePath, config.bins.ffmpeg)
           if (fake.suspicious) flags.push({ id: 'fake_lossless', message: fake.message! })
         }
@@ -691,7 +693,8 @@ export async function processFiles(
         if (ownIds.releaseIds[0]) result.existingTags.musicbrainz_releaseid = ownIds.releaseIds[0]
         if (ownIds.releaseGroupIds[0]) result.existingTags.musicbrainz_releasegroupid = ownIds.releaseGroupIds[0]
         tagsNow = tags
-        const missing = trackHealth(tags, null, ts).missing.filter(k => k !== COVER_ART)
+        // Tags only: art and length are their own steps
+        const missing = trackHealth(tags, null, policy).issues.filter(i => i.kind === 'missing_tag').map(i => i.key)
         result.tagIssues = missing
         emit({
           path: filePath, step: 'tags',
@@ -731,7 +734,7 @@ export async function processFiles(
       }
 
       if (tagsNow) {
-        const health = trackHealth(tagsNow, result.artPresent, ts)
+        const health = trackHealth(tagsNow, result.artPresent, policy)
         result.health = health.score
         result.healthOnceTagged = scoreOnceTagged(health)
       }

@@ -11,9 +11,6 @@ const fakeGet = answers => async url => {
   return answers[url]
 }
 
-const tracksUrl = query => `/api/library/tracks?limit=1${query}`
-const COMPLETE = `&exact=${encodeURIComponent('{"health":"100"}')}`
-const UNSCORED = '&empty=health'
 
 test('healthPercent rounds down, so 100% means every checked track passes', () => {
   assert.equal(healthPercent(59, 78), 75)
@@ -22,18 +19,14 @@ test('healthPercent rounds down, so 100% means every checked track passes', () =
   assert.equal(healthPercent(0, 0), null)
 })
 
-test('fetchAlbumsWithIssues counts the albums below full health', async () => {
-  const get = fakeGet({ '/api/library/albums?unhealthy=1': { albums: [{}, {}], total: 2 } })
+test('fetchAlbumsWithIssues reads the count from the health summary', async () => {
+  const get = fakeGet({ '/api/library/health-summary': { albumsWithIssues: 2 } })
   assert.equal(await fetchAlbumsWithIssues(get), 2)
-  const noTotal = fakeGet({ '/api/library/albums?unhealthy=1': { albums: [{}, {}, {}] } })
-  assert.equal(await fetchAlbumsWithIssues(noTotal), 3)
 })
 
-test('fetchHealthSummary: complete tracks out of the scored ones, and the albums with issues', async () => {
+test('fetchHealthSummary: passing tracks out of the scored ones, and the albums with issues', async () => {
   const get = fakeGet({
-    [tracksUrl('')]: { total: 80 },
-    [tracksUrl(COMPLETE)]: { total: 59 },
-    [tracksUrl(UNSCORED)]: { total: 2 },
+    '/api/library/health-summary': { tracks: 80, checked: 78, passing: 59, passingPercent: 75.6, albums: 9, albumsWithIssues: 1 },
     '/api/library/albums?unhealthy=1&paths=1': {
       albums: [{ albumartist: 'Dov Arkady', album: 'Untitled Demos', date: '2020-05-14', n_tracks: 3, health_score: 50, paths: ['/m/a/1.flac', '/m/a/2.flac'] }],
       total: 1,

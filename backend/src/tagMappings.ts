@@ -18,7 +18,7 @@ import {
 } from './drivers/keyTables.js'
 import { canonicalKey, otherName } from './drivers/standardTags.js'
 import type { TagMap } from './drivers/ITagDriver.js'
-import { computeHealth } from './pipeline/health.js'
+import { albumGainOf, healthPolicy, storedTrackHealth, type HealthPolicy, type HealthRow } from './pipeline/health.js'
 import { listFileTags, TagSchemaError, upsertTagDefinition } from './db.js'
 
 export interface MappingRow extends FormatKey {
@@ -138,14 +138,15 @@ interface Rekeyed {
   path: string
   moves: Array<{ from: string; to: string; value: TagMap[string] }>
   tagsJson: string
-  hasCoverArt: number | null
+  /** The row's other health facts. */
+  row: HealthRow
 }
 
 function rekeyLibrary(db: Database.Database, from: KeyTables, to: KeyTables, formats: KeyFormat[]): Rekeyed[] {
   if (formats.length === 0) return []
   const fileFormats = ['flac', 'ogg', 'mp3', 'm4a'].filter(f => formats.includes(keyFormatOf(f)!))
-  const rows = db.prepare('SELECT path, format, tags_json, has_cover_art FROM tracks WHERE format IN (SELECT value FROM json_each(?))')
-    .all(JSON.stringify(fileFormats)) as Array<{ path: string; format: string; tags_json: string; has_cover_art: number | null }>
+  const rows = db.prepare('SELECT path, format, tags_json, has_cover_art, picture_types, duration FROM tracks WHERE format IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify(fileFormats)) as Array<HealthRow & { path: string; format: string; tags_json: string }>
   const out: Rekeyed[] = []
   for (const row of rows) {
     let before: TagMap
@@ -158,7 +159,7 @@ function rekeyLibrary(db: Database.Database, from: KeyTables, to: KeyTables, for
       after[next] = value
       if (next !== key) moves.push({ from: key, to: next, value })
     }
-    if (moves.length) out.push({ path: row.path, moves, tagsJson: JSON.stringify(after), hasCoverArt: row.has_cover_art })
+    if (moves.length) out.push({ path: row.path, moves, tagsJson: JSON.stringify(after), row })
   }
   return out
 }
@@ -219,8 +220,8 @@ export function previewMappingChange(db: Database.Database, change: MappingChang
 }
 
 export interface ApplyOptions {
-  /** config.tagSettings, for the health scores of the tracks whose tags move. */
-  tagSettings?: Record<string, 'mandatory' | 'optional' | 'ignored'>
+  /** The health policy (healthPolicy(config)), for the health scores of the tracks whose tags move. */
+  policy?: HealthPolicy
   /** For a new tag: its name and group. */
   label?: string
   group?: string
@@ -246,9 +247,11 @@ export function applyMappingChange(db: Database.Database, change: MappingChange,
     const insert = db.prepare('INSERT INTO tag_format_keys (tag_key, format, name, merged_from) VALUES (?, ?, ?, ?)')
     for (const r of next) insert.run(r.key, r.format, r.name, r.mergedFrom)
     const formats = [...new Set(changedFormats(rows, next).map(f => f.format))]
-    const update = db.prepare('UPDATE tracks SET tags_json = ?, health_score = ? WHERE path = ?')
+    const update = db.prepare('UPDATE tracks SET tags_json = ?, health_score = ?, album_gain = ? WHERE path = ?')
+    const policy = opts.policy ?? healthPolicy({})
     for (const c of rekeyLibrary(db, before, after, formats)) {
-      update.run(c.tagsJson, computeHealth(c.tagsJson, c.hasCoverArt === null ? null : c.hasCoverArt === 1, opts.tagSettings ?? {}), c.path)
+      const health = storedTrackHealth({ ...c.row, tags_json: c.tagsJson }, policy).score
+      update.run(c.tagsJson, health, albumGainOf(JSON.parse(c.tagsJson)), c.path)
       // A value now under a key of its own (name:mytag) gets a definition, as a scan gives it
       listFileTags(db, c.tagsJson)
       tracks++

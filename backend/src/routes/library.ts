@@ -3,11 +3,11 @@
 import type { FastifyPluginAsync } from 'fastify'
 import path from 'path'
 import { configReadError, type Config } from '../config.js'
-import { getAllTracks, getLibraryTree, getUnhealthyAlbums, getTrackByPath, queryTracks, getLibraryStats, getUnhealthyAlbumTracks, getTrackAlbums } from '../db.js'
+import { getAllTracks, getLibraryTree, getUnhealthyAlbums, getTrackByPath, queryTracks, getLibraryStats, getUnhealthyAlbumTracks, getTrackAlbums, getHealthSummary } from '../db.js'
 import { deleteLibraryFiles } from '../libraryDelete.js'
 import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
-import { healthIssues, storedTrackHealth } from '../pipeline/health.js'
+import { healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, issueHint, storedTrackHealth } from '../pipeline/health.js'
 import { latestJob, getJob } from '../jobs.js'
 import type { startScan } from '../jobKinds.js'
 import type { CoreDeps } from './types.js'
@@ -132,18 +132,26 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   // What the Dashboard shows, summed up in SQL
   app.get('/api/library/stats', async () => {
     const config = await deps.config()
-    return getLibraryStats(deps.db(), config.libraryPath)
+    return getLibraryStats(deps.db(), config.libraryPath, healthPolicy(config))
   })
+
+  // The headline health numbers: share of tracks passing every check, and
+  // albums with issues (the Health badge)
+  app.get('/api/library/health-summary', async () => getHealthSummary(deps.db(), healthPolicy(await deps.config())))
+
+  // The checks the health policy can turn on: art types, integrity and album checks
+  app.get('/api/library/health-checks', async () => healthCheckDefinitions())
 
   // Only the unhealthy rollup exists; the UI never asks for a full album list.
   // paths=1 adds each album's tracks, in library order.
   app.get<{ Querystring: { unhealthy: '1'; paths?: '1' } }>('/api/library/albums', {
     schema: { querystring: object({ unhealthy: { type: 'string', const: '1' }, paths: { type: 'string', const: '1' } }, ['unhealthy']) },
   }, async req => {
-    const rows = getUnhealthyAlbums(deps.db())
+    const policy = healthPolicy(await deps.config())
+    const rows = getUnhealthyAlbums(deps.db(), policy)
     if (!req.query.paths) return { albums: rows, total: rows.length }
     const paths = new Map<string, string[]>()
-    for (const t of getUnhealthyAlbumTracks(deps.db())) {
+    for (const t of getUnhealthyAlbumTracks(deps.db(), policy)) {
       const key = `${t.albumartist}\u0000${t.album}`
       paths.set(key, [...(paths.get(key) ?? []), t.path])
     }
@@ -154,7 +162,7 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   // The tracks of every unhealthy album, in library order (for "Fix all" and refetch)
   app.get('/api/library/albums/paths', {
     schema: { querystring: object({ unhealthy: { type: 'string', const: '1' } }, ['unhealthy']) },
-  }, async () => ({ paths: getUnhealthyAlbumTracks(deps.db()).map(t => t.path) }))
+  }, async () => ({ paths: getUnhealthyAlbumTracks(deps.db(), healthPolicy(await deps.config())).map(t => t.path) }))
 
   // The album and release of each track (resuming a batch refetch)
   app.post<{ Body: { paths: string[] } }>('/api/library/track-albums', {
@@ -207,10 +215,12 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     return { results: await auditTags(paths ? [...new Set(paths)] : undefined, repair) }
   })
 
-  // Recompute health scores for all library tracks from stored tags_json + has_cover_art
+  // Recompute health scores for all library tracks from what is stored
+  // (tags_json, picture_types, duration), after the health policy changes.
+  // Files are not read: a scan reads them.
   app.post('/api/library/recompute-health', async () => {
     const config = await deps.config()
-    const ts = config.tagSettings ?? {}
+    const ts = healthPolicy(config)
     const db = deps.db()
     const rows = getAllTracks(db)
     const stmt = db.prepare('UPDATE tracks SET health_score = ? WHERE path = ?')
@@ -223,15 +233,18 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     return { updated }
   })
 
-  // Health breakdown: per-mandatory-tag missing counts for a set of paths
-  // (read from the index only, so not confined to the library folder)
+  // Health breakdown: for a set of paths, each failing check (missing tag,
+  // missing art, track length, album gain differs) with how many tracks fail
+  // it, a label and a fix hint. Read from the index only, so not confined to
+  // the library folder.
   app.post<{ Body: { paths: string[] } }>('/api/library/health-issues', {
     schema: { body: object({ paths: optionalPathList }, ['paths']) },
   }, async req => {
     const config = await deps.config()
     const db = deps.db()
     const rows = req.body.paths.flatMap(p => getTrackByPath(db, p) ?? [])
-    return healthIssues(rows, config.tagSettings ?? {})
+    const { issues, total } = healthIssues(rows, healthPolicy(config))
+    return { total, issues: issues.map(i => ({ ...i, ...issueLabel(i), hint: issueHint(i) })) }
   })
 
   // Only files inside the library are deleted; deleteLibraryFiles refuses the rest

@@ -2,11 +2,13 @@
 // own code (id3Tag.ts, id3Tags.ts), so frames Graffiti doesn't change keep
 // their bytes, and the tag its version.
 import { readFile, writeFile } from 'fs/promises'
-import { BaseTagDriver, sameValues, type FileInfo, type TagMap } from './ITagDriver.js'
+import { BaseTagDriver, sameValues, uniqueTypes, type FileInfo, type TagMap } from './ITagDriver.js'
 import { canonicalKey, type Id3KeyTable } from './standardTags.js'
 import { assertWritable, buildId3File, parseId3 } from './id3Tag.js'
 import { applyId3Tags, readId3Tags } from './id3Tags.js'
-import { extOf } from './cliTools.js'
+import { extOf, formatDuration } from './cliTools.js'
+import { mp3Seconds } from './audioLength.js'
+import { extractAllMp3Art } from '../art.js'
 import { replaceViaWorkFile } from '../workFile.js'
 
 export class Mp3Driver extends BaseTagDriver {
@@ -45,6 +47,11 @@ export class Mp3Driver extends BaseTagDriver {
   }
 
   async readFileInfo(filePath: string): Promise<FileInfo> {
-    return { path: filePath, format: 'mp3', duration: undefined }
+    const secs = await mp3Seconds(filePath)
+    return { path: filePath, format: 'mp3', duration: secs === null ? undefined : formatDuration(Math.round(secs)) }
+  }
+
+  override async readPictureTypes(filePath: string): Promise<number[]> {
+    return uniqueTypes((await extractAllMp3Art(filePath)).map(a => a.pictureType))
   }
 }

@@ -145,6 +145,24 @@ describe('config — writeConfig / round-trip', () => {
   })
 })
 
+describe('config — health checks', () => {
+  test('a saved config without healthChecks, or with part of it, gets the defaults filled in', async () => {
+    const p = join(tmpDir, 'config.json')
+    await writeFile(p, JSON.stringify({ libraryPath: '/m', tagSettings: { title: 'mandatory', cover_art: 'optional' } }))
+    let cfg = await readConfig()
+    assert.deepEqual(cfg.healthChecks, {
+      integrity: { track_length: { enabled: true, minDurationSeconds: 1 } },
+      album: { album_gain_differs: { enabled: true } },
+    })
+    // The saved tag policy is kept as it was: other art types are not added
+    assert.deepEqual(cfg.tagSettings, { title: 'mandatory', cover_art: 'optional' })
+    await writeFile(p, JSON.stringify({ healthChecks: { integrity: { track_length: { minDurationSeconds: 30 } } } }))
+    cfg = await readConfig()
+    assert.deepEqual(cfg.healthChecks?.integrity.track_length, { enabled: true, minDurationSeconds: 30 })
+    assert.deepEqual(cfg.healthChecks?.album.album_gain_differs, { enabled: true })
+  })
+})
+
 describe('config — removed settings', () => {
   test('an old config with removed keys still loads, without those keys', async () => {
     await writeFile(join(tmpDir, 'config.json'), JSON.stringify({

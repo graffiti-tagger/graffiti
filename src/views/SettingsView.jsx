@@ -16,6 +16,7 @@ import { toast } from '../components/Toast.jsx'
 import CancelJobButton from '../components/CancelJobButton.jsx'
 import { cancelledText } from '../components/jobs.js'
 import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
+import { artPolicy, checkSettings, withCheck } from './healthPolicy.js'
 
 // Gives controls inside a SettingRow the row's label as their accessible name.
 const RowLabelContext = React.createContext(undefined)
@@ -59,10 +60,14 @@ const TAG_MODE_COLOR = {
   ignored:   'var(--ink-3)',
 }
 
-const TagModeToggle = ({ tagKey, value, onChange, readOnly }) => {
+const TagModeToggle = ({ tagKey, value, onChange, readOnly, art }) => {
+  // Art types are checked or not: the front cover offers Optional as it
+  // always did, the others Ignored (their default)
   const opts = tagKey === 'cover_art'
     ? ['mandatory', 'optional']
-    : readOnly
+    : art
+      ? ['mandatory', 'ignored']
+      : readOnly
       ? ['optional', 'ignored']
       : ['mandatory', 'optional', 'ignored']
   return (
@@ -348,6 +353,11 @@ const SettingsView = ({ onAddMusic }) => {
     tagSettingsChanged.current = true
     setConfig(c => ({ ...c, tagSettings: { ...c.tagSettings, [key]: value } }))
   }
+  const setHealthCheck = (group, id, patch) => {
+    userChanged.current = true
+    tagSettingsChanged.current = true
+    setConfig(c => ({ ...c, healthChecks: withCheck(c.healthChecks, group, id, patch) }))
+  }
   const setGroupTagSettings = (groupKey, value) => {
     const tags = TAGS_BY_GROUP[groupKey] ?? []
     userChanged.current = true
@@ -406,6 +416,11 @@ const SettingsView = ({ onAddMusic }) => {
   // "Same tag as…": { from } to merge a tag, { reset } to undo
   const [sameTag, setSameTag] = React.useState(null)
   const tagSettingsChanged = React.useRef(false)
+  // Art types, integrity and album checks the health policy offers
+  const [healthDefs, setHealthDefs] = React.useState(null)
+  React.useEffect(() => {
+    getJSON('/api/library/health-checks').then(setHealthDefs).catch(() => setHealthDefs(null))
+  }, [])
 
   const recheckTools = React.useCallback(() => {
     fetch('/api/tools/status')
@@ -761,24 +776,70 @@ const SettingsView = ({ onAddMusic }) => {
                 {recomputingHealth && <span style={{ fontSize: 12, color: "var(--ink-3)", flexShrink: 0 }}>Recalculating health scores…</span>}
               </div>
 
-              {/* Cover Art — synthetic entry, cannot be Ignored */}
+              {/* Art types: checked like tags, from the pictures in each file */}
               <div style={{ marginBottom: 24 }}>
                 <div style={{ marginBottom: 6 }}>
-                  <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>COVER ART</span>
+                  <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>ARTWORK</span>
+                  <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>embedded pictures, by type. M4A files hold a front cover only.</span>
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "7px 0", borderBottom: "1px solid var(--line-soft)" }}>
-                  <div style={{ flex: 1 }}>
-                    <span style={{ fontSize: 13, fontWeight: 600 }}>Cover Art</span>
-                    <span style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--ink-4)", marginLeft: 8 }}>cover_art</span>
-                    <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>embedded image</span>
+                {(healthDefs?.art ?? [{ key: 'cover_art', label: 'Front cover', defaultPolicy: 'mandatory' }]).map(art => (
+                  <div key={art.key} style={{ display: "flex", alignItems: "center", gap: 12, padding: "7px 0", borderBottom: "1px solid var(--line-soft)" }}>
+                    <div style={{ flex: 1 }}>
+                      <span style={{ fontSize: 13, fontWeight: 600 }}>{art.label}</span>
+                      <span style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--ink-4)", marginLeft: 8 }}>{art.key}</span>
+                    </div>
+                    <TagModeToggle
+                      tagKey={art.key}
+                      art
+                      value={artPolicy(config.tagSettings, art)}
+                      onChange={v => setTagSetting(art.key, v)}
+                    />
                   </div>
-                  <TagModeToggle
-                    tagKey="cover_art"
-                    value={config.tagSettings?.cover_art ?? 'mandatory'}
-                    onChange={v => setTagSetting('cover_art', v)}
-                  />
-                </div>
+                ))}
               </div>
+
+              {/* Integrity and album checks */}
+              {healthDefs && (
+                <div style={{ marginBottom: 24 }}>
+                  <div style={{ marginBottom: 6 }}>
+                    <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>CHECKS</span>
+                  </div>
+                  {healthDefs.integrity.map(check => check.stage === 'health' ? (
+                    <SettingRow key={check.id} label={check.label} hint={check.description}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                        <Toggle on={checkSettings(config.healthChecks, 'integrity', check).enabled} onChange={on => setHealthCheck('integrity', check.id, { enabled: on })} />
+                        {check.params.map(param => (
+                          <label key={param.key} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-3)" }}>
+                            {param.label}
+                            <input
+                              type="number"
+                              className="field"
+                              min={param.min}
+                              style={{ width: 80 }}
+                              value={checkSettings(config.healthChecks, 'integrity', check)[param.key]}
+                              onChange={e => {
+                                const n = Number(e.target.value)
+                                if (e.target.value !== '' && Number.isFinite(n) && (param.min === undefined || n >= param.min)) setHealthCheck('integrity', check.id, { [param.key]: n })
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </SettingRow>
+                  ) : (
+                    <SettingRow key={check.id} label={check.label} hint={check.description}>
+                      <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                        Runs while files are processed{check.configKey === 'fakeLosslessDetection' ? ' (on or off under Processing: Fake lossless detection)' : ''}.
+                      </span>
+                    </SettingRow>
+                  ))}
+                  {healthDefs.album.map(check => (
+                    <SettingRow key={check.id} label={check.label} hint={check.description}>
+                      <Toggle on={checkSettings(config.healthChecks, 'album', check).enabled} onChange={on => setHealthCheck('album', check.id, { enabled: on })} />
+                    </SettingRow>
+                  ))}
+                </div>
+              )}
 
               {/* All tag groups */}
               {TAG_GROUPS.map(group => {

@@ -1,3 +1,4 @@
+// Runs the "decode" check of the integrity list (integrityChecks.ts).
 import path from 'path'
 import { runTool, timeoutForFiles, DECODE_BASE_MS, DECODE_MS_PER_MB, PROBE_TIMEOUT_MS } from '../runTool.js'
 
