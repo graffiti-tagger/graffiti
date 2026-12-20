@@ -35,6 +35,11 @@ export function moveSurplus(
     const root = path.resolve(config.libraryPath)
     const holding = holdingFolder(config)
     if (!isWithin(root, holding)) throw new ResolveRefused('The holding folder must be inside the library')
+    // Never all of an album, whatever the check says
+    const going = new Set(files)
+    for (const rows of healthAlbumRows(db, files)) {
+      if (rows.every(r => going.has(r.path))) throw new ResolveRefused(`That would leave ${rows[0].album ?? 'the album'} with no files`)
+    }
     for (const f of files) {
       if (!isWithin(root, path.resolve(f))) throw new ResolveRefused('Only files in the library can be moved out')
       const problem = await problemWith(db, f, policy)
@@ -43,8 +48,9 @@ export function moveSurplus(
     const result = { moved: [] as Array<{ path: string; to: string }>, errors: [] as Array<{ path: string; error: string }> }
     for (const f of files) {
       try {
-        // Again, just before: the disk may have changed meanwhile
-        const problem = await changedOnDisk(getTrackByPath(db, f)!)
+        // Again, just before: once one file leaves, another may no longer be
+        // surplus, and the disk may have changed meanwhile
+        const problem = await problemWith(db, f, policy)
         if (problem) throw new Error(problem)
         result.moved.push({ path: f, to: await moveToHolding(f, root, holding, db) })
       } catch (err) {

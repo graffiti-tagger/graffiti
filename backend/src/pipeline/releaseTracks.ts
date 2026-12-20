@@ -12,7 +12,8 @@
 //   common), and the numbers up to it that have no file; a disc the disc
 //   total names with no file at all.
 // - Surplus: a file of another release in a mixed folder; a number beyond the
-//   total; more files on a disc than its total (the extra ones share a
+//   total (unless every file on the disc is: numbered on from the disc
+//   before, which is neither surplus nor missing); more files on a disc than its total (the extra ones share a
 //   number); a release track ID that another file already has. Release
 //   track IDs alone can't tell which tracks a release has: the tags don't
 //   carry its track list.
@@ -43,16 +44,22 @@ const firstString = (v: unknown): string | null => {
   const s = Array.isArray(v) ? v.find(x => typeof x === 'string' && x.trim() !== '') : v
   return typeof s === 'string' && s.trim() !== '' ? s.trim() : null
 }
-const numberPair = (v: string | null): [number | null, number | null] => {
-  const m = v?.match(/^\s*(\d+)\s*(?:\/\s*(\d+))?/)
+const numberPair = (v: unknown): [number | null, number | null] => {
+  const text = typeof v === 'number' ? String(v) : typeof v === 'string' ? v : null
+  const m = text?.match(/^\s*(\d+)\s*(?:\/\s*(\d+))?/)
   return m ? [Number(m[1]), m[2] ? Number(m[2]) : null] : [null, null]
 }
-const positive = (n: number | null): number | undefined => n !== null && n > 0 ? n : undefined
+/** Numbers and totals past this are not taken as such: no release has that many tracks or discs. */
+const MAX_NUMBER = 999
+const positive = (n: number | null): number | undefined => n !== null && n > 0 && n <= MAX_NUMBER ? n : undefined
 
 /** A track's release facts as stored (JSON), or null when its tags say nothing about its release. */
-export function releaseFactsOf(row: { tags_json?: string | null; tracknumber?: string | null; discnumber?: string | null }): string | null {
+export function releaseFactsOf(row: { tags_json?: string | null; tracknumber?: string | number | null; discnumber?: string | number | null }): string | null {
   let tags: Record<string, unknown> = {}
-  try { tags = toLogicalTags(JSON.parse(row.tags_json || '{}')) } catch { /* no tags */ }
+  try {
+    const parsed: unknown = JSON.parse(row.tags_json || '{}')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) tags = toLogicalTags(parsed as Record<string, unknown>)
+  } catch { /* no tags */ }
   const [t, tSlash] = numberPair(row.tracknumber ?? firstString(tags.tracknumber))
   const [d, dSlash] = numberPair(row.discnumber ?? firstString(tags.discnumber))
   const facts: ReleaseFacts = {
@@ -175,8 +182,11 @@ export function releaseCheck(rows: ReleaseTrack[]): ReleaseCheck {
     const multi = totals.size > 1 || list.some(t => (t.f.dt ?? 1) > 1)
     for (const [d, total] of totals) {
       if (!total) continue
-      of += total
       const onDisc = list.filter(t => disc(t) === d).sort(plainFirst)
+      // Every number past the total: numbered on from the disc before
+      // (11/10, 12/10...). A numbering style: neither surplus nor missing.
+      if (onDisc.every(t => t.f.t !== undefined && t.f.t > total)) continue
+      of += total
       const seen = new Set<number>()
       for (const t of onDisc) {
         if (t.f.t === undefined) continue

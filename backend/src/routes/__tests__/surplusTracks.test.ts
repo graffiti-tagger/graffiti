@@ -106,3 +106,42 @@ test('missing tracks: information, named by number', async t => {
   await writeConfig({ ...config, healthChecks: { album: { missing_tracks: { enabled: false } } } })
   assert.equal((await issuesOf(app, [one, three])).issues.some((i: { key: string }) => i.key === 'missing_tracks'), false)
 })
+
+const plain = (title: string, num: string, album = 'A') => ({ title, artist: 'X', albumartist: 'X', album, tracknumber: num, musicbrainz_albumid: 'rel-1' })
+
+test('move out: each file is checked again just before it goes; one no longer surplus stays', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const d = join(env.library, 'X', 'A')
+  // A disc of 3 with four files: two numbered 1 and two numbered 2. Once one
+  // goes, three files are left for three tracks: the other is not surplus.
+  await flacFile(join(d, '01 a.flac'), plain('Alpha', '1/3'))
+  const b1 = await flacFile(join(d, '01 a take.flac'), plain('Alpha take', '1/3'))
+  await flacFile(join(d, '02 b.flac'), plain('Beta', '2/3'))
+  const b2 = await flacFile(join(d, '02 b take.flac'), plain('Beta take', '2/3'))
+  const app = await routeApp(libraryRoutes)
+  const res = await app.inject(post('/api/library/surplus/move', { paths: [b1, b2], confirmed: true }))
+  assert.equal(res.statusCode, 200, res.body)
+  assert.deepEqual(res.json().moved.map((m: { path: string }) => m.path), [b1])
+  assert.match(res.json().errors[0].error, /Not a surplus track/)
+  assert.ok(await exists(b2))
+})
+
+test('move out never leaves an album with no files', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const d = join(env.library, 'X', 'A')
+  const a = await flacFile(join(d, '01 a.flac'), plain('Alpha', '1/1'))
+  const b = await flacFile(join(d, '01 a take.flac'), plain('Alpha take', '1/1'))
+  const app = await routeApp(libraryRoutes)
+  assert.match(badRequest(await app.inject(post('/api/library/surplus/move', { paths: [a, b], confirmed: true }))), /no files/)
+  assert.ok(await exists(a) && await exists(b))
+})
+
+test('a disc numbered on from the one before is not surplus: nothing moves', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const d = join(env.library, 'X', 'A Disc 2')
+  const files = []
+  for (const [n, title] of [[11, 'Kilo'], [12, 'Lima'], [13, 'Mike']] as const) files.push(await flacFile(join(d, `${n}.flac`), plain(title, `${n}/10`, 'A (Disc 2)')))
+  const app = await routeApp(libraryRoutes)
+  assert.equal((await app.inject(post('/api/library/surplus/move', { paths: files, confirmed: true }))).statusCode, 400)
+  for (const f of files) assert.ok(await exists(f))
+})

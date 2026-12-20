@@ -104,3 +104,23 @@ test('as album checks: a kept surplus file passes; another file becoming surplus
   const again = albumHealth(more, policy, undefined, kept).issues.find(i => i.key === 'surplus_tracks')!
   assert.deepEqual(again.files!.map(f => f.path), ['/m/X/04 Song 4.flac'], 'the kept file stays kept')
 })
+
+test('a disc numbered on from the one before (11/10, 12/10, 13/10): a numbering style, neither surplus nor missing', () => {
+  const tracks = [11, 12, 13].map(n => t(`/m/X/A Disc 2/${n}.flac`, { title: `S${n}`, tracknumber: `${n}/10`, musicbrainz_albumid: 'rel-1' }))
+  const r = releaseCheck(tracks)
+  assert.deepEqual(r.surplus, [])
+  assert.equal(r.missing, null)
+  // One file beyond the total among the others still is
+  const mixed = [...edition('/m/X/A', 'rel-1', '2007', 3, [1, 2, 3]), t('/m/X/A/04 Extra.flac', { title: 'Extra', tracknumber: '4/3', musicbrainz_albumid: 'rel-1' })]
+  assert.deepEqual(releaseCheck(mixed).surplus.map(s => s.why), ['beyond_total'])
+})
+
+test('release facts survive odd stored rows', () => {
+  const odd = ['null', '"x"', '[1,2]', '42', '{', '{"tracknumber":{"a":1}}', '{"date":[null,5]}', '{"TRACKNUMBER":["", "  "]}', '{"disctotal":"99999999999999999999999"}']
+  for (const tags_json of odd) assert.doesNotThrow(() => releaseFactsOf({ tags_json, tracknumber: null, discnumber: null }), tags_json)
+  // The tracknumber column has TEXT affinity, but a number may still come back
+  assert.deepEqual(JSON.parse(releaseFactsOf({ tags_json: '{}', tracknumber: 3 as unknown as string })!), { t: 3 })
+  // An absurd total is no total: the missing check would list every number up to it
+  const huge = [t('/m/X/A/01.flac', { title: 'S', tracknumber: '1/99999999999999999999999', musicbrainz_albumid: 'rel-1' })]
+  assert.equal(releaseCheck(huge).missing, null)
+})
