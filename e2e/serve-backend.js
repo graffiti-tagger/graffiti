@@ -1,5 +1,5 @@
 // Starts the real backend for the browser tests, on a small generated library.
-// Needs ffmpeg. Run from the repo root: node e2e/serve-backend.js
+// Needs ffmpeg, and flac (metaflac) for the scanner. Run from the repo root: node e2e/serve-backend.js
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'

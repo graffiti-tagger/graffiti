@@ -61,10 +61,10 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             backend/package-lock.json
-      - name: Install ffmpeg for the test library
+      - name: Install audio tools the backend reads tags with
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg flac
       - run: npm ci
       - run: npm ci
         working-directory: backend
