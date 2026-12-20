@@ -27,3 +27,33 @@ test('a tag merged into another has no column of its own', async () => {
   assert.ok(keys.includes('mytag'))
   assert.ok(!keys.includes('my tag'))
 })
+
+test('visible columns are remembered; unknown keys are dropped, nothing saved means the defaults', async () => {
+  const { loadVisible, saveVisible } = await import('./gridColumns.js')
+  const data = {}
+  const store = { getItem: k => data[k] ?? null, setItem: (k, v) => { data[k] = v } }
+  const available = ['title', 'artist', 'album', 'health']
+  assert.deepEqual(loadVisible(store, available, ['title', 'album']), ['title', 'album'])
+  saveVisible(store, ['artist', 'gone', 'title'])
+  assert.deepEqual(loadVisible(store, available, ['title']), ['artist', 'title'])
+  data['gt:grid:visible'] = 'nope'
+  assert.deepEqual(loadVisible(store, available, ['title']), ['title'])
+  data['gt:grid:visible'] = '["gone"]'
+  assert.deepEqual(loadVisible(store, available, ['title']), ['title'])
+})
+
+test('the column picker shows, hides and reorders columns', async () => {
+  const { toggleColumn, moveColumn } = await import('./gridColumns.js')
+  assert.deepEqual(toggleColumn(['a', 'b'], 'c'), ['a', 'b', 'c'])
+  assert.deepEqual(toggleColumn(['a', 'b'], 'a'), ['b'])
+  assert.deepEqual(moveColumn(['a', 'b', 'c'], 'c', -1), ['a', 'c', 'b'])
+  assert.deepEqual(moveColumn(['a', 'b', 'c'], 'a', -1), ['a', 'b', 'c'])
+  assert.deepEqual(moveColumn(['a', 'b', 'c'], 'a', 1), ['b', 'a', 'c'])
+  assert.deepEqual(moveColumn(['a', 'b', 'c'], 'x', 1), ['a', 'b', 'c'])
+})
+
+test('on a phone Title comes first, pinned', async () => {
+  const { pinTitle } = await import('./gridColumns.js')
+  assert.deepEqual(pinTitle(['albumartist', 'title', 'genre']), ['title', 'albumartist', 'genre'])
+  assert.deepEqual(pinTitle(['albumartist']), ['albumartist'])
+})
