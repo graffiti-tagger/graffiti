@@ -12,6 +12,9 @@ export const treeUrl = {
   search: text => `/api/library/tree/search?${q({ q: text })}`,
 }
 
+/** The album artist, artist and album of each file as the index has them; files not in it are left out. */
+export const trackAlbums = paths => sendJSON('/api/library/track-albums', 'POST', { paths }).then(d => d?.tracks ?? [])
+
 const putTags = (path, tags) => sendJSON(`/api/tags?path=${encodeURIComponent(path)}`, 'PUT', tags)
 
 /**
