@@ -4,6 +4,7 @@ import { Pill } from '../../components/shell.jsx'
 import { cellText } from './edits.js'
 import { moveFocus, nextEditable, startsTyping } from './keyboard.js'
 import CellEditor from './CellEditor.jsx'
+import { columnLayout } from '../gridColumns.js'
 
 export const CHECKBOX_COL_W = 36
 const MIN_COL_W = 40
@@ -94,14 +95,16 @@ export default function GridTable({
     window.addEventListener('mouseup', onUp)
   }
 
+  const { colWidths, tableWidth } = columnLayout(cols, widths, { checkboxWidth: CHECKBOX_COL_W, pinTitle })
+
   const pin = c => pinTitle && c.key === 'title' ? 'pin2' : ''
   const pinStyle = c => pinTitle && c.key === 'title' ? { left: CHECKBOX_COL_W } : undefined
 
   return (
-    <table ref={tableRef} className="grid-table" role="grid" aria-label="Tracks" aria-rowcount={rows.length + 1}>
+    <table ref={tableRef} className="grid-table" role="grid" aria-label="Tracks" aria-rowcount={rows.length + 1} style={{ width: tableWidth }}>
       <colgroup>
         <col style={{ width: CHECKBOX_COL_W }} />
-        {cols.map(c => <col key={c.key} style={{ width: widths[c.key] ?? c.w }} />)}
+        {cols.map((c, i) => <col key={c.key} style={{ width: colWidths[i] }} />)}
       </colgroup>
       <thead>
         <tr>
@@ -117,9 +120,9 @@ export default function GridTable({
               />
             </label>
           </th>
-          {cols.map(c => {
+          {cols.map((c, i) => {
             const sorted = sortKey === c.key
-            const w = widths[c.key] ?? c.w
+            const w = colWidths[i]
             return (
               <th key={c.key} className={pin(c)} style={{ ...pinStyle(c), textAlign: c.align || 'left' }}
                 aria-sort={sorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>

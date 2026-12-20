@@ -206,38 +206,50 @@ function CandidateRow({ c, fileCount, selected, onPick }) {
   const trackTitle = c.partial
     ? 'Counted from one disc by the recording lookup; the release may have more. Select it to load the full tracklist.'
     : c.trackCountMatch ? 'Same number of tracks as the files' : `${fileCount} files`
+  // The label (radio and text) is the whole tap area that selects the row.
+  // The MusicBrainz link sits beside it, never inside it, so a tap meant to
+  // select can't open the browser (an installed web app shows an app chooser).
   return (
-    <label data-testid="release-candidate" style={{
-      padding: '7px 10px', cursor: 'pointer', fontSize: 12,
+    <div data-testid="release-candidate" className="release-row" style={{
       background: selected ? 'color-mix(in oklch, var(--cyan) 12%, transparent)' : 'var(--bg-2)',
       border: `1.5px solid ${selected ? 'var(--cyan)' : 'var(--line)'}`,
-      display: 'flex', flexWrap: 'wrap', gap: '4px 12px', alignItems: 'center',
     }}>
-      <input type="radio" name="mb-release" checked={selected} onChange={() => onPick(c.id)} style={{ accentColor: 'var(--cyan)', margin: 0 }} />
-      <span style={{ fontWeight: 600, color: 'var(--ink-2)', flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>
-        {c.artist && <span style={{ color: 'var(--ink-4)', fontWeight: 400 }}>{c.artist} — </span>}
-        {c.title}
-        {c.disambiguation && <span style={{ color: 'var(--cyan)', fontStyle: 'italic', fontWeight: 400 }}> ({c.disambiguation})</span>}
-      </span>
-      <span style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 11, color: 'var(--ink-4)' }}>
-        {c.isCurrent && <span style={{ color: 'var(--green)' }} title="The files are tagged with this release">current</span>}
-        {!c.isCurrent && c.sameGroup && <span style={{ color: 'var(--green)' }} title="In the release group the files are tagged with">same group</span>}
-        {c.date && <span style={mono}>{c.date.slice(0, 4)}</span>}
-        {country && <span>{country}</span>}
-        {c.format && <span style={{ color: 'var(--ink-3)' }}>{c.format}</span>}
-        {c.totalTracks > 0 && (
-          <span data-testid="track-count" style={{ ...mono, color: c.trackCountMatch ? 'var(--green)' : 'var(--yellow)' }} title={trackTitle}>
-            {c.totalTracks}{c.partial ? '+' : ''} tracks{c.discCount > 1 ? ` · ${c.discCount} discs` : ''}
-          </span>
-        )}
-        {c.support > 0 && <span title="Files whose audio fingerprint matched a recording on this release">fingerprint {c.support}/{fileCount}</span>}
-        {c.searchScore != null && <span title="MusicBrainz search score">{c.searchScore}%</span>}
-        {c.status && c.status !== 'Official' && <span style={{ color: 'var(--yellow)' }}>{c.status}</span>}
-        <a href={`https://musicbrainz.org/release/${c.id}`} target="_blank" rel="noreferrer"
-          onClick={e => e.stopPropagation()} style={{ color: 'var(--ink-4)', textDecoration: 'none', fontSize: 10 }}
-          title="Open on MusicBrainz">MB↗</a>
-      </span>
-    </label>
+      <label className="release-row-pick" style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', alignItems: 'center' }}>
+        <input type="radio" name="mb-release" checked={selected} onChange={() => onPick(c.id)} style={{ accentColor: 'var(--cyan)', margin: 0 }} />
+        <span style={{ fontWeight: 600, color: 'var(--ink-2)', flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>
+          {c.artist && <span style={{ color: 'var(--ink-4)', fontWeight: 400 }}>{c.artist} — </span>}
+          {c.title}
+          {c.disambiguation && <span style={{ color: 'var(--cyan)', fontStyle: 'italic', fontWeight: 400 }}> ({c.disambiguation})</span>}
+        </span>
+        <span style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 11, color: 'var(--ink-4)' }}>
+          {c.isCurrent && <span style={{ color: 'var(--green)' }} title="The files are tagged with this release">current</span>}
+          {!c.isCurrent && c.sameGroup && <span style={{ color: 'var(--green)' }} title="In the release group the files are tagged with">same group</span>}
+          {c.date && <span style={mono}>{c.date.slice(0, 4)}</span>}
+          {country && <span>{country}</span>}
+          {c.format && <span style={{ color: 'var(--ink-3)' }}>{c.format}</span>}
+          {c.totalTracks > 0 && (
+            <span data-testid="track-count" style={{ ...mono, color: c.trackCountMatch ? 'var(--green)' : 'var(--yellow)' }} title={trackTitle}>
+              {c.totalTracks}{c.partial ? '+' : ''} tracks{c.discCount > 1 ? ` · ${c.discCount} discs` : ''}
+            </span>
+          )}
+          {c.support > 0 && <span title="Files whose audio fingerprint matched a recording on this release">fingerprint {c.support}/{fileCount}</span>}
+          {c.searchScore != null && <span title="MusicBrainz search score">{c.searchScore}%</span>}
+          {c.status && c.status !== 'Official' && <span style={{ color: 'var(--yellow)' }}>{c.status}</span>}
+        </span>
+      </label>
+      <a className="release-row-link" href={`https://musicbrainz.org/release/${c.id}`} target="_blank" rel="noreferrer"
+        aria-label="Open on MusicBrainz" title="Open on MusicBrainz">
+        <ExternalLinkIcon />
+      </a>
+    </div>
+  )
+}
+
+function ExternalLinkIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square">
+      <path d="M9 2h5v5M14 2 7.5 8.5M12 9.5V14H2V4h4.5" />
+    </svg>
   )
 }
 

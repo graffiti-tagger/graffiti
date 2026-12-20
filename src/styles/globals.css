@@ -246,6 +246,7 @@ select.field { appearance: none; background-image: url("data:image/svg+xml;utf8,
 ::-webkit-scrollbar-track { background: var(--bg-0); }
 ::-webkit-scrollbar-thumb { background: var(--bg-3); border: 2px solid var(--bg-0); }
 ::-webkit-scrollbar-thumb:hover { background: var(--line); }
+::-webkit-scrollbar-corner { background: var(--bg-0); }
 
 ::selection { background: var(--pink); color: oklch(0.1 0 0); }
 
@@ -286,3 +287,17 @@ summary.label { display: list-item; }
 
 /* Dashboard list rows that link somewhere */
 a.dash-row:hover { background: var(--bg-2); }
+
+/* A MusicBrainz release row (ReleasePicker.jsx): the label selects, the
+   external link sits apart at the right edge. */
+.release-row { display: flex; align-items: stretch; font-size: 12px; }
+.release-row-pick { flex: 1; min-width: 0; padding: 7px 10px; cursor: pointer; }
+.release-row-link {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: center;
+  min-width: 32px; color: var(--ink-4); border-left: 1px solid var(--line-soft);
+}
+.release-row-link:hover { color: var(--cyan); }
+.release-row-link:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+@media (max-width: 767px) {
+  .release-row-link { min-width: 44px; min-height: 44px; }
+}
