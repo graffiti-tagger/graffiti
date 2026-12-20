@@ -3,9 +3,8 @@ import assert from 'node:assert/strict'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import Fastify from 'fastify'
 import {
-  startJob, getJob, listJobs, cancelJob, JobConflictError, registerJobRoutes, heldPaths, latestJob,
+  startJob, getJob, listJobs, cancelJob, JobConflictError, heldPaths, latestJob,
 } from '../jobs.js'
 import { runTool } from '../runTool.js'
 import { uncancellable, CancelledError, currentSignal } from '../cancel.js'
@@ -175,30 +174,4 @@ test('only one job of a group runs at a time', async () => {
   assert.equal(latestJob('rebuild')?.id, a.job.id)
   release()
   await a.done
-})
-
-test('HTTP: list, get and cancel jobs', async () => {
-  const app = Fastify()
-  registerJobRoutes(app)
-  let stopped = false
-  const { job, done } = startJob({ kind: 'batch', label: 'Batch', paths: [] }, async h => {
-    await new Promise<void>(r => h.signal.addEventListener('abort', () => r()))
-    stopped = true
-  })
-  const list = await app.inject({ method: 'GET', url: '/api/jobs' })
-  assert.equal(list.statusCode, 200)
-  assert.ok(list.json().some((j: { id: string }) => j.id === job.id))
-  const one = await app.inject({ method: 'GET', url: `/api/jobs/${job.id}` })
-  assert.equal(one.json().kind, 'batch')
-  assert.equal((await app.inject({ method: 'GET', url: '/api/jobs/nope' })).statusCode, 404)
-
-  const cancel = await app.inject({ method: 'POST', url: `/api/jobs/${job.id}/cancel` })
-  assert.equal(cancel.statusCode, 202)
-  assert.ok(['cancelling', 'cancelled'].includes(cancel.json().status))
-  await done
-  assert.ok(stopped)
-  assert.equal((await app.inject({ method: 'GET', url: `/api/jobs/${job.id}` })).json().status, 'cancelled')
-  assert.equal((await app.inject({ method: 'POST', url: `/api/jobs/${job.id}/cancel` })).statusCode, 409)
-  assert.equal((await app.inject({ method: 'POST', url: '/api/jobs/nope/cancel' })).statusCode, 404)
-  await app.close()
 })

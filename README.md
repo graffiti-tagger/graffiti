@@ -153,7 +153,7 @@ If your library holds hard links to files elsewhere (for example a download fold
 
 ## HTTP API (scripting and automation)
 
-The backend is a plain JSON HTTP API under `/api/*`, the same one the UI uses, so you can drive it from `curl`, cron jobs or other tools. There is **no authentication**: only expose the port on a trusted network. Paths are paths *inside the container* (e.g. `/inbox/Album/01.flac`, `/music/...`). Errors return `{ "error": "..." }` with a 4xx/5xx status.
+The backend is a plain JSON HTTP API under `/api/*`, the same one the UI uses, so you can drive it from `curl`, cron jobs or other tools. There is **no authentication**: only expose the port on a trusted network. Paths are paths *inside the container* (e.g. `/inbox/Album/01.flac`, `/music/...`). Errors return `{ "error": "..." }` with a 4xx/5xx status. A request with a missing field or a value of the wrong type gets `400` and an error naming the field (e.g. `body/paths must be array`).
 
 The examples below assume `http://localhost:3001`.
 
@@ -171,9 +171,9 @@ curl -N -X POST -H 'Content-Type: application/json' \
 # 2. List what is in the inbox
 curl http://localhost:3001/api/inbox
 
-# 3. Start a batch job (tag lookup, ReplayGain, promote to library) -> 202 + job
+# 3. Start a batch job on audio files (tag lookup, ReplayGain, promote to library) -> 202 + job
 curl -X POST -H 'Content-Type: application/json' \
-  -d '{"paths":["/inbox/Album"],"replaygain":true,"promote":true}' \
+  -d '{"paths":["/inbox/Album/01.flac","/inbox/Album/02.flac"],"replaygain":true,"promote":true}' \
   http://localhost:3001/api/inbox/batch
 
 # 4. Poll it until stage is "done", "error" or "cancelled"
@@ -194,7 +194,7 @@ Every endpoint takes audio file paths, not folders. Only `process` streams progr
 | `POST /api/inbox/process` `{paths}` | Run the processing pipeline (SSE) |
 | `POST /api/inbox/apply-tags` `{path, tags}` | Write tags to an inbox file |
 | `POST /api/inbox/replaygain` `{paths}` | Compute ReplayGain |
-| `POST /api/inbox/promote` `{paths}` | Move files into the library |
+| `POST /api/inbox/promote` `{paths, copy?}` | Move files into the library (`copy`: files to copy instead, leaving the original in the inbox) |
 
 ### Use case 3: Keep the library index and quality up to date
 
@@ -228,9 +228,10 @@ curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
 | `POST /api/library/musicbrainz/lookup` `{paths}` | Release candidates for an album: fingerprint matches and the album's own release |
 | `POST /api/library/musicbrainz/preview` `{releaseId, paths, matches?}` | Each file's current and proposed tags for one release (read-only) |
 | `POST /api/library/musicbrainz/apply-tags` `{writes, prefsToSet?, prefsToClear?}` | Write the tags chosen in the release picker |
-| `GET /api/art?path=` / `GET /api/art/list?folder=` | Read embedded or folder cover art |
+| `GET /api/art?path=` / `GET /api/art/list?folder=&sampleTrack=` | Read embedded or folder cover art |
 | `GET /api/art/fetch?releaseId=&releaseGroupId=&size=` | Fetch front cover from the Cover Art Archive (release, then release group); returns the image. Embed it via `POST /api/art/embed` |
-| `POST /api/art/embed`, `DELETE /api/art/embed` `{trackPaths}` | Embed or remove cover art |
+| `POST /api/art/embed` `{trackPaths, mimeType, data or fromFilePath, pictureType?}` | Embed cover art (`data`: base64 image; `fromFilePath`: an image in the library or inbox) |
+| `DELETE /api/art/embed` `{trackPaths}` | Remove embedded cover art |
 
 ### Use case 6: Long-running jobs (list and cancel)
 

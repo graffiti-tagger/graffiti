@@ -11,7 +11,6 @@
 // second one is refused with a JobConflictError (HTTP 409).
 import { randomUUID } from 'crypto'
 import path from 'path'
-import type { FastifyInstance } from 'fastify'
 import { withSignal, isCancelled } from './cancel.js'
 import { errorDetails, log } from './eventLog.js'
 
@@ -219,22 +218,4 @@ export function cancelJob(id: string): 'cancelling' | 'finished' | 'not-found' {
     e.controller.abort()
   }
   return 'cancelling'
-}
-
-export function registerJobRoutes(app: FastifyInstance): void {
-  app.get('/api/jobs', async () => listJobs())
-
-  app.get<{ Params: { id: string } }>('/api/jobs/:id', async (req, reply) => {
-    const job = getJob(req.params.id)
-    if (!job) { reply.code(404); return { error: 'job not found' } }
-    return { ...job, paths: jobPaths(job.id) }
-  })
-
-  app.post<{ Params: { id: string } }>('/api/jobs/:id/cancel', async (req, reply) => {
-    const outcome = cancelJob(req.params.id)
-    if (outcome === 'not-found') { reply.code(404); return { error: 'job not found' } }
-    if (outcome === 'finished') { reply.code(409); return { error: 'The job has already finished', job: getJob(req.params.id) } }
-    reply.code(202)
-    return getJob(req.params.id)
-  })
 }

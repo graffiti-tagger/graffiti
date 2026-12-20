@@ -1,18 +1,21 @@
 // The routes behind the release picker: candidates for an album (fingerprint
-// lookup plus the album's own release), the album search, and the tag preview
-// for one release. Dependencies are passed in so tests can mock MusicBrainz,
-// AcoustID and the files.
-import type { FastifyInstance } from 'fastify'
-import type { MusicBrainzClient, MusicBrainzCredentials, MBRelease } from './musicbrainz/client.js'
-import { MusicBrainzNotFoundError } from './musicbrainz/client.js'
-import type { AcoustIDMatch } from './pipeline/acoustid.js'
-import { fileIdentifiers, rankAcoustIDMatches } from './pipeline/process.js'
-import { previewRelease } from './musicbrainz/releasePreview.js'
-import { HttpError } from './httpError.js'
-import { errorDetails, log } from './eventLog.js'
+// lookup plus the album's own release), the album search, the tag preview
+// for one release, and writing the chosen tags. Dependencies are passed in
+// so tests can mock MusicBrainz, AcoustID and the files.
+import type { FastifyPluginAsync } from 'fastify'
+import type { MusicBrainzClient, MusicBrainzCredentials, MBRelease } from '../musicbrainz/client.js'
+import { MusicBrainzNotFoundError } from '../musicbrainz/client.js'
+import type { AcoustIDMatch } from '../pipeline/acoustid.js'
+import { fileIdentifiers, rankAcoustIDMatches } from '../pipeline/process.js'
+import { previewRelease } from '../musicbrainz/releasePreview.js'
+import { blockedReadOnlyKeys, upsertTagPrefs, deleteTagPrefs } from '../db.js'
+import type { TagMap } from '../drivers/index.js'
+import { HttpError } from '../httpError.js'
+import { errorDetails } from '../eventLog.js'
+import type { CoreDeps, TagIoDeps } from './types.js'
+import { object, pathList, pathString, shortString, tagMap, MAX_PATHS, MAX_TAG_KEY_LENGTH } from './schemas.js'
 
-export interface MusicBrainzRouteDeps {
-  guardPaths: (paths: unknown) => Promise<void>
+export interface MusicBrainzRouteDeps extends CoreDeps, Pick<TagIoDeps, 'updateTags' | 'rescanFile'> {
   musicbrainz: Pick<MusicBrainzClient, 'getRecording' | 'getRelease' | 'searchReleases'>
   credentials: () => Promise<MusicBrainzCredentials | undefined>
   fingerprint: (filePath: string) => Promise<{ fingerprint: string; duration: number }>
@@ -26,7 +29,29 @@ export interface MusicBrainzRouteDeps {
 /** At most this many of the album's own releases are looked up directly. */
 const MAX_OWN_RELEASES = 3
 
-export function registerMusicBrainzRoutes(app: FastifyInstance, deps: MusicBrainzRouteDeps): void {
+const mbid = { type: 'string', minLength: 1, maxLength: 100 } as const
+const nullableId = { type: ['string', 'null'], maxLength: 100 } as const
+const tagPref = object({ path: pathString, tagKey: { type: 'string', minLength: 1, maxLength: MAX_TAG_KEY_LENGTH } }, ['path', 'tagKey'])
+const tagPrefs = { type: 'array', maxItems: MAX_PATHS * 10, items: tagPref } as const
+
+const previewBody = object({
+  releaseId: mbid,
+  paths: pathList,
+  matches: {
+    type: 'array',
+    maxItems: MAX_PATHS,
+    items: object({ path: pathString, recordingId: nullableId, acoustidId: nullableId }, ['path']),
+  },
+}, ['releaseId', 'paths'])
+
+const applyBody = object({
+  writes: { type: 'array', maxItems: MAX_PATHS, items: object({ path: pathString, tags: tagMap }, ['path']) },
+  prefsToSet: tagPrefs,
+  prefsToClear: tagPrefs,
+})
+
+export const musicbrainzRoutes: FastifyPluginAsync<MusicBrainzRouteDeps> = async (app, deps) => {
+  const log = deps.log
   const readTagsSafe = async (filePath: string) => {
     try { return await deps.readTags(filePath) } catch (err) {
       log.debug('musicbrainz', `Could not read tags: ${(err as Error).message}`, { path: filePath })
@@ -38,9 +63,10 @@ export function registerMusicBrainzRoutes(app: FastifyInstance, deps: MusicBrain
   // and the releases it is on, steered by the file's own recording ID; plus
   // the album's own releases (from the files' release IDs) when no recording
   // lookup listed them.
-  app.post<{ Body: { paths: string[] } }>('/api/library/musicbrainz/lookup', async (req, reply) => {
-    const { paths: filePaths } = req.body ?? {}
-    if (!Array.isArray(filePaths) || !filePaths.length) { reply.code(400); return { error: 'paths required' } }
+  app.post<{ Body: { paths: string[] } }>('/api/library/musicbrainz/lookup', {
+    schema: { body: object({ paths: pathList }, ['paths']) },
+  }, async req => {
+    const { paths: filePaths } = req.body
     await deps.guardPaths(filePaths)
     try {
       const creds = await deps.credentials()
@@ -111,8 +137,10 @@ export function registerMusicBrainzRoutes(app: FastifyInstance, deps: MusicBrain
   })
 
   // Album search by artist and album name
-  app.post<{ Body: { artist?: string; album?: string } }>('/api/library/musicbrainz/search', async (req, reply) => {
-    const { artist, album } = req.body ?? {}
+  app.post<{ Body: { artist?: string; album?: string } }>('/api/library/musicbrainz/search', {
+    schema: { body: object({ artist: shortString, album: shortString }) },
+  }, async (req, reply) => {
+    const { artist, album } = req.body
     if (!artist && !album) { reply.code(400); return { error: 'artist or album required' } }
     try {
       const releases = await deps.musicbrainz.searchReleases(artist ?? '', album ?? '', { limit: 25, creds: await deps.credentials() })
@@ -130,9 +158,8 @@ export function registerMusicBrainzRoutes(app: FastifyInstance, deps: MusicBrain
     releaseId: string
     paths: string[]
     matches?: Array<{ path: string; recordingId?: string | null; acoustidId?: string | null }>
-  } }>('/api/library/musicbrainz/preview', async (req, reply) => {
-    const { releaseId, paths: filePaths, matches } = req.body ?? {}
-    if (!releaseId || !Array.isArray(filePaths) || !filePaths.length) { reply.code(400); return { error: 'releaseId and paths required' } }
+  } }>('/api/library/musicbrainz/preview', { schema: { body: previewBody } }, async req => {
+    const { releaseId, paths: filePaths, matches } = req.body
     await deps.guardPaths(filePaths)
     try {
       const release = await deps.musicbrainz.getRelease(releaseId, await deps.credentials())
@@ -145,6 +172,36 @@ export function registerMusicBrainzRoutes(app: FastifyInstance, deps: MusicBrain
       return previewRelease(release, files, deps.tagPrefs(filePaths))
     } catch (err: unknown) {
       throw HttpError.wrap(err, 'musicbrainz', { message: 'Could not load the MusicBrainz release', details: { releaseId } })
+    }
+  })
+
+  // Write the tags chosen in the release picker, and save which tags the
+  // user chose to keep (prefsToSet) or no longer keeps (prefsToClear)
+  app.post<{ Body: {
+    writes?: Array<{ path: string; tags?: TagMap }>
+    prefsToSet?: Array<{ path: string; tagKey: string }>
+    prefsToClear?: Array<{ path: string; tagKey: string }>
+  } }>('/api/library/musicbrainz/apply-tags', { schema: { body: applyBody } }, async (req, reply) => {
+    const { writes = [], prefsToSet = [], prefsToClear = [] } = req.body
+    await deps.guardPaths(writes.map(w => w.path))
+    const db = deps.db()
+    for (const w of writes) {
+      const blocked = blockedReadOnlyKeys(db, Object.keys(w.tags ?? {}))
+      if (blocked.length) { reply.code(400); return { error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') } }
+    }
+    let current: string | undefined
+    try {
+      for (const { path: filePath, tags } of writes) {
+        current = filePath
+        await deps.updateTags(filePath, tags ?? {}, { source: 'tags', reason: 'MusicBrainz tags written' })
+        await deps.rescanFile(filePath)
+      }
+      current = undefined
+      upsertTagPrefs(db, prefsToSet)
+      deleteTagPrefs(db, prefsToClear)
+      return { ok: true }
+    } catch (err: unknown) {
+      throw HttpError.wrap(err, 'tags', { message: 'MusicBrainz tags not written', path: current })
     }
   })
 }
