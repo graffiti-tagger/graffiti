@@ -16,7 +16,7 @@ import { errorDetails, log } from './eventLog.js'
 
 export type JobKind =
   | 'batch' | 'process' | 'fix' | 'refetch' | 'replaygain' | 'scan' | 'rebuild'
-  | 'remove-ignored-tags' | 'acoustid' | 'integrity'
+  | 'remove-ignored-tags' | 'acoustid' | 'integrity' | 'audit' | 'organize' | 'recheck'
 export type JobStatus = 'running' | 'cancelling' | 'cancelled' | 'done' | 'failed'
 /** 'read' jobs only read the files; a 'write' job conflicts with any job on the same files. */
 export type JobAccess = 'read' | 'write'
@@ -32,6 +32,8 @@ export interface JobSpec {
   group?: string
   /** What `done` and `total` count ("files", "albums"). */
   unit?: string
+  /** What the job works on, for pages to recognise it ("replaygain:/music/A/B"). */
+  key?: string
 }
 
 export interface JobInfo {
@@ -41,6 +43,7 @@ export interface JobInfo {
   access: JobAccess
   group?: string
   unit: string
+  key?: string
   /** How many paths the job holds (the list itself can be long; see GET /api/jobs/:id). */
   pathCount: number
   status: JobStatus
@@ -61,7 +64,17 @@ export interface JobHandle {
   progress(done: number, total?: number): void
   /** Extra state to report (snapshots include it as `result` until the job returns). */
   report(result: unknown): void
+  /** An event for whoever follows the job (GET /api/jobs/stream, GET /api/jobs/:id/events). */
+  emit(event: unknown): void
 }
+
+/** A job event, numbered from 1 within its job. */
+export interface JobEvent { seq: number; event: unknown }
+
+/** What GET /api/jobs/stream sends: a job's new state, or one of its events. */
+export type JobMessage =
+  | { type: 'job'; job: JobInfo }
+  | { type: 'event'; jobId: string; seq: number; event: unknown }
 
 export class JobConflictError extends Error {
   readonly statusCode = 409
@@ -79,6 +92,8 @@ interface Entry {
   ancestors: Set<string>
   controller: AbortController
   done: Promise<void>
+  events: JobEvent[]
+  seq: number
 }
 
 const jobs = new Map<string, Entry>()
@@ -101,6 +116,65 @@ function overlaps(entry: Entry, p: string): boolean {
 }
 
 const snapshot = (e: Entry): JobInfo => ({ ...e.info })
+
+// Listeners (the shared event stream). Progress is sent at most every
+// PROGRESS_MS per job; starting and finishing are sent at once.
+const listeners = new Set<(m: JobMessage) => void>()
+const PROGRESS_MS = 250
+/** Events kept per job; the oldest go first. */
+const MAX_EVENTS = 20000
+const dirty = new Set<Entry>()
+let flushTimer: NodeJS.Timeout | null = null
+
+function broadcast(m: JobMessage): void {
+  for (const l of listeners) {
+    try { l(m) } catch { /* a listener's failure is its own */ }
+  }
+}
+
+function changed(e: Entry, now = false): void {
+  if (!listeners.size) return
+  if (now) {
+    dirty.delete(e)
+    broadcast({ type: 'job', job: snapshot(e) })
+    return
+  }
+  dirty.add(e)
+  flushTimer ??= setTimeout(() => {
+    flushTimer = null
+    const list = [...dirty]
+    dirty.clear()
+    for (const d of list) broadcast({ type: 'job', job: snapshot(d) })
+  }, PROGRESS_MS)
+  flushTimer.unref?.()
+}
+
+/** Calls `listener` for every job change and job event. Returns a function that stops it. */
+export function onJobMessage(listener: (m: JobMessage) => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+function emitTo(e: Entry, event: unknown): void {
+  const item = { seq: ++e.seq, event }
+  e.events.push(item)
+  if (e.events.length > MAX_EVENTS) e.events.splice(0, e.events.length - MAX_EVENTS)
+  // A change waiting to be sent goes first, so followers see events in order with progress
+  if (dirty.has(e)) changed(e, true)
+  broadcast({ type: 'event', jobId: e.info.id, ...item })
+}
+
+/** Adds an event to a job (for code that started the job and holds only its id). */
+export function emitJobEvent(id: string, event: unknown): void {
+  const e = jobs.get(id)
+  if (e) emitTo(e, event)
+}
+
+/** A job's events after `after` (a seq), or undefined for an unknown job. */
+export function jobEvents(id: string, after = 0): JobEvent[] | undefined {
+  const e = jobs.get(id)
+  return e?.events.filter(x => x.seq > after)
+}
 
 function conflictFor(spec: JobSpec, paths: string[]): JobConflictError | null {
   const access = spec.access ?? 'write'
@@ -147,11 +221,11 @@ export function startJob<T>(spec: JobSpec, body: (job: JobHandle) => Promise<T>)
   const controller = new AbortController()
   const info: JobInfo = {
     id: randomUUID(), kind: spec.kind, label: spec.label, access: spec.access ?? 'write',
-    ...(spec.group ? { group: spec.group } : {}), unit: spec.unit ?? 'items', pathCount: paths.length,
+    ...(spec.group ? { group: spec.group } : {}), unit: spec.unit ?? 'items', ...(spec.key ? { key: spec.key } : {}), pathCount: paths.length,
     status: 'running', done: 0, total: 0, startedAt: Date.now(), finishedAt: null, cancelRequestedAt: null,
   }
   const entry: Entry = {
-    info, paths, controller, done: Promise.resolve(),
+    info, paths, controller, done: Promise.resolve(), events: [], seq: 0,
     pathSet: new Set(paths), ancestors: new Set(paths.flatMap(ancestorsOf)),
   }
   const handle: JobHandle = {
@@ -160,10 +234,13 @@ export function startJob<T>(spec: JobSpec, body: (job: JobHandle) => Promise<T>)
     progress(done, total) {
       info.done = done
       if (total !== undefined) info.total = total
+      changed(entry)
     },
-    report(result) { info.result = result },
+    report(result) { info.result = result; changed(entry) },
+    emit(event) { emitTo(entry, event) },
   }
   jobs.set(info.id, entry)
+  changed(entry, true)
   entry.done = withSignal(controller.signal, async () => {
     try {
       const result = await body(handle)
@@ -183,6 +260,7 @@ export function startJob<T>(spec: JobSpec, body: (job: JobHandle) => Promise<T>)
         const unit = info.unit === 'items' ? '' : ` ${info.unit}`
         log.warn(spec.kind, `${info.label} cancelled after ${info.done} of ${info.total}${unit}`, { details: { job: info.id, done: info.done, total: info.total } })
       }
+      changed(entry, true)
       prune()
     }
   })
@@ -200,8 +278,9 @@ export const jobPaths = (id: string): string[] | undefined => jobs.get(id)?.path
 /** Newest first. */
 export const listJobs = (): JobInfo[] => [...jobs.values()].map(snapshot).sort((a, b) => b.startedAt - a.startedAt)
 
-/** The newest job of this kind, running or not. */
-export const latestJob = (kind: JobKind): JobInfo | undefined => listJobs().find(j => j.kind === kind)
+/** The newest job of this kind (and matching `where`), running or not. */
+export const latestJob = (kind: JobKind, where: (job: JobInfo) => boolean = () => true): JobInfo | undefined =>
+  listJobs().find(j => j.kind === kind && where(j))
 
 /** Resolves when the job has finished (at once for an unknown job). */
 export const waitForJob = (id: string): Promise<void> => jobs.get(id)?.done ?? Promise.resolve()
@@ -215,6 +294,7 @@ export function cancelJob(id: string): 'cancelling' | 'finished' | 'not-found' {
     e.info.status = 'cancelling'
     e.info.cancelRequestedAt = Date.now()
     log.info(e.info.kind, `Cancel requested: ${e.info.label}`, { details: { job: id, done: e.info.done, total: e.info.total } })
+    changed(e, true)
     e.controller.abort()
   }
   return 'cancelling'

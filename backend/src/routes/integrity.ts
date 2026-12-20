@@ -7,6 +7,7 @@ import { INTEGRITY_CHECKS } from '../pipeline/integrityChecks.js'
 import { spectrogramPng } from '../pipeline/spectrum.js'
 import type { CoreDeps, TagIoDeps } from './types.js'
 import { conflictReply } from './sse.js'
+import { startJob } from '../jobs.js'
 import { object, pathList, pathString } from './schemas.js'
 
 export interface IntegrityRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFile'> {
@@ -48,9 +49,25 @@ export const integrityRoutes: FastifyPluginAsync<IntegrityRouteDeps> = async (ap
         checks: { type: 'array', minItems: 1, maxItems: INTEGRITY_CHECKS.length, items: { type: 'string', enum: INTEGRITY_CHECKS.map(c => c.id) } },
       }, ['paths', 'checks']),
     },
-  }, async req => {
+  }, async (req, reply) => {
     await deps.guardPaths(req.body.paths)
-    return recheckTracks(req.body.paths, req.body.checks, await deps.config(), deps.rescanFile)
+    const config = await deps.config()
+    const n = new Set(req.body.paths).size
+    // A job: 202 at once; { checked, failed } is the job's result
+    try {
+      const { job } = startJob({
+        kind: 'recheck', label: `Re-check ${n} track${n === 1 ? '' : 's'}`, unit: 'tracks', paths: req.body.paths,
+      }, async job => {
+        job.progress(0, n)
+        const result = await recheckTracks(req.body.paths, req.body.checks, config, deps.rescanFile)
+        job.progress(n)
+        return result
+      })
+      reply.code(202)
+      return { jobId: job.id, job }
+    } catch (err) {
+      return conflictReply(err, reply)
+    }
   })
 
   // A spectrogram (PNG) of a library or inbox file, for fake lossless hits

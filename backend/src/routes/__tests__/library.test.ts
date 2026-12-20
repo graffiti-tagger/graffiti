@@ -9,7 +9,7 @@ import { getDb, getTrackByPath, upsertTrack } from '../../db.js'
 import { driverFor } from '../../drivers/index.js'
 import { computeHealth } from '../../pipeline/health.js'
 import { NO_RELEASE_ID_NOTE } from '../../pipeline/healthFixes.js'
-import { setupEnv, routeApp, flacFile, canTagFlac, badRequest } from './routeHelpers.js'
+import { setupEnv, routeApp, flacFile, canTagFlac, badRequest, finishedJob } from './routeHelpers.js'
 
 const env = await setupEnv('library')
 after(env.cleanup)
@@ -25,8 +25,10 @@ test('scan indexes the library; tracks, tree and albums read the index', async t
   await flacFile(join(albumDir, '02.flac'), tags(2))
   getDb().prepare('DELETE FROM tracks').run()
 
-  const scan = await app.inject(post('/api/library/scan'))
-  assert.equal(scan.statusCode, 200)
+  // A job: 202 at once, the counts in its result
+  const scan = await finishedJob(await app.inject(post('/api/library/scan')))
+  assert.equal(scan.status, 'done')
+  assert.equal((scan.result as { scanned: number }).scanned, 2)
   assert.equal((getDb().prepare('SELECT COUNT(*) AS n FROM tracks').get() as { n: number }).n, 2)
 
   const all = (await app.inject({ url: '/api/library/tracks' })).json()
@@ -202,8 +204,10 @@ test('path review lists misplaced files and moves them', async t => {
   const move = review.results.find((r: { path: string }) => r.path === misplaced)
   assert.ok(move?.destination.startsWith(albumDir), JSON.stringify(review))
 
-  const res = await app.inject(post('/api/library/path-review', { moves: [{ path: misplaced, destination: move.destination }] }))
-  assert.equal(res.statusCode, 200)
+  const job = await finishedJob(await app.inject(post('/api/library/path-review', { moves: [{ path: misplaced, destination: move.destination }] })))
+  assert.equal(job.kind, 'organize')
+  assert.deepEqual([job.status, job.done, job.total], ['done', 1, 1])
+  assert.deepEqual((job.result as { results: unknown[] }).results, [{ path: misplaced, destination: move.destination }])
   await access(move.destination)
   await assert.rejects(access(misplaced))
 })
@@ -221,12 +225,14 @@ test('audit-tags compares the index with the files', async t => {
   const file = await flacFile(join(albumDir, '04.flac'), tags(4))
   await driverFor(file).writeTags(file, { title: 'Changed behind our back' })
   const app = await routeApp(libraryRoutes)
-  const one = (await app.inject(post('/api/library/audit-tags', { paths: [file] }))).json()
-  assert.deepEqual(one.results.map((r: { path: string; differing: string[] }) => [r.path, r.differing]), [[file, ['title']]])
-  // No body: the whole library
-  const all = await app.inject(post('/api/library/audit-tags'))
-  assert.equal(all.statusCode, 200)
-  assert.ok(all.json().results.length >= 1)
+  const one = await finishedJob(await app.inject(post('/api/library/audit-tags', { paths: [file] })))
+  assert.equal(one.kind, 'audit')
+  assert.deepEqual((one.result as { results: Array<{ path: string; differing: string[] }> }).results.map(r => [r.path, r.differing]), [[file, ['title']]])
+  // No body: the whole library, read only
+  const all = await finishedJob(await app.inject(post('/api/library/audit-tags')))
+  assert.equal(all.access, 'read')
+  assert.ok((all.result as { results: unknown[] }).results.length >= 1)
+  assert.equal(all.done, all.total)
 })
 
 test('audit-tags refuses invalid input', async () => {

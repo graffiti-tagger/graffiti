@@ -1,7 +1,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { stat } from 'node:fs/promises'
-import { setupEnv, routeApp } from './routeHelpers.js'
+import { setupEnv, routeApp, finishedJob } from './routeHelpers.js'
 import { integrityRoutes } from '../integrity.js'
 import { getDb, upsertTrack } from '../../db.js'
 import { waitForJob } from '../../jobs.js'
@@ -68,9 +68,9 @@ test('POST /api/integrity/recheck: runs a check again on the files that fail it,
   }
   const rescanned: string[] = []
   const app = await routeApp(integrityRoutes, { rescanFile: async p => { rescanned.push(p) } })
-  const res = await app.inject(post('/api/integrity/recheck', { paths: [flip], checks: ['decode'] }))
-  assert.equal(res.statusCode, 200)
-  assert.deepEqual(res.json(), { checked: 1, failed: [] })
+  const res = await finishedJob(await app.inject(post('/api/integrity/recheck', { paths: [flip], checks: ['decode'] })))
+  assert.equal(res.kind, 'recheck')
+  assert.deepEqual(res.result, { checked: 1, failed: [] })
   // The decode probe ran on that file only, and its result is stored
   const row = (p: string) => getDb().prepare('SELECT integrity_json, health_score FROM tracks WHERE path = ?').get(p) as { integrity_json: string | null; health_score: number }
   assert.ok(JSON.parse(row(flip).integrity_json!).decode)
@@ -79,8 +79,8 @@ test('POST /api/integrity/recheck: runs a check again on the files that fail it,
   assert.deepEqual(rescanned, [])
 
   // Checks taken at scan (track length, structure) re-read the file
-  const again = await app.inject(post('/api/integrity/recheck', { paths: [good], checks: ['track_length', 'm4a_structure'] }))
-  assert.deepEqual(again.json(), { checked: 1, failed: [] })
+  const again = await finishedJob(await app.inject(post('/api/integrity/recheck', { paths: [good], checks: ['track_length', 'm4a_structure'] })))
+  assert.deepEqual(again.result, { checked: 1, failed: [] })
   assert.deepEqual(rescanned, [good])
 
   assert.equal((await app.inject(post('/api/integrity/recheck', { paths: [good], checks: ['nope'] }))).statusCode, 400)

@@ -1,7 +1,8 @@
 import React from 'react'
-import { readSSEStream } from './ProcessPanel.jsx'
-import CancelJobButton from './CancelJobButton.jsx'
-import { getJob, cancelledText } from './jobs.js'
+import { sendJSON, errorMessage } from '../lib/api.js'
+import { jobClient, isActiveJob } from '../lib/jobClient.js'
+import { useJobs } from '../hooks/useJobs.js'
+import { JobBar } from './JobProgress.jsx'
 import BatchRefetchDialog from './BatchRefetchDialog.jsx'
 import TagAuditDialog from './TagAuditDialog.jsx'
 import PathReviewDialog from './PathReviewDialog.jsx'
@@ -24,109 +25,78 @@ const Tool = ({ title, desc, children, status }) => (
   </div>
 )
 
-// Library-wide ReplayGain: tracks missing it, or every track. Picks up a run
-// started elsewhere (another tab, before a reload) and polls it.
+// Library-wide ReplayGain: tracks missing it, or every track. A background
+// job: its progress shows here and in the top bar, from the shared job stream,
+// also for a run started in another tab or before a reload.
 function ReplayGainTool() {
-  const [rg, setRg] = React.useState(null)
+  const jobs = useJobs()
   const [error, setError] = React.useState(null)
+  const [starting, setStarting] = React.useState(false)
+  const job = jobs.find(j => j.kind === 'replaygain' && j.group === 'library-replaygain')
+  const running = starting || isActiveJob(job)
+  const wasRunning = React.useRef(false)
+  React.useEffect(() => {
+    if (wasRunning.current && !running) refreshLibrary()
+    wasRunning.current = running
+  }, [running])
 
   const start = async scope => {
     setError(null)
+    setStarting(true)
     try {
-      const r = await fetch('/api/library/replaygain/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope }),
-      })
-      const data = await r.json().catch(() => ({}))
-      if (!r.ok) throw new Error(data.error || 'Unable to start ReplayGain')
-      if (!data.total) { setError('No tracks need ReplayGain.'); return }
-      setRg({ running: true, total: data.total, done: 0, failed: 0, errors: [], jobId: data.jobId, status: 'running' })
-    } catch (e) { setError(e.message) }
+      const data = await sendJSON('/api/library/replaygain/batch', 'POST', { scope })
+      if (!data.total) setError('No tracks need ReplayGain.')
+    } catch (e) { setError(errorMessage(e)) } finally { setStarting(false) }
   }
 
-  React.useEffect(() => {
-    fetch('/api/library/replaygain/batch')
-      .then(r => r.json())
-      .then(s => { if (s?.running) setRg(s) })
-      .catch(() => {})
-  }, [])
-
-  React.useEffect(() => {
-    if (!rg?.running) return
-    const id = setInterval(async () => {
-      try {
-        const s = await (await fetch('/api/library/replaygain/batch')).json()
-        setRg(s)
-        if (!s.running) refreshLibrary()
-      } catch { /* retry on next tick */ }
-    }, 2000)
-    return () => clearInterval(id)
-  }, [rg?.running])
-
-  const status = (rg || error) && (
-    <div role="status" style={{ fontSize: 12, color: error || rg?.failed ? 'var(--pink)' : 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }} title={rg?.errors?.join('\n')}>
-      {error || <span>
-        {rg.status === 'cancelled'
-          ? `ReplayGain ${cancelledText({ done: rg.done, total: rg.total }, 'files').toLowerCase()}`
-          : `ReplayGain ${rg.status === 'cancelling' ? 'cancelling' : rg.running ? 'running' : 'done'}: ${rg.done}/${rg.total}`}
-        {rg.failed ? ` · ${rg.failed} failed` : ''}
-      </span>}
-      {rg?.running && rg.jobId && <CancelJobButton key={rg.jobId} jobId={rg.jobId} cancelling={rg.status === 'cancelling'} />}
+  const state = job?.result ?? { failed: 0, errors: [] }
+  const status = (error || job) && (
+    <div role="status" style={{ fontSize: 12, color: error || state.failed ? 'var(--pink)' : 'var(--ink-3)' }} title={state.errors?.join('\n')}>
+      {error || <>
+        <JobBar job={job} label="ReplayGain" />
+        {state.failed ? <span>{state.failed} failed</span> : null}
+      </>}
     </div>
   )
 
   return (
-    <Tool title="ReplayGain" desc="Scan with rsgain and write ReplayGain tags, for tracks missing them or for the whole library." status={status}>
-      <button className="btn sm" disabled={rg?.running} onClick={() => start('missing')}>Missing</button>
-      <button className="btn sm" disabled={rg?.running} onClick={() => {
+    <Tool title="ReplayGain" desc="Scan with rsgain and write ReplayGain tags, for tracks missing them or for the whole library. Runs in the background." status={status}>
+      <button className="btn sm" disabled={running} onClick={() => start('missing')}>Missing</button>
+      <button className="btn sm" disabled={running} onClick={() => {
         if (window.confirm('Re-scan ReplayGain for the entire library? This can take a long time.')) start('all')
       }}>All</button>
     </Tool>
   )
 }
 
-// Strip tags set to Ignored from every library file (moved from Settings → Tags)
+// Strip tags set to Ignored from every library file (moved from Settings → Tags).
+// A background job, like library ReplayGain.
 function RemoveIgnoredTagsTool({ ignoredCount }) {
-  const [running, setRunning] = React.useState(false)
+  const [job, setJob] = React.useState(null)
   const [result, setResult] = React.useState(null)
-  const [jobId, setJobId] = React.useState(null)
+  const running = !!job && isActiveJob(job)
 
   const run = async () => {
     if (!window.confirm(`Remove the ${ignoredCount} ignored tag${ignoredCount !== 1 ? 's' : ''} from every file in the library?`)) return
-    setRunning(true)
     setResult(null)
+    setJob({ status: 'running', done: 0, total: 0 })
     try {
-      const r = await fetch('/api/library/remove-ignored-tags', { method: 'POST' })
-      if (!r.ok) {
-        const d = await r.json().catch(() => ({}))
-        throw new Error(d.error ?? `Request failed (${r.status})`)
-      }
-      let lastData = null
-      const id = r.headers.get('X-Job-Id')
-      if ((r.headers.get('Content-Type') ?? '').includes('text/event-stream')) {
-        setJobId(id)
-        for await (const event of readSSEStream(r)) lastData = event
-      } else {
-        // No ignored tags configured: plain JSON, nothing processed
-        lastData = { total: 0 }
-      }
-      const job = id ? await getJob(id).catch(() => null) : null
-      if (job?.status === 'cancelled') setResult({ cancelled: cancelledText(job) })
-      else setResult({ ok: true, total: lastData?.total ?? '?' })
+      const r = await jobClient.run('/api/library/remove-ignored-tags', undefined, { onStart: setJob, onUpdate: setJob })
+      // No ignored tags configured: a plain reply, nothing processed
+      setResult({ ok: true, total: r?.total ?? 0, changed: r?.changed, failed: r?.failed })
       refreshLibrary()
     } catch (e) {
-      setResult({ error: e.message })
+      setResult(e.cancelled ? { cancelled: e.message } : { error: e.message })
+      refreshLibrary()
     } finally {
-      setJobId(null)
-      setRunning(false)
+      setJob(j => j && { ...j, status: j.status === 'running' ? 'done' : j.status })
     }
   }
 
-  const status = (result || (running && jobId)) && (
-    <div role="status" style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', color: result?.error ? 'var(--pink)' : result?.cancelled ? 'var(--yellow)' : 'var(--green)' }}>
-      {result && (result.error ? `Error: ${result.error}` : result.cancelled ? result.cancelled : `Done: ${result.total} files processed`)}
-      {running && jobId && <CancelJobButton key={jobId} jobId={jobId} />}
+  const status = (result || running) && (
+    <div role="status" style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 6, color: result?.error ? 'var(--pink)' : result?.cancelled ? 'var(--yellow)' : 'var(--green)' }}>
+      {running && <JobBar job={job} label="Removing ignored tags" />}
+      {result && (result.error ? `Error: ${result.error}` : result.cancelled ? result.cancelled : `Done: ${result.total} files checked${result.changed != null ? `, ${result.changed} changed` : ''}${result.failed ? `, ${result.failed} failed` : ''}`)}
     </div>
   )
 
@@ -135,7 +105,7 @@ function RemoveIgnoredTagsTool({ ignoredCount }) {
       title="Remove ignored tags"
       desc={ignoredCount == null ? 'Delete tags set to Ignored from your files.'
         : ignoredCount === 0 ? 'No tags are set to Ignored in Settings → Tags.'
-        : `Delete the ${ignoredCount} tag${ignoredCount !== 1 ? 's' : ''} set to Ignored from every file.`}
+        : `Delete the ${ignoredCount} tag${ignoredCount !== 1 ? 's' : ''} set to Ignored from every file. Runs in the background.`}
       status={status}
     >
       <button className="btn sm" disabled={running || !ignoredCount} onClick={run}>{running ? 'Removing…' : 'Remove…'}</button>

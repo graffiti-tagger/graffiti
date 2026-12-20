@@ -1,4 +1,5 @@
 import React from 'react'
+import { BusyOverlay } from '../../components/JobProgress.jsx'
 
 /**
  * The per-file review of changes that replace a value already in a file.
@@ -14,7 +15,8 @@ export default function ReviewDialog({ rows, writing, onWrite, onBack, onDiscard
 
   return (
     <div className="dialog-backdrop" style={{ zIndex: 200 }} onKeyDown={e => { if (e.key === 'Escape' && !writing) onBack() }}>
-      <div ref={dialogRef} className="dialog" role="dialog" aria-modal="true" aria-labelledby="grid-review-title" style={{ width: 860 }}>
+      <div ref={dialogRef} className="dialog" role="dialog" aria-modal="true" aria-labelledby="grid-review-title" style={{ position: 'relative', width: 860 }}>
+        {writing?.total > 0 && <BusyOverlay title="Writing tags…" done={writing.done} total={writing.total} unit="files" onCancel={writing.cancel} />}
         <div className="dialog-bar" style={{ padding: '12px 16px', borderBottom: '1.5px solid var(--line)', justifyContent: 'space-between' }}>
           <h2 id="grid-review-title" style={{ margin: 0, fontFamily: 'var(--f-display)', fontWeight: 400, fontSize: 14, letterSpacing: '0.04em' }}>REVIEW CHANGES</h2>
           <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>These replace values already in the files. Nothing is written until you press Write.</span>
@@ -50,7 +52,7 @@ export default function ReviewDialog({ rows, writing, onWrite, onBack, onDiscard
           <button type="button" className="btn danger" onClick={onDiscard} disabled={writing} style={{ marginRight: 'auto' }}>Discard all</button>
           <button type="button" className="btn" onClick={onBack} disabled={writing}>Back to grid</button>
           <button type="button" className="btn primary" disabled={writing || chosen.length === 0} onClick={() => onWrite(chosen)}>
-            {writing ? 'Writing…' : `Write ${chosen.length} change${chosen.length === 1 ? '' : 's'} to ${files} file${files === 1 ? '' : 's'}`}
+            {writing ? 'Writing…' : chosen.length === 0 ? 'No changes selected' : `Write ${chosen.length} change${chosen.length === 1 ? '' : 's'} to ${files} file${files === 1 ? '' : 's'}`}
           </button>
         </div>
       </div>

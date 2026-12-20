@@ -1,4 +1,6 @@
 import React from 'react'
+import { jobClient } from '../lib/jobClient.js'
+import { BusyOverlay } from './JobProgress.jsx'
 import { relativeTo, pathDiff, pathChanges, initialSelection, libraryRootOf } from './pathReview.js'
 
 const mono = { fontFamily: 'var(--f-mono)', overflowWrap: 'anywhere' }
@@ -31,6 +33,7 @@ export default function PathReviewDialog({ onClose, onComplete }) {
   const [error, setError] = React.useState(null)
   const [loaded, setLoaded] = React.useState(false)
   const [message, setMessage] = React.useState('')
+  const [moving, setMoving] = React.useState(null) // the move job, for progress
 
   const refresh = async () => {
     setRunning(true)
@@ -55,15 +58,12 @@ export default function PathReviewDialog({ onClose, onComplete }) {
   const move = async () => {
     if (!window.confirm(`Move ${moves.length} files to their reviewed destinations? Existing files will not be overwritten.`)) return
     setRunning(true)
+    setMoving({ status: 'running', done: 0, total: moves.length, unit: 'files' })
     setError(null)
     try {
-      const response = await fetch('/api/library/path-review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ moves: moves.map(({ path, destination }) => ({ path, destination })) }),
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Move failed')
+      // A job: n of N over the dialog, and Cancel (stops between files)
+      const data = await jobClient.run('/api/library/path-review', { moves: moves.map(({ path, destination }) => ({ path, destination })) },
+        { onStart: setMoving, onUpdate: setMoving })
       const completed = data.results.filter(item => !item.error)
       const failures = data.results.filter(item => item.error)
       setResults(previous => previous.filter(item => !completed.some(done => done.path === item.path))
@@ -74,12 +74,17 @@ export default function PathReviewDialog({ onClose, onComplete }) {
         ' Refresh to review current paths.')
       setSelected({})
       onComplete?.()
-    } catch (e) { setError(e.message) } finally { setRunning(false) }
+    } catch (e) {
+      setError(e.message)
+      // Files moved before a cancel or failure: refresh shows where things are now
+      if (e.job) { onComplete?.(); refresh() }
+    } finally { setRunning(false); setMoving(null) }
   }
 
   return (
     <div className="dialog-backdrop" style={{ zIndex: 200 }}>
-      <div className="dialog" style={{ width: 800, maxHeight: '85dvh', padding: 20, gap: 12 }}>
+      <div className="dialog" role="dialog" aria-label="Review file paths" style={{ position: 'relative', width: 800, maxHeight: '85dvh', padding: 20, gap: 12 }}>
+        {moving && <BusyOverlay title="Moving files to their reviewed paths…" job={moving} />}
         <strong>REVIEW FILE PATHS</strong>
         <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
           Destinations use database tags and the current library path template. Existing files are never overwritten.
@@ -119,7 +124,9 @@ export default function PathReviewDialog({ onClose, onComplete }) {
           })}
         </div>
         <div className="dialog-bar wrap" style={{ gap: 8 }}>
-          <button className="btn primary" disabled={running || !moves.length} onClick={move}>{running ? 'Working…' : `Move selected (${moves.length})`}</button>
+          {movable.length > 0 && (
+            <button className="btn primary" disabled={running || !moves.length} title={moves.length ? undefined : 'Select the files to move'} onClick={move}>{running ? 'Working…' : moves.length ? `Move ${moves.length} selected` : 'Move selected'}</button>
+          )}
           <button className="btn" disabled={running} onClick={refresh}>Refresh</button>
           <button className="btn" disabled={running} onClick={onClose}>Close</button>
         </div>

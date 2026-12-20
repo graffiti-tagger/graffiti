@@ -258,6 +258,9 @@ table th { padding: 3px 10px; font-size: 12px; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes indeterminate { 0% { left: -45%; width: 45%; } 100% { left: 100%; width: 45%; } }
+/* The running-jobs indicator's icon (JobProgress.jsx) */
+.gt-spin { display: inline-block; animation: spin 1.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .gt-spin { animation: none; } }
 
 @media (max-width: 767px) {
   /* Larger touch targets */

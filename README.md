@@ -188,24 +188,24 @@ A job exposes `stage` (`queued`, `processing`, `replaygain`, `promoting`, `done`
 
 ### Use case 2: Step-by-step inbox processing
 
-Every endpoint takes audio file paths, not folders. Only `process` streams progress as Server-Sent Events (`data: {json}` lines; use `curl -N`); the others answer with JSON when they finish.
+Every endpoint takes audio file paths, not folders. `process` and `replaygain` start a job and answer `202 {jobId, job}` at once; follow it with `GET /api/jobs/<id>/events` or the job stream (use case 6). The others answer with JSON when they finish.
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/inbox/process` `{paths}` | Run the processing pipeline (SSE) |
+| `POST /api/inbox/process` `{paths}` | Run the processing pipeline (a job; its events are each file's steps) |
 | `POST /api/inbox/apply-tags` `{path, tags}` | Write tags to an inbox file |
-| `POST /api/inbox/replaygain` `{paths}` | Compute ReplayGain, one album gain per album (folder plus album artist and album tags) |
+| `POST /api/inbox/replaygain` `{paths}` | Compute ReplayGain as a job, one album gain per album (folder plus album artist and album tags). At most two rsgain runs at once; others wait |
 | `POST /api/inbox/promote` `{paths, copy?}` | Move files into the library (`copy`: files to copy instead, leaving the original in the inbox) |
 
 ### Use case 3: Keep the library index and quality up to date
 
 ```bash
-curl -X POST http://localhost:3001/api/library/scan        # incremental index refresh
-curl -X POST http://localhost:3001/api/library/rebuild     # full rebuild (202, async)
+curl -X POST http://localhost:3001/api/library/scan        # incremental index refresh (202, a job; counts in its result)
+curl -X POST http://localhost:3001/api/library/rebuild     # full rebuild (202, a job)
 curl http://localhost:3001/api/library/rebuild/status
 # fix and health-issues take audio file paths, not folders
-curl -N -X POST -H 'Content-Type: application/json' \
-  -d '{"paths":["/music/Artist/Album/01.flac"]}' http://localhost:3001/api/library/fix   # re-run pipeline (SSE)
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"paths":["/music/Artist/Album/01.flac"]}' http://localhost:3001/api/library/fix   # re-run pipeline (202, a job)
 curl -X POST http://localhost:3001/api/library/recompute-health
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"paths":["/music/Artist/Album/01.flac"]}' http://localhost:3001/api/library/health-issues
@@ -249,11 +249,15 @@ curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
 
 ### Use case 6: Long-running jobs (list and cancel)
 
-Batch jobs, processing, Fix, refetch, library ReplayGain, scans, rebuilds and removing ignored tags each run as a job. The streaming endpoints (`/api/inbox/process`, `/api/library/fix`, `/api/library/refetch-albums`, `/api/library/remove-ignored-tags`) name their job in the `X-Job-Id` response header; a batch job's id is its job id; `GET /api/library/rebuild/status` and `GET /api/library/replaygain/batch` include `jobId`.
+Batch jobs, processing, Fix, refetch, ReplayGain (album, inbox and library), scans, rebuilds, removing ignored tags, the tag audit, organizing (path review moves), Re-check and integrity runs each run as a job. Their endpoints (`/api/inbox/process`, `/api/inbox/replaygain`, `/api/library/fix`, `/api/library/replaygain`, `/api/library/refetch-albums`, `/api/library/remove-ignored-tags`, `/api/library/scan`, `/api/library/audit-tags`, `POST /api/library/path-review`, `/api/integrity/recheck`) answer `202 {jobId, job}` at once, or 409 with the running `job` when another job holds the same files. What the request used to return is the job's `result` once it is `done`. A batch job's id is its job id; `GET /api/library/rebuild/status` and `GET /api/library/replaygain/batch` include `jobId`.
+
+No request is held open while a job runs: a browser opens only 6 connections per server over HTTP/1.1, and long requests would hold up page loads. The UI follows every job on one stream.
 
 ```bash
 curl http://localhost:3001/api/jobs                    # running and recent jobs
 curl http://localhost:3001/api/jobs/<id>               # one job, with the paths it holds
+curl http://localhost:3001/api/jobs/<id>/events?after=0   # its events (each with a seq), and the job
+curl -N http://localhost:3001/api/jobs/stream          # SSE: {type:"jobs"} first, then {type:"job"} changes and {type:"event"} events of every job
 curl -X POST http://localhost:3001/api/jobs/<id>/cancel   # 202; 409 if it has finished
 ```
 

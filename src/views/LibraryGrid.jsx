@@ -123,10 +123,10 @@ const LibraryGrid = ({ onAddMusic }) => {
   const [writing, setWriting] = React.useState(false)
   const pendingFor = (id, key) => pendingValue(pending, id, key)
 
-  const write = async changes => {
+  const write = async (changes, opts) => {
     const files = writesByTrack(changes, byId)
     if (!files.length) return { written: [], failed: [] }
-    const result = await writeFiles(files)
+    const result = await writeFiles(files, undefined, undefined, opts)
     if (result.failed.length) {
       for (const f of result.failed) console.error('Tag write failed:', f.path, f.error)
       toast(`${plural(result.failed.length, 'file')} not written: ${result.failed[0].error}`, { tone: 'error' })
@@ -156,10 +156,13 @@ const LibraryGrid = ({ onAddMusic }) => {
   const applyBulk = (key, value) => applyChanges(bulkChanges([...selected], key, value, byId), { openReview: true })
 
   const writeReviewed = async rows => {
+    // The review dialog shows n of N with Cancel (stops before the next file)
+    const cancel = new AbortController()
+    const onProgress = (done, total) => setWriting({ done, total, cancel: () => cancel.abort() })
     setWriting(true)
     const changes = rows.map(r => pending.find(p => p.id === r.id && p.key === r.key)).filter(Boolean)
     try {
-      const { written } = await write(changes)
+      const { written } = await write(changes, { onProgress, signal: cancel.signal })
       const done = new Set(written)
       setPending(p => p.filter(c => !(done.has(c.id) && changes.includes(c))))
       if (written.length) toast(`Wrote ${plural(written.length, 'file')}`)

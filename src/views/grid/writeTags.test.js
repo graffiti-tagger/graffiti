@@ -25,3 +25,15 @@ test('no more than the limit run at once', async () => {
   await writeFiles(Array.from({ length: 10 }, (_, i) => ({ id: i, path: `/${i}`, tags: {} })), put, 3)
   assert.equal(most, 3)
 })
+
+test('writeFiles reports progress, and a cancel stops before the next file', async () => {
+  const seen = []
+  const cancel = new AbortController()
+  const put = async path => { if (path === '/b') cancel.abort() }
+  const files = ['/a', '/b', '/c'].map((path, i) => ({ id: i, path, tags: {} }))
+  const r = await writeFiles(files, put, 1, { signal: cancel.signal, onProgress: (done, total) => seen.push(`${done}/${total}`) })
+  assert.deepEqual(seen, ['0/3', '1/3', '2/3'])
+  assert.deepEqual(r.written, [0, 1])
+  assert.deepEqual(r.failed.map(f => f.id), [2])
+  assert.match(r.failed[0].error, /Cancelled/)
+})

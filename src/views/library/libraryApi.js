@@ -16,16 +16,21 @@ const putTags = (path, tags) => sendJSON(`/api/tags?path=${encodeURIComponent(pa
 
 /**
  * Writes tags to each file ([{ path, tags }]), a few at a time; which were
- * written and which failed, with why.
+ * written and which failed, with why. `onProgress(done, total)` follows it
+ * (for a progress overlay); `signal` stops it before the next file.
  */
-export async function writeTags(writes, put = putTags, { parallel = 4 } = {}) {
+export async function writeTags(writes, put = putTags, { parallel = 4, onProgress, signal } = {}) {
   const outcome = new Array(writes.length)
   let next = 0
+  let done = 0
+  onProgress?.(0, writes.length)
   const worker = async () => {
     while (next < writes.length) {
       const i = next++
+      if (signal?.aborted) { outcome[i] = 'Cancelled before this file was written'; continue }
       try { await put(writes[i].path, writes[i].tags); outcome[i] = null }
       catch (e) { outcome[i] = errorMessage(e) }
+      onProgress?.(++done, writes.length)
     }
   }
   await Promise.all(Array.from({ length: Math.min(parallel, writes.length) }, worker))

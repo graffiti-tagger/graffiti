@@ -1,3 +1,4 @@
+import { currentSignal } from '../cancel.js'
 import type { TagMap } from '../drivers/ITagDriver.js'
 import { driverFor } from '../drivers/index.js'
 import { readTags, updateTags } from '../tagWriter.js'
@@ -30,12 +31,16 @@ export interface TagAuditResult {
   error?: string
 }
 
-export async function auditTags(paths?: string[], repair = false): Promise<TagAuditResult[]> {
+/** Stops between files when the job is cancelled, with the files done so far. */
+export async function auditTags(paths?: string[], repair = false, onProgress?: (done: number, total: number) => void): Promise<TagAuditResult[]> {
   const db = getDb()
   const rows = paths ? paths.map(p => ({ path: p, row: getTrackByPath(db, p) })) :
     getAllTracks(db).map(row => ({ path: row.path, row }))
   const results: TagAuditResult[] = []
+  onProgress?.(0, rows.length)
   for (const { path, row } of rows) {
+    if (currentSignal()?.aborted) break
+    onProgress?.(results.length, rows.length)
     try {
       if (!row) throw new Error('Track is no longer in the library')
       const expected = parseTags(row.tags_json)
@@ -59,5 +64,6 @@ export async function auditTags(paths?: string[], repair = false): Promise<TagAu
       results.push({ path, differing: [], error: (error as Error).message })
     }
   }
+  onProgress?.(results.length, rows.length)
   return results
 }

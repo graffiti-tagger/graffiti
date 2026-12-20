@@ -4,6 +4,7 @@
 // `hint`, and the issues grouped by fix (`fixes`). This file only says how
 // each fix and action is shown and run, for the Fix dialog, the Health page
 // and the Library album page.
+import { replayGainTag } from './replayGainJob.js'
 
 /** How each fix is shown: a title, what it does, and its main button. */
 export const FIX_INFO = {
@@ -96,18 +97,21 @@ export function recheckTarget(group, tracks, paths) {
  * here; every other action opens something (`open(action)`), which the user
  * then works in. Returns a message for what was done, or null.
  *
- * ctx: { sendJSON, group, tracks, paths, replayGainPaths, open }
+ * ctx: { sendJSON, runJob, group, tracks, paths, replayGainPaths, open }
+ * runJob(url, body, { tag }) starts a job and resolves with its result
+ * (jobClient.run); without it, a plain POST.
  */
 export async function runFixAction(action, ctx) {
+  const runJob = ctx.runJob ?? ((url, body) => ctx.sendJSON(url, 'POST', body))
   switch (action) {
     case 'replaygain': {
       const paths = ctx.replayGainPaths ?? ctx.paths
-      await ctx.sendJSON('/api/library/replaygain', 'POST', { paths })
+      await runJob('/api/library/replaygain', { paths }, { tag: replayGainTag(paths) })
       return `ReplayGain written to ${paths.length} track${paths.length !== 1 ? 's' : ''}`
     }
     case 'recheck': {
       const target = recheckTarget(ctx.group, ctx.tracks, ctx.paths)
-      const r = await ctx.sendJSON('/api/integrity/recheck', 'POST', target)
+      const r = await runJob('/api/integrity/recheck', target)
       const failed = r?.failed ?? []
       return `Re-checked ${r?.checked ?? 0} track${r?.checked !== 1 ? 's' : ''}${failed.length ? `; ${failed.length} not checked: ${failed[0].error}` : ''}`
     }

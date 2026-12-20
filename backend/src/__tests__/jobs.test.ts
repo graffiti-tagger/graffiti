@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   startJob, getJob, listJobs, cancelJob, JobConflictError, heldPaths, latestJob,
+  emitJobEvent, jobEvents, onJobMessage, type JobMessage,
 } from '../jobs.js'
 import { runTool } from '../runTool.js'
 import { uncancellable, CancelledError, currentSignal } from '../cancel.js'
@@ -174,4 +175,44 @@ test('only one job of a group runs at a time', async () => {
   assert.equal(latestJob('rebuild')?.id, a.job.id)
   release()
   await a.done
+})
+
+test('a job keeps the events it emits, numbered, for GET /api/jobs/:id/events', async () => {
+  let release!: () => void
+  const { job, done } = startJob({ kind: 'fix', label: 'Fix', paths: ['/lib/events/a.flac'] }, async h => {
+    h.emit({ path: '/lib/events/a.flac', phase: 'tagging' })
+    h.emit({ path: '/lib/events/a.flac', phase: 'done' })
+    await new Promise<void>(r => { release = r })
+  })
+  emitJobEvent(job.id, { note: 'from outside' })
+  assert.deepEqual(jobEvents(job.id)?.map(e => e.seq), [1, 2, 3])
+  assert.deepEqual(jobEvents(job.id, 2)?.map(e => e.event), [{ note: 'from outside' }])
+  assert.equal(jobEvents('nope'), undefined)
+  release()
+  await done
+})
+
+test('listeners hear about jobs starting, changing, emitting and finishing', async () => {
+  const heard: JobMessage[] = []
+  const stop = onJobMessage(m => heard.push(m))
+  let release!: () => void
+  const { job, done } = startJob({ kind: 'replaygain', label: 'RG', paths: ['/lib/heard'] }, async h => {
+    h.progress(1, 3)
+    h.emit({ hello: 1 })
+    await new Promise<void>(r => { release = r })
+  })
+  release()
+  await done
+  stop()
+  const mine = heard.filter(m => (m.type === 'job' ? m.job.id : m.jobId) === job.id)
+  assert.equal(mine[0].type, 'job')
+  assert.ok(mine.some(m => m.type === 'event' && m.seq === 1))
+  const last = mine.at(-1)!
+  assert.equal(last.type, 'job')
+  assert.equal(last.type === 'job' && last.job.status, 'done')
+  assert.equal(last.type === 'job' && last.job.done, 1)
+  // Nothing after stop()
+  const before = heard.length
+  startJob({ kind: 'replaygain', label: 'RG2', paths: ['/lib/heard2'] }, async () => {})
+  assert.equal(heard.length, before)
 })
