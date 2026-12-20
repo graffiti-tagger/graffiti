@@ -104,3 +104,35 @@ test('a file whose art cannot be read gives no art and a warning, not silence', 
   assert.equal(event?.level, 'warn')
   assert.equal(event?.details?.code, 'ENOENT')
 })
+
+// metaflac --list output for each PICTURE block: type, MIME type and description.
+async function flacPictureInfo(file: string) {
+  const { stdout } = await execFileP(BINS.metaflac, ['--list', '--block-type=PICTURE', file])
+  return stdout.split(/METADATA block #\d+/).slice(1).map(block => ({
+    // The first "type:" line is the block type (6, PICTURE); the second is the picture type.
+    type: Number([...block.matchAll(/^\s*type: (\d+)/gm)][1]?.[1]),
+    mime: /MIME type: (.*)$/m.exec(block)?.[1],
+    description: /description: (.*)$/m.exec(block)?.[1],
+  })).sort((a, b) => a.type - b.type)
+}
+
+test('FLAC: replacing art keeps the other pictures\' descriptions, types and MIME types', async t => {
+  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+  const file = join(dir, 'described.flac')
+  await makeSilentFlac(file)
+  const ARTIST = 8
+  // "image/jpg" is non-standard; kept pictures should keep it as written.
+  await execFileP(BINS.metaflac, [
+    `--import-picture-from=${FRONT}|image/png|Old front|4x4x24|${join(dir, 'red.png')}`,
+    `--import-picture-from=${BACK}|image/png|Back of the sleeve|4x4x24|${join(dir, 'green.png')}`,
+    `--import-picture-from=${ARTIST}|image/jpg|The band, 1979|4x4x24|${join(dir, 'blue.png')}`,
+    file,
+  ])
+  await addEmbeddedArt(file, images.blue, 'image/png', FRONT, { metaflac: BINS.metaflac })
+  assert.deepEqual(await flacPictureInfo(file), [
+    { type: FRONT, mime: 'image/png', description: '' },
+    { type: BACK, mime: 'image/png', description: 'Back of the sleeve' },
+    { type: ARTIST, mime: 'image/jpg', description: 'The band, 1979' },
+  ])
+  assert.deepEqual(summary(await extractAllFlacArt(file)), [[FRONT, 'blue'], [BACK, 'green'], [ARTIST, 'blue']])
+})
