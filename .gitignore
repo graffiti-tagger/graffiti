@@ -21,3 +21,7 @@ backend/dist/
 # Logs
 *.log
 npm-debug.log*
+
+# Browser tests
+test-results/
+playwright-report/

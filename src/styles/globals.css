@@ -245,6 +245,7 @@ select.field { appearance: none; background-image: url("data:image/svg+xml;utf8,
 ::-webkit-scrollbar-track { background: var(--bg-0); }
 ::-webkit-scrollbar-thumb { background: var(--bg-3); border: 2px solid var(--bg-0); }
 ::-webkit-scrollbar-thumb:hover { background: var(--line); }
+::-webkit-scrollbar-corner { background: var(--bg-0); }
 
 ::selection { background: var(--pink); color: oklch(0.1 0 0); }
 
