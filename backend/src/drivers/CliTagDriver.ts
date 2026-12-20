@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, TagValue, FileInfo } from './ITagDriver.js'
-import { id3Entries, id3Spec, isKnownKey, joinPeople, mp4Entries, mp4Spec, oldVorbisNames, peoplePairs, vorbisEntries, vorbisNames } from './standardTags.js'
+import { customName, id3Entries, id3Spec, isKnownKey, joinPeople, mp4Entries, mp4Spec, otherNameKey, peoplePairs, vorbisEntries, vorbisNames } from './standardTags.js'
 import { SUPPORTED_AUDIO_EXTS } from '../audioFormats.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS, TAG_TOOL_PER_FILE_MS } from '../runTool.js'
 import { log } from '../eventLog.js'
@@ -74,40 +74,40 @@ const escapeVorbis = (s: string) =>
   s.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\0/g, '\\0')
 const unescapeVorbis = (s: string) => s.replace(/\\([\\nr0])/g, (_, c: string) => VORBIS_ESCAPES[c])
 
-// Vorbis comment names as Graffiti's keys are listed in standardTags.ts
-const PICARD_VORBIS_NAMES = new Set(vorbisEntries.flatMap(([, names]) => names.map(n => n.toLowerCase())))
+// Graffiti's key for each Picard Vorbis comment name (in lower case)
+const KEY_BY_VORBIS_NAME = new Map(vorbisEntries.map(([key, [name]]) => [name.toLowerCase(), key]))
+
+/** The Vorbis comment name a key is written under. */
+const vorbisName = (key: string): string => vorbisNames(key)?.[0] ?? customName(key)
 
 /**
  * A file's Vorbis comments (names in lower case) keyed by Graffiti's keys.
- * Each key is read from Picard's name for it. Other names of known keys
- * (MUSICBRAINZ_RECORDINGID, REMIXEDBY...) are not read. Custom tags keep
- * their name.
+ * Each key is read from Picard's name for it. Every other comment is a tag
+ * of its own: under its name, or under otherNameKey(name) when the name
+ * would read as a known key (MUSICBRAINZ_RECORDINGID, REMIXEDBY...).
  */
 function fromVorbis(raw: TagMap): TagMap {
   const tags: TagMap = {}
-  for (const [key, names] of vorbisEntries) {
-    const name = names.map(n => n.toLowerCase()).find(n => raw[n] !== undefined)
-    if (name) tags[key] = raw[name]
-  }
   for (const [name, value] of Object.entries(raw)) {
-    if (PICARD_VORBIS_NAMES.has(name) || vorbisNames(name)) continue
-    tags[name] = value
+    const key = KEY_BY_VORBIS_NAME.get(name) ?? (isKnownKey(name, 'vorbis') ? otherNameKey(name) : name)
+    tags[key] = value
   }
   return tags
 }
 
+const isEmpty = (value: TagValue) => (Array.isArray(value) ? value : [value]).every(v => v === '')
+
 /**
  * Vorbis comments to set for a write keyed by Graffiti's keys, and the names
- * to clear first: Picard's names for each key written, and the names older
- * Graffiti versions used for it, so the file doesn't keep two values.
+ * to clear first (each key's own name only). An empty value removes the tag.
  */
 function toVorbis(tags: TagMap): { set: TagMap; remove: string[] } {
   const set: TagMap = {}
   const remove = new Set<string>()
   for (const [key, value] of Object.entries(tags)) {
-    const names = vorbisNames(key) ?? [key.toUpperCase()]
-    set[names[0]] = value
-    for (const name of [...names, ...oldVorbisNames(key)]) remove.add(name)
+    const name = vorbisName(key)
+    if (!isEmpty(value)) set[name] = value
+    remove.add(name)
   }
   return { set, remove: [...remove] }
 }
@@ -315,7 +315,10 @@ export class CliTagDriver extends BaseTagDriver {
     const dir = multiline.length > 0 ? await mkdtemp(path.join(tmpdir(), 'gt-tags-')) : null
     try {
       const fileArgs = dir ? await this.setTagFromFileArgs(multiline, dir) : []
-      await this.metaflacImportStdin(filePath, [...removeArgs, '--import-tags-from=-', ...fileArgs, filePath], tagLines)
+      // An empty value only removes, so there may be nothing to import
+      const importArgs = tagLines === '\n' ? [] : ['--import-tags-from=-']
+      if (removeArgs.length + importArgs.length + fileArgs.length === 0) return
+      await this.metaflacImportStdin(filePath, [...removeArgs, ...importArgs, ...fileArgs, filePath], importArgs.length ? tagLines : '')
     } finally {
       if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
     }
@@ -348,9 +351,9 @@ export class CliTagDriver extends BaseTagDriver {
     }))
   }
 
-  // Removes the tags under Picard's names. Old names stay, as they aren't read.
+  // Removes each key's own name only
   private vorbisRemoveNames(keys: string[]): string[] {
-    return [...new Set(keys.flatMap(k => vorbisNames(k) ?? [k.toUpperCase()]))]
+    return [...new Set(keys.map(vorbisName))]
   }
 
   private async removeFlac(filePath: string, keys: string[]): Promise<void> {
@@ -446,14 +449,16 @@ export class CliTagDriver extends BaseTagDriver {
       }
     }
 
-    // Other TXXX frames are custom tags, unless the name is a known key
-    // (TXXX:LYRICS, as older versions wrote it): those are not read.
+    // Other TXXX frames are custom tags. One whose name would read as a
+    // known key (TXXX:LYRICS, as older versions wrote it) is keyed
+    // otherNameKey(name), next to the standard field.
     const standard = id3Entries.flatMap(([, s]) => s.kind === 'txxx' ? [s.desc] : [])
     for (const frame of txxxFrames) {
       if (frame.description == null || frame.value == null) continue
       if (standard.some(d => sameName(d, frame.description))) continue
-      const key = frame.description.toLowerCase()
-      if (!isKnownKey(key, 'id3') && !(key in tags)) tags[key] = frame.value
+      const name = frame.description.toLowerCase()
+      const key = isKnownKey(name, 'id3') ? otherNameKey(name) : name
+      if (!(key in tags)) tags[key] = frame.value
     }
     return tags
   }
@@ -505,7 +510,7 @@ export class CliTagDriver extends BaseTagDriver {
       const values = (Array.isArray(value) ? value : [value]).filter(v => v !== '')
       const val = values[0]
       const spec = id3Spec(key)
-      if (!spec) { setTxxx(key.toUpperCase(), val); continue }
+      if (!spec) { setTxxx(customName(key), val); continue }
       switch (spec.kind) {
         case 'text': setText(spec.id, val); break
         case 'number': break
@@ -576,7 +581,7 @@ export class CliTagDriver extends BaseTagDriver {
       if (freeform) {
         // A standard freeform name, or the name of a custom tag
         const remove = specs.some(({ name, spec }) =>
-          spec ? spec.kind === 'freeform' && sameName(spec.name, freeform) : sameName(name, freeform))
+          spec ? spec.kind === 'freeform' && sameName(spec.name, freeform) : sameName(customName(name), freeform))
         if (remove) args.push('--manualAtomRemove', `moov.udta.meta.ilst.----.name:[${freeform}]`)
         continue
       }
@@ -624,14 +629,15 @@ export class CliTagDriver extends BaseTagDriver {
       }
     }
 
-    // Other freeform atoms are custom tags, unless the name is a known key
-    // (----:LYRICS, as older versions wrote it): those are not read.
+    // Other freeform atoms are custom tags. One whose name would read as a
+    // known key (----:LYRICS, as older versions wrote it) is keyed
+    // otherNameKey(name), next to the standard field.
     const standard = mp4Entries.flatMap(([, s]) => s.kind === 'freeform' ? [s.name] : [])
     for (const atom of atoms) {
       const name = freeformName(atom)
       if (!name || standard.some(s => sameName(s, name))) continue
-      const key = name.toLowerCase()
-      if (!isKnownKey(key, 'mp4')) set(key, atom.value.trim())
+      const lower = name.toLowerCase()
+      set(isKnownKey(lower, 'mp4') ? otherNameKey(lower) : lower, atom.value.trim())
     }
     return tags
   }
@@ -669,6 +675,10 @@ export class CliTagDriver extends BaseTagDriver {
       if (!number && !total && !existing[numberKey] && !existing[totalKey]) continue
       args.push(...m4aNumberArgs(atom, flag, number, total))
     }
+    // Freeform names already in the file, so a write replaces the atom
+    // whatever the case of its name instead of adding a second one
+    const hasFreeform = Object.keys(tags).some(k => { const s = mp4Spec(k); return !s || s.kind === 'freeform' })
+    const freeforms = hasFreeform ? (await this.listM4aAtoms(filePath)).map(freeformName).filter((f): f is string => !!f) : []
     for (const [key, value] of Object.entries(tags)) {
       const spec = mp4Spec(key)
       if (spec?.kind === 'number') continue
@@ -678,8 +688,10 @@ export class CliTagDriver extends BaseTagDriver {
         if (spec.atom === 'tmpo' && val !== '' && Number.isFinite(Number(val))) val = String(Math.round(Number(val)))
         args.push(spec.flag, val)
       } else {
-        const name = spec?.kind === 'freeform' ? spec.name : key.toUpperCase()
-        args.push('--rDNSatom', val, `name=${name}`, 'domain=com.apple.iTunes')
+        const wanted = spec?.kind === 'freeform' ? spec.name : customName(key)
+        const found = freeforms.find(f => sameName(f, wanted))
+        if (val !== '') args.push('--rDNSatom', val, `name=${found ?? wanted}`, 'domain=com.apple.iTunes')
+        else if (found) args.push('--manualAtomRemove', `moov.udta.meta.ilst.----.name:[${found}]`)
       }
     }
     if (args.length === 1) return

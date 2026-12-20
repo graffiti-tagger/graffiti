@@ -343,19 +343,28 @@ describe('processFiles — confident match keeps identifiers the file already ha
     assert.ok(logged.some(e => /differ/.test(e.message)), `warn event for ${f}: ${JSON.stringify(logged)}`)
   })
 
-  test('IDs under the names older Graffiti versions wrote are not read; filling them replaces the old tags', async () => {
+  test('IDs under the names older Graffiti versions wrote steer the match, and are never changed', async () => {
     if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
-    const { events, written } = await processWithTags('old-names.flac', [
-      'ALBUM=Revolver', 'MUSICBRAINZ_RECORDINGID=old-rec', 'MUSICBRAINZ_RELEASEID=old-rel', 'REMIXEDBY=Old Remixer',
+    // The same IDs as the match: the standard fields are filled, the old tags stay
+    const same = await processWithTags('old-names-same.flac', [
+      'ALBUM=Revolver', 'MUSICBRAINZ_RECORDINGID=match-rec', 'MUSICBRAINZ_RELEASEID=match-rel', 'REMIXEDBY=Old Remixer',
     ])
-    const final = events.find(e => 'phase' in e && e.phase !== 'running') as { phase: string; result?: FileResult } | undefined
-    assert.equal(final?.phase, 'done', JSON.stringify(events))
-    assert.equal(final?.result?.idConflicts, undefined, 'the old IDs are not compared')
-    assert.equal(written.musicbrainz_trackid, 'match-rec')
-    assert.equal(written.musicbrainz_albumid, 'match-rel')
-    assert.equal(written.musicbrainz_recordingid, undefined, 'old duplicate removed')
-    assert.equal(written.musicbrainz_releaseid, undefined, 'old duplicate removed')
-    assert.equal(written.remixedby, 'Old Remixer', 'old tags that are not written stay')
+    const done = same.events.find(e => 'phase' in e && e.phase !== 'running') as { phase: string; result?: FileResult } | undefined
+    assert.equal(done?.phase, 'done', JSON.stringify(same.events))
+    assert.equal(done?.result?.idMismatch, undefined)
+    assert.equal(same.written.musicbrainz_trackid, 'match-rec')
+    assert.equal(same.written.musicbrainz_albumid, 'match-rel')
+    assert.equal(same.written.musicbrainz_recordingid, 'match-rec', 'old tag kept')
+    assert.equal(same.written.musicbrainz_releaseid, 'match-rel', 'old tag kept')
+    assert.equal(same.written.remixedby, 'Old Remixer')
+
+    // A different recording ID: the match is not the file's recording, so it
+    // goes to review and nothing is written
+    const other = await processWithTags('old-names-other.flac', ['ALBUM=Revolver', 'MUSICBRAINZ_RECORDINGID=old-rec'])
+    const final = other.events.find(e => 'phase' in e && e.phase !== 'running') as { phase: string; result?: FileResult } | undefined
+    assert.deepEqual(final?.result?.idMismatch?.map(c => c.key), ['musicbrainz_recordingid'], JSON.stringify(other.events))
+    assert.equal(other.written.musicbrainz_trackid, undefined)
+    assert.equal(other.written.musicbrainz_recordingid, 'old-rec')
   })
 })
 
@@ -469,11 +478,12 @@ describe('processFiles — the file\'s own MusicBrainz IDs steer the match', () 
     assert.match(review?.message ?? '', /musicbrainz_releaseid.*rel-elsewhere/, JSON.stringify(logged))
   })
 
-  test('a recording ID under the old MUSICBRAINZ_RECORDINGID name does not steer the match', async () => {
+  test('a recording ID under the old MUSICBRAINZ_RECORDINGID name steers the match when MUSICBRAINZ_TRACKID is empty', async () => {
     if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.metaflac))) return
-    const { final } = await processWithTags('otherrec.flac', ['ALBUM=The Beatles', 'MUSICBRAINZ_RECORDINGID=rec-unknown'])
-    assert.equal(final?.result?.idMismatch, undefined)
-    assert.notEqual(final?.result?.bestMatch?.id, 'rec-unknown')
+    const { events, written, final } = await processWithTags('otherrec.flac', ['ALBUM=The Beatles', 'MUSICBRAINZ_RECORDINGID=rec-unknown'])
+    assert.equal(final?.phase, 'needs-review', JSON.stringify(events))
+    assert.deepEqual(final?.result?.idMismatch?.map(m => m.key), ['musicbrainz_recordingid'])
+    assert.equal(written.musicbrainz_recordingid, 'rec-unknown', 'the old tag is only read')
   })
 
   test('a recording ID under Picard\'s MUSICBRAINZ_TRACKID steers the match and is not written twice', async () => {

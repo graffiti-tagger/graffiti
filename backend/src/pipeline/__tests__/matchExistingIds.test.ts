@@ -54,6 +54,28 @@ describe('fileIdentifiers', () => {
   })
 })
 
+describe('fileIdentifiers: IDs under the names older Graffiti versions wrote', () => {
+  test('are used when the standard field is empty', () => {
+    const ids = fileIdentifiers({ 'name:musicbrainz_recordingid': 'old-rec', 'name:musicbrainz_releaseid': 'old-rel' })
+    assert.deepEqual(ids.recordingIds, ['old-rec'])
+    assert.deepEqual(ids.releaseIds, ['old-rel'])
+  })
+
+  test('are not used when the standard field has a value', () => {
+    const ids = fileIdentifiers({
+      musicbrainz_recordingid: 'rec-a', 'name:musicbrainz_recordingid': 'old-rec',
+      musicbrainz_releaseid: 'us', 'name:musicbrainz_releaseid': 'old-rel',
+    })
+    assert.deepEqual(ids.recordingIds, ['rec-a'])
+    assert.deepEqual(ids.releaseIds, ['us'])
+  })
+
+  test('a library file tagged only under the old name is a duplicate', () => {
+    const tracks = [{ path: '/lib/old.flac', tags_json: JSON.stringify({ 'name:musicbrainz_recordingid': 'rec-a' }) }]
+    assert.equal(findLibraryDuplicate(tracks, 'rec-a')?.path, '/lib/old.flac')
+  })
+})
+
 describe('findLibraryDuplicate', () => {
   test('finds a library track holding the recording under either name', () => {
     const tracks = [

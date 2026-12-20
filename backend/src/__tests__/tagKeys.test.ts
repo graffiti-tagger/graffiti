@@ -24,7 +24,7 @@ test('ReplayGain tags have rg_* logical keys', () => {
   assert.equal(toLogicalTags({ replaygain_track_gain: '-1 dB' }).rg_track_gain, '-1 dB')
 })
 
-test('editing Key on a FLAC tagged INITIALKEY writes Picard\'s KEY and drops INITIALKEY', async t => {
+test('editing Key on a FLAC tagged INITIALKEY writes Picard\'s KEY and keeps INITIALKEY as a tag of its own', async t => {
   if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
   const dir = await mkdtemp(join(tmpdir(), 'gt-keys-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -32,12 +32,23 @@ test('editing Key on a FLAC tagged INITIALKEY writes Picard\'s KEY and drops INI
   const file = join(dir, 'track.flac')
   await makeSilentFlac(file)
   await execFileP(BINS.metaflac, ['--set-tag=INITIALKEY=Am', file])
-  assert.equal((await driver.readTags(file)).key, undefined, 'INITIALKEY is not read')
+  const before = await driver.readTags(file)
+  assert.equal(before.key, undefined, 'INITIALKEY is not the Key field')
+  assert.equal(before['name:initialkey'], 'Am')
 
   await driver.writeTags(file, { key: 'Bm' })
 
   const { stdout } = await execFileP(BINS.metaflac, ['--export-tags-to=-', file])
-  const keyTags = stdout.split('\n').filter(l => /^(KEY|INITIALKEY)=/i.test(l))
-  assert.deepEqual(keyTags, ['KEY=Bm'])
-  assert.equal((await driver.readTags(file)).key, 'Bm')
+  const keyTags = stdout.split('\n').filter(l => /^(KEY|INITIALKEY)=/i.test(l)).sort()
+  assert.deepEqual(keyTags, ['INITIALKEY=Am', 'KEY=Bm'])
+  const after = await driver.readTags(file)
+  assert.equal(after.key, 'Bm')
+  assert.equal(after['name:initialkey'], 'Am')
+})
+
+test('a name that would read as a known key keeps its own logical key', () => {
+  assert.equal(logicalTagKey('name:musicbrainz_recordingid'), 'name:musicbrainz_recordingid')
+  assert.equal(logicalTagKey('name:rg_track_gain'), 'name:rg_track_gain')
+  assert.deepEqual(toLogicalTags({ musicbrainz_recordingid: 'new', 'name:musicbrainz_recordingid': 'old' }),
+    { musicbrainz_recordingid: 'new', 'name:musicbrainz_recordingid': 'old' })
 })

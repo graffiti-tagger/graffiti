@@ -6,9 +6,10 @@ import { errorDetails, log } from '../eventLog.js'
 export interface RemoveIgnoredResult { total: number; changed: number; failed: number }
 
 /**
- * Deletes the tags whose logical key is in `ignoredKeys` from each file (the
- * format's standard name for each; old names the drivers don't read stay), and refreshes the file's database row. Files
- * without such tags are not touched.
+ * Deletes the tags whose logical key is in `ignoredKeys` from each file (each
+ * key's own name only: ignoring "name:musicbrainz_recordingid" leaves Picard's
+ * MUSICBRAINZ_TRACKID), and refreshes the file's database row. Files without
+ * such tags are not touched.
  */
 export async function removeIgnoredTags(
   paths: string[],

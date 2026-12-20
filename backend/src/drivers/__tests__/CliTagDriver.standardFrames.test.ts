@@ -389,7 +389,7 @@ describe('MP3 — standard ID3 frames', () => {
     assert.equal(tags.performer, 'Joe Strummer (guitar)')
   })
 
-  test('old TXXX:LYRICS and TXXX:MUSICBRAINZ_* frames are not read, and stay in the file', async t => {
+  test('old TXXX:LYRICS and TXXX:MUSICBRAINZ_* frames are tags of their own, and stay in the file', async t => {
     if (!(await have(BINS.ffmpeg))) { t.skip('ffmpeg required'); return }
     const f = await mp3WithFrames([
       v24('TIT2', utf8('Song')),
@@ -401,6 +401,9 @@ describe('MP3 — standard ID3 frames', () => {
     assert.equal(tags.lyrics, undefined)
     assert.equal(tags.musicbrainz_releaseid, undefined)
     assert.equal(tags.tracktotal, undefined)
+    assert.equal(tags['name:lyrics'], 'old lyrics')
+    assert.equal(tags['name:musicbrainz_releaseid'], 'old-rel')
+    assert.equal(tags['name:tracktotal'], '9')
 
     await driver.writeTags(f, { ...tags, artist: 'Artist' })
     const kept = txxx(await id3Frames(f))
@@ -544,7 +547,7 @@ describe('M4A — standard MP4 atoms', () => {
     assert.equal(tags.replaygain_track_gain, '-7.00 dB')
   })
 
-  test('old freeform LYRICS and MUSICBRAINZ_* atoms are not read, and stay in the file', async t => {
+  test('old freeform LYRICS and MUSICBRAINZ_* atoms are tags of their own, and stay in the file', async t => {
     if (!(await have(BINS.AtomicParsley, BINS.ffmpeg))) { t.skip('AtomicParsley and ffmpeg required'); return }
     const f = file('.m4a')
     await makeSilentM4a(f)
@@ -555,6 +558,8 @@ describe('M4A — standard MP4 atoms', () => {
     const tags = await driver.readTags(f)
     assert.equal(tags.lyrics, undefined)
     assert.equal(tags.musicbrainz_recordingid, undefined)
+    assert.equal(tags['name:lyrics'], 'old lyrics')
+    assert.equal(tags['name:musicbrainz_recordingid'], 'old-rec')
 
     await driver.writeTags(f, { ...tags, title: 'Song' })
     const atoms = await apAtoms(f)
