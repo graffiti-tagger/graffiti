@@ -98,6 +98,23 @@ describe('tag display names', () => {
     assert.equal(tag('mytag')?.label, 'MYTAG')
   })
 
+  test('ID3 frames and M4A atoms with no field of their own are named as found, in upper case', () => {
+    scan({
+      title: 'x', 'name:tyer': '2020', 'name:comm:itunnorm:eng': ' 0A', 'name:wxxx:shop': 'https://x',
+      'name:soal': 'Album, The', 'name:©enc': 'Someone', 'name:----:org.example:thing': 'y',
+    })
+    const expected: Record<string, string> = {
+      'name:tyer': 'TYER', 'name:comm:itunnorm:eng': 'COMM:ITUNNORM:ENG', 'name:wxxx:shop': 'WXXX:SHOP',
+      'name:soal': 'SOAL', 'name:©enc': '©ENC', 'name:----:org.example:thing': '----:ORG.EXAMPLE:THING',
+    }
+    for (const [key, label] of Object.entries(expected)) {
+      assert.equal(tag(key)?.label, label, key)
+      assert.equal(tag(key)?.group, 'other', key)
+      assert.deepEqual(tag(key)?.storage, [{ format: 'file', formats: 'In the file', name: label }], key)
+      assert.equal(tag(key)?.alternateOf, undefined, key)
+    }
+  })
+
   test('the user can rename any tag, a tag found in files too, and reset it to its default', () => {
     scan({ title: 'x', 'name:musicbrainz_recordingid': 'old' })
     upsertTagDefinition(db, { key: 'musicbrainz_recordingid', label: 'Recording MBID', group: 'musicbrainz' })
