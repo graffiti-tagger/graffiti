@@ -3,6 +3,12 @@ import { Link, useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar } from '../components/shell.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { getJSON, errorMessage } from '../lib/api.js'
+import { issueLabel } from '../data/health.js'
+import { TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
+import {
+  formatCount, compactBytes, compactHours, formatShares, sharePercent,
+  artistLink, genreLink, decadeLink, healthIssueLink, albumHealth,
+} from './dashboard.js'
 
 function splitArtists(albumartist) {
   if (!albumartist) return [albumartist]
@@ -41,40 +47,6 @@ function fmtAge(unixSecs) {
   return `${Math.floor(days / 365)}y ago`
 }
 
-function PieChart({ slices, size = 110 }) {
-  const r = size / 2 - 5
-  const cx = size / 2, cy = size / 2
-  const total = slices.reduce((a, s) => a + s.value, 0)
-  if (!total) return (
-    <svg width={size} height={size}>
-      <circle cx={cx} cy={cy} r={r} fill="var(--bg-3)" />
-    </svg>
-  )
-  let angle = -Math.PI / 2
-  return (
-    <svg width={size} height={size}>
-      {slices.map((s, i) => {
-        const sweep = (s.value / total) * 2 * Math.PI
-        const x1 = cx + r * Math.cos(angle)
-        const y1 = cy + r * Math.sin(angle)
-        angle += sweep
-        const x2 = cx + r * Math.cos(angle)
-        const y2 = cy + r * Math.sin(angle)
-        const large = sweep > Math.PI ? 1 : 0
-        return (
-          <path
-            key={i}
-            d={`M${cx},${cy} L${x1.toFixed(1)},${y1.toFixed(1)} A${r},${r},0,${large},1,${x2.toFixed(1)},${y2.toFixed(1)} Z`}
-            fill={s.color}
-            stroke="var(--bg-1)"
-            strokeWidth={1.5}
-          />
-        )
-      })}
-    </svg>
-  )
-}
-
 function ArtImg({ path, album, size, style = {} }) {
   const [ok, setOk] = React.useState(null)
   return (
@@ -93,6 +65,113 @@ function ArtImg({ path, album, size, style = {} }) {
           fontFamily: 'var(--f-display)', fontSize: 10, color: 'var(--ink-4)',
           textTransform: 'uppercase', textAlign: 'center', padding: 4, lineHeight: 1.1,
         }}>{album}</div>
+      )}
+    </div>
+  )
+}
+
+// Share of the library per format: a thin segmented bar (by size or by
+// tracks) over one compact row per format. The rows name each format, so
+// they carry the swatch and no separate legend is needed.
+function FormatShare({ formats }) {
+  const [by, setBy] = React.useState('bytes')
+  const hasBytes = formats.some(f => f.bytes > 0)
+  const measure = hasBytes ? by : 'count'
+  const shares = formatShares(formats, measure)
+  const total = shares.reduce((a, s) => a + s.value, 0)
+  const unit = measure === 'bytes' ? 'size' : 'tracks'
+  const describe = s => `${s.fmt} ${sharePercent(s.value, total)}`
+  return (
+    <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {hasBytes && (
+        <div role="group" aria-label="Share by" style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--ink-3)' }}>
+          <span>Share by</span>
+          {[['bytes', 'Size'], ['count', 'Tracks']].map(([v, text]) => (
+            <button key={v} type="button" className="btn sm" aria-pressed={by === v} onClick={() => setBy(v)}
+              style={by === v ? { background: 'var(--ink)', color: 'var(--bg-0)', borderColor: 'var(--ink)' } : undefined}>{text}</button>
+          ))}
+        </div>
+      )}
+      <div role="img" aria-label={`Share by ${unit}: ${shares.map(describe).join(', ')}`}
+        style={{ display: 'flex', gap: 2, height: 8 }}>
+        {shares.filter(s => s.value > 0).map(s => (
+          <div key={s.fmt} title={describe(s)} style={{
+            flex: `${s.value} 0 0`, minWidth: 4, borderRadius: 4, background: FMT_COLOR[s.fmt] || 'var(--ink-4)',
+          }} />
+        ))}
+      </div>
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+        {formats.map((f, i) => (
+          <li key={f.fmt} style={{
+            display: 'grid', gridTemplateColumns: '8px minmax(0, 1fr) auto', alignItems: 'center', gap: 8,
+            padding: '5px 0', borderTop: '1px solid var(--line-soft)', fontSize: 12, whiteSpace: 'nowrap',
+          }}>
+            <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: FMT_COLOR[f.fmt] || 'var(--ink-4)' }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--ink-3)' }}>
+              <span style={{ fontWeight: 700, color: 'var(--ink)' }}>{f.fmt}</span>
+              {` · ${formatCount(f.count)} track${f.count !== 1 ? 's' : ''} · ${compactHours(f.secs)}`}
+              {f.bytes > 0 && ` · ${compactBytes(f.bytes)}`}
+            </span>
+            <span className="mono" style={{ color: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums', minWidth: '4ch', textAlign: 'right' }}>
+              {sharePercent(shares[i].value, total)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+// A list row: swatch, name, then count and percent in their own right-aligned
+// columns, so single- and double-digit percents line up
+const LIST_ROW = { display: 'grid', gridTemplateColumns: '8px minmax(0, 1fr) auto 4ch', alignItems: 'center', gap: 8, padding: '4px 0', fontSize: 12 }
+const NUM = { fontFamily: 'var(--f-mono)', fontSize: 11, color: 'var(--ink-3)', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }
+
+// Albums healthy against albums with issues, and the issues that affect the
+// most albums; the numbers come from health-summary, as on the Health page
+function HealthCard({ health, healthError }) {
+  useTagSchemaVersion()
+  if (!health) {
+    return <div style={{ padding: '14px', fontSize: 12, color: healthError ? 'var(--pink)' : 'var(--ink-4)' }}>{healthError ? `Could not load health: ${healthError}` : 'Loading…'}</div>
+  }
+  const h = albumHealth(health)
+  const top = (health.issues ?? []).slice(0, 4)
+  const more = (health.issues ?? []).length - top.length
+  return (
+    <div style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontFamily: 'var(--f-display)', fontSize: 32, lineHeight: 1, color: h.withIssues ? 'var(--ink)' : 'var(--green)' }}>
+          {h.percent === null ? '–' : `${h.percent}%`}
+        </span>
+        <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>of albums pass every check</span>
+      </div>
+      {h.total > 0 && (
+        <div role="img" aria-label={`${formatCount(h.healthy)} albums healthy, ${formatCount(h.withIssues)} with issues`} style={{ display: 'flex', gap: 2, height: 8 }}>
+          {h.healthy > 0 && <div title={`${formatCount(h.healthy)} healthy`} style={{ flex: `${h.healthy} 0 0`, minWidth: 4, borderRadius: 4, background: 'var(--green)' }} />}
+          {h.withIssues > 0 && <div title={`${formatCount(h.withIssues)} with issues`} style={{ flex: `${h.withIssues} 0 0`, minWidth: 4, borderRadius: 4, background: 'var(--yellow)' }} />}
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12, color: 'var(--ink-3)' }}>
+        <span><span aria-hidden="true" style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--green)', marginRight: 6 }} />{formatCount(h.healthy)} healthy</span>
+        {h.withIssues > 0
+          ? <Link to="/health" style={{ color: 'var(--yellow)' }}>
+              <span aria-hidden="true" style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--yellow)', marginRight: 6 }} />
+              {formatCount(h.withIssues)} album{h.withIssues !== 1 ? 's' : ''} need attention
+            </Link>
+          : <span style={{ color: 'var(--green)' }}>Nothing needs attention</span>}
+      </div>
+      {top.length > 0 && (
+        <ul aria-label="Issues by type" style={{ listStyle: 'none', margin: 0, padding: 0, borderTop: '1px solid var(--line-soft)' }}>
+          {top.map(i => (
+            <li key={i.key}>
+              <Link to={healthIssueLink(i.key)} className="plain dash-row" style={{ ...LIST_ROW, gridTemplateColumns: 'minmax(0, 1fr) auto', padding: '7px 0', borderBottom: '1px solid var(--line-soft)' }}>
+                <span style={{ color: 'var(--ink)', textDecoration: 'underline', textDecorationColor: 'var(--line)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{issueLabel(i, TAG_BY_KEY)}</span>
+                <span style={NUM}>{formatCount(i.albums)} album{i.albums !== 1 ? 's' : ''}</span>
+              </Link>
+            </li>
+          ))}
+          {more > 0 && <li style={{ paddingTop: 7, fontSize: 11, color: 'var(--ink-4)' }}><Link to="/health" style={{ color: 'var(--ink-3)' }}>{more} more issue type{more !== 1 ? 's' : ''}</Link></li>}
+        </ul>
       )}
     </div>
   )
@@ -117,6 +196,8 @@ export default function DashboardView({ onAddMusic }) {
   const [libraryPath, setLibraryPath] = React.useState('')
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState(null)
+  const [health, setHealth] = React.useState(null)
+  const [healthError, setHealthError] = React.useState(null)
 
   // Totals, top lists and the worst albums, summed up by the server
   const load = React.useCallback(() => {
@@ -130,6 +211,10 @@ export default function DashboardView({ onAddMusic }) {
       })
       .catch(e => setLoadError(errorMessage(e)))
       .finally(() => setLoading(false))
+    setHealthError(null)
+    getJSON('/api/library/health-summary?issues=1')
+      .then(setHealth)
+      .catch(e => setHealthError(errorMessage(e)))
   }, [])
 
   React.useEffect(() => { load() }, [load])
@@ -137,8 +222,7 @@ export default function DashboardView({ onAddMusic }) {
   const bgUrls = stats?.artPaths.map(path => `/api/art?path=${encodeURIComponent(path)}`) ?? []
   const maxArtistSecs = stats?.topArtists[0]?.secs || 1
   const maxDecadeCount = stats ? Math.max(...stats.decades.map(d => d.count)) : 1
-  const byFmt = Object.fromEntries((stats?.formats ?? []).map(f => [f.fmt, f]))
-  const fmtKeys = (stats?.formats ?? []).map(f => f.fmt)
+  const fmtCount = stats?.formats.length ?? 0
   const otherGenreTracks = stats ? stats.tracks - stats.topGenres.reduce((a, g) => a + g.count, 0) : 0
 
   return (
@@ -212,12 +296,12 @@ export default function DashboardView({ onAddMusic }) {
                 <div className="panel-hd"><span className="title">Top Artists by Runtime</span></div>
                 <div style={{ padding: '8px 0' }}>
                   {stats.topArtists.map((a, i) => (
-                    <div key={a.name} style={{
+                    <Link key={a.name} to={artistLink(a.name)} className="plain dash-row" style={{
                       display: 'flex', alignItems: 'center', gap: 12,
                       padding: '7px 14px',
                       borderBottom: i < stats.topArtists.length - 1 ? '1px solid var(--line-soft)' : 'none',
                     }}>
-                      <span style={{ fontFamily: 'var(--f-mono)', fontSize: 11, color: 'var(--ink-4)', width: 20, textAlign: 'right' }}>
+                      <span aria-hidden="true" style={{ fontFamily: 'var(--f-mono)', fontSize: 11, color: 'var(--ink-4)', width: 20, textAlign: 'right' }}>
                         {String(i + 1).padStart(2, '0')}
                       </span>
                       <ArtImg path={a.path} album={a.name} size={36} />
@@ -226,7 +310,7 @@ export default function DashboardView({ onAddMusic }) {
                       </span>
                       {!isMobile && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 180px' }}>
-                          <div style={{ flex: 1, height: 3, background: 'var(--bg-3)', position: 'relative' }}>
+                          <div aria-hidden="true" style={{ flex: 1, height: 3, background: 'var(--bg-3)', position: 'relative' }}>
                             <div style={{
                               position: 'absolute', left: 0, top: 0, bottom: 0,
                               width: `${(a.secs / maxArtistSecs) * 100}%`,
@@ -234,15 +318,15 @@ export default function DashboardView({ onAddMusic }) {
                               transition: 'width 0.4s',
                             }} />
                           </div>
-                          <span style={{ fontFamily: 'var(--f-mono)', fontSize: 11, color: 'var(--ink-3)', width: 36, textAlign: 'right' }}>
+                          <span style={{ ...NUM, width: 56 }}>
                             {fmtDur(a.secs)}
                           </span>
                         </div>
                       )}
-                      <span style={{ fontFamily: 'var(--f-mono)', fontSize: isMobile ? 11 : 10, color: isMobile ? 'var(--ink-3)' : 'var(--ink-4)', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        {isMobile ? fmtDur(a.secs) : `${a.count} ${a.count === 1 ? 'track' : 'tracks'}`}
+                      <span style={{ ...NUM, fontSize: isMobile ? 11 : 10, color: isMobile ? 'var(--ink-3)' : 'var(--ink-4)', whiteSpace: 'nowrap' }}>
+                        {isMobile ? fmtDur(a.secs) : `${formatCount(a.count)} ${a.count === 1 ? 'track' : 'tracks'}`}
                       </span>
-                    </div>
+                    </Link>
                   ))}
                 </div>
               </div>
@@ -254,81 +338,37 @@ export default function DashboardView({ onAddMusic }) {
                 <div className="panel">
                   <div className="panel-hd"><span className="title">By Format</span>
                     <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: 'var(--ink-4)' }}>
-                      {fmtKeys.length} formats in use
+                      {fmtCount} format{fmtCount !== 1 ? 's' : ''} in use
                     </span>
                   </div>
-                  <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    {/* Stacked bar — desktop only */}
-                    {!isMobile && (
-                      <div style={{ display: 'flex', height: 12, borderRadius: 0, overflow: 'hidden', border: '1px solid var(--line)' }}>
-                        {fmtKeys.map(fmt => (
-                          <div key={fmt} style={{
-                            flex: byFmt[fmt]?.count,
-                            background: FMT_COLOR[fmt] || 'var(--ink-4)',
-                          }} title={`${fmt}: ${byFmt[fmt]?.count}`} />
-                        ))}
-                      </div>
-                    )}
-                    {/* Legend */}
-                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                      {fmtKeys.map(fmt => (
-                        <span key={fmt} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, color: FMT_COLOR[fmt] || 'var(--ink-4)' }}>
-                          <span style={{ width: 8, height: 8, background: FMT_COLOR[fmt] || 'var(--ink-4)', display: 'inline-block' }} />
-                          {fmt}
-                        </span>
-                      ))}
-                    </div>
-                    {/* Table */}
-                    <div style={{ borderTop: '1px solid var(--line-soft)', paddingTop: 8 }}>
-                      {fmtKeys.map(fmt => {
-                        const f = byFmt[fmt]
-                        return (
-                          <div key={fmt} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', borderBottom: '1px solid var(--line-soft)' }}>
-                            <span style={{ width: 8, height: 8, background: FMT_COLOR[fmt] || 'var(--ink-4)', flexShrink: 0 }} />
-                            <span style={{ fontFamily: 'var(--f-mono)', fontSize: 11, fontWeight: 700, color: FMT_COLOR[fmt] || 'var(--ink-3)', width: 36 }}>{fmt}</span>
-                            <span style={{ fontSize: 11, color: 'var(--ink-3)', flex: 1 }}>{f.count} tracks</span>
-                            <span style={{ fontFamily: 'var(--f-mono)', fontSize: 11, color: 'var(--ink-4)' }}>{fmtDur(f.secs)}</span>
-                            {f.bytes > 0 && <span style={{ fontFamily: 'var(--f-mono)', fontSize: 11, color: 'var(--ink-4)', width: 52, textAlign: 'right' }}>{fmtBytes(f.bytes)}</span>}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
+                  <FormatShare formats={stats.formats} />
                 </div>
 
-                {/* Genres */}
+                {/* Genres: each opens the Grid filtered to it */}
                 <div className="panel">
-                  <div className="panel-hd"><span className="title">Genres</span></div>
-                  <div style={{ padding: '12px 14px', display: 'flex', gap: 14, alignItems: 'center' }}>
-                    {!isMobile && (
-                      <PieChart
-                        slices={[
-                          ...stats.topGenres.map(({ count }, i) => ({ value: count, color: GENRE_COLORS[i] })),
-                          ...(otherGenreTracks > 0 ? [{ value: otherGenreTracks, color: 'var(--bg-3)' }] : []),
-                        ]}
-                      />
-                    )}
-                    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 5 }}>
-                      {stats.topGenres.map(({ genre: name, count }, i) => (
-                        <div key={name} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ width: 8, height: 8, background: GENRE_COLORS[i], flexShrink: 0 }} />
-                          <span style={{ fontSize: 11, color: 'var(--ink-2)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
-                          <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: 'var(--ink-4)', textAlign: 'right' }}>
-                            {count} · {Math.round(count / stats.tracks * 100)}%
-                          </span>
-                        </div>
-                      ))}
-                      {otherGenreTracks > 0 && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ width: 8, height: 8, background: 'var(--bg-3)', flexShrink: 0 }} />
-                          <span style={{ fontSize: 11, color: 'var(--ink-4)', flex: 1 }}>Other</span>
-                          <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: 'var(--ink-4)' }}>
-                            {otherGenreTracks} · {Math.round(otherGenreTracks / stats.tracks * 100)}%
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                  <div className="panel-hd"><span className="title">Genres</span>
+                    <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: 'var(--ink-4)' }}>Tracks</span>
                   </div>
+                  <ul style={{ listStyle: 'none', margin: 0, padding: '8px 14px' }}>
+                    {stats.topGenres.map(({ genre: name, count }, i) => (
+                      <li key={name}>
+                        <Link to={genreLink(name)} className="plain dash-row" style={LIST_ROW}>
+                          <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: GENRE_COLORS[i] }} />
+                          <span style={{ color: 'var(--ink-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
+                          <span style={NUM}>{formatCount(count)}</span>
+                          <span style={NUM}>{sharePercent(count, stats.tracks)}</span>
+                        </Link>
+                      </li>
+                    ))}
+                    {otherGenreTracks > 0 && (
+                      <li style={LIST_ROW}>
+                        <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--bg-3)' }} />
+                        <span style={{ color: 'var(--ink-4)' }}>Other</span>
+                        <span style={NUM}>{formatCount(otherGenreTracks)}</span>
+                        <span style={NUM}>{sharePercent(otherGenreTracks, stats.tracks)}</span>
+                      </li>
+                    )}
+                  </ul>
                 </div>
 
               </div>
@@ -358,7 +398,7 @@ export default function DashboardView({ onAddMusic }) {
                           {t.albumartist || t.artist}
                         </div>
                         <div style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: 'var(--ink-4)', marginTop: 2 }}>
-                          {year}{year ? ' · ' : ''}{fmtAge(t.file_birthtime || t.scanned_at)}
+                          {year}{year ? ' · ' : ''}{fmtAge(t.first_seen)}
                         </div>
                       </div>
                     </Link>
@@ -376,34 +416,31 @@ export default function DashboardView({ onAddMusic }) {
                   <span style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: 'var(--ink-4)' }}>Album release years</span>
                 </div>
                 <div style={{ padding: '16px 14px' }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, height: 80 }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: isMobile ? 4 : 10, height: 80 }}>
                     {stats.decades.map(({ decade, count }) => (
-                      <div key={decade} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, height: '100%', justifyContent: 'flex-end' }}>
-                        <span style={{ fontFamily: 'var(--f-mono)', fontSize: 9, color: 'var(--ink-4)' }}>{count}</span>
+                      <Link key={decade} to={decadeLink(decade)} className="plain dash-row"
+                        aria-label={`${decade}s: ${formatCount(count)} tracks. Open in Grid`}
+                        style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, height: '100%', justifyContent: 'flex-end' }}>
+                        <span style={{ ...NUM, fontSize: 9, color: 'var(--ink-4)', textAlign: 'center' }}>{formatCount(count)}</span>
                         <div style={{
                           width: '100%',
-                          height: `${(count / maxDecadeCount) * 64}px`,
+                          height: `${(count / maxDecadeCount) * 56}px`,
+                          minHeight: 2,
+                          borderRadius: '4px 4px 0 0',
                           background: 'var(--green)',
                           opacity: 0.7 + (count / maxDecadeCount) * 0.3,
                         }} />
                         <span style={{ fontFamily: 'var(--f-mono)', fontSize: 9, color: 'var(--ink-3)' }}>{decade}s</span>
-                      </div>
+                      </Link>
                     ))}
                   </div>
                 </div>
               </div>
 
-              {/* Health lives on its own page; this links there */}
+              {/* Health lives on its own page; this sums it up and links there */}
               <div className="panel">
-                <div className="panel-hd">
-                  <span className="title">Library Health</span>
-                  <Link to="/health" className="btn sm">Open Health</Link>
-                </div>
-                <div style={{ padding: '16px 14px', fontSize: 13, color: stats.unhealthyAlbumCount > 0 ? 'var(--yellow)' : 'var(--green)' }}>
-                  {stats.unhealthyAlbumCount > 0
-                    ? `${stats.unhealthyAlbumCount} album${stats.unhealthyAlbumCount !== 1 ? 's' : ''} need attention`
-                    : 'All albums pass every mandatory check'}
-                </div>
+                <div className="panel-hd"><span className="title">Library Health</span></div>
+                <HealthCard health={health} healthError={healthError} />
               </div>
 
             </div>

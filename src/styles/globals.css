@@ -282,3 +282,6 @@ table th { padding: 3px 10px; font-size: 12px; }
 
 /* Keep the disclosure triangle on a <summary> styled as a label */
 summary.label { display: list-item; }
+
+/* Dashboard list rows that link somewhere */
+a.dash-row:hover { background: var(--bg-2); }

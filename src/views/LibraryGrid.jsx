@@ -56,7 +56,7 @@ const LibraryGrid = ({ onAddMusic }) => {
     more: sections.more,
   }
 
-  // Filters, search and sort: remembered between visits; a link's ?empty= wins.
+  // Filters, search and sort: remembered between visits; a link's ?where= or ?empty= wins.
   const [filters, setFilters] = React.useState(() => filtersFromSearch(location.search) ?? loadFilters(localStorage))
   React.useEffect(() => {
     const fromLink = filtersFromSearch(location.search)

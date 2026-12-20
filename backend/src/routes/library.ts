@@ -3,7 +3,7 @@
 import type { FastifyPluginAsync } from 'fastify'
 import path from 'path'
 import { configReadError, type Config } from '../config.js'
-import { getAllTracks, getUnhealthyAlbums, getTrackByPath, queryTracks, libraryValues, getLibraryStats, getUnhealthyAlbumTracks, getTrackAlbums, getHealthSummary, CONDITION_OPS, type TrackCondition } from '../db.js'
+import { getAllTracks, getUnhealthyAlbums, getTrackByPath, queryTracks, libraryValues, getLibraryStats, getUnhealthyAlbumTracks, getTrackAlbums, getHealthSummary, getHealthIssueAlbums, CONDITION_OPS, type TrackCondition } from '../db.js'
 import { deleteLibraryFiles } from '../libraryDelete.js'
 import { libraryArtists, artistAlbums, albumTracks, artistFiles, searchTree } from '../libraryTree.js'
 import { auditTags } from '../pipeline/tagAudit.js'
@@ -206,8 +206,14 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   })
 
   // The headline health numbers: share of tracks passing every check, and
-  // albums with issues (the Health badge)
-  app.get('/api/library/health-summary', async () => getHealthSummary(deps.db(), healthPolicy(await deps.config())))
+  // albums with issues (the Health badge). issues=1 adds the albums per issue.
+  app.get<{ Querystring: { issues?: '1' } }>('/api/library/health-summary', {
+    schema: { querystring: object({ issues: { type: 'string', const: '1' } }) },
+  }, async req => {
+    const policy = healthPolicy(await deps.config())
+    const summary = getHealthSummary(deps.db(), policy)
+    return req.query.issues ? { ...summary, issues: getHealthIssueAlbums(deps.db(), policy) } : summary
+  })
 
   // The checks the health policy can turn on: art types, integrity and album checks
   app.get('/api/library/health-checks', async () => healthCheckDefinitions())

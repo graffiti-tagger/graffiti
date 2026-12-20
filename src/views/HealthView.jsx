@@ -1,5 +1,5 @@
 import React from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar } from '../components/shell.jsx'
 import FixDialog from '../components/FixDialog.jsx'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
@@ -16,6 +16,7 @@ import { TAG_BY_KEY, useTagSchemaVersion } from '../data/tags.js'
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
 import {
   fetchHealthSummary, fetchAlbumIssues, fetchTrackHits, spectrogramUrl, issueLabel, issueTotals, albumsWithIssue, mapLimit,
+  albumsWorstFirst, albumsByIssue, loadGroupBy, saveGroupBy, healthLinkState,
 } from '../data/health.js'
 import { ignoredTagCount } from './healthPolicy.js'
 
@@ -255,7 +256,9 @@ function AlbumList({ albums, issuesByAlbum, isMobile, running, onOpen, onFix }) 
     )
   }
   return (
-    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, tableLayout: 'fixed' }}>
+      {/* Fixed widths, so the tables of the issue sections line up */}
+      <colgroup><col style={{ width: '38%' }} /><col /><col style={{ width: 70 }} /><col style={{ width: 120 }} /></colgroup>
       <thead>
         <tr style={{ textAlign: 'left', color: 'var(--ink-3)', fontSize: 11 }}>
           <th scope="col" style={{ padding: '8px 12px', fontWeight: 600 }}>Album</th>
@@ -288,6 +291,40 @@ function AlbumList({ albums, issuesByAlbum, isMobile, running, onOpen, onFix }) 
   )
 }
 
+// Group the album list by album (one row each, worst first) or by issue type
+// (a section per issue; an album with several issues is in each)
+function GroupByToggle({ value, onChange }) {
+  const option = (v, text) => (
+    <button type="button" className="btn sm" aria-pressed={value === v} onClick={() => onChange(v)}
+      style={value === v ? { background: 'var(--ink)', color: 'var(--bg-0)', borderColor: 'var(--ink)' } : undefined}>{text}</button>
+  )
+  return (
+    <span role="group" aria-label="Group albums" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <span style={{ color: 'var(--ink-3)' }}>Group by</span>
+      {option('album', 'Album')}
+      {option('type', 'Issue type')}
+    </span>
+  )
+}
+
+function IssueSections({ sections, counting, ...listProps }) {
+  if (sections.length === 0) {
+    return <div style={{ padding: 14, fontSize: 12, color: 'var(--ink-4)' }}>{counting ? 'Counting issues…' : 'No albums with this issue.'}</div>
+  }
+  return sections.map(s => (
+    <section key={s.key} aria-labelledby={`issue-section-${s.key}`}>
+      <h3 id={`issue-section-${s.key}`} style={{
+        margin: 0, padding: '10px 14px', display: 'flex', justifyContent: 'space-between', gap: 12,
+        fontSize: 13, fontWeight: 700, background: 'var(--bg-2)', borderTop: '1.5px solid var(--line)', borderBottom: '1px solid var(--line-soft)',
+      }}>
+        <span>{label(s)}</span>
+        <span className="mono" style={{ fontWeight: 400, fontSize: 12, color: 'var(--ink-3)' }}>{s.albums.length} album{s.albums.length !== 1 ? 's' : ''}</span>
+      </h3>
+      <AlbumList albums={s.albums} {...listProps} />
+    </section>
+  ))
+}
+
 // New warnings and errors in the event log; the log lives under Settings
 function EventsLink({ isMobile }) {
   const tone = useEventMarker()
@@ -312,7 +349,16 @@ export default function HealthView({ onAddMusic }) {
   const [issuesByAlbum, setIssuesByAlbum] = React.useState(() => new Map())
   const [counting, setCounting] = React.useState(false)
   const [tagSettings, setTagSettings] = React.useState(null)
-  const [pick, setPick] = React.useState(null)
+  const location = useLocation()
+  // ?issue= picks an issue and ?group= the grouping (Dashboard links); the
+  // grouping is otherwise the one last chosen here
+  const [pick, setPickState] = React.useState(() => healthLinkState(location.search).issue)
+  const [groupBy, setGroupByState] = React.useState(() => healthLinkState(location.search).group ?? loadGroupBy(localStorage))
+  React.useEffect(() => {
+    const link = healthLinkState(location.search)
+    setPickState(link.issue)
+    if (link.group) setGroupByState(link.group)
+  }, [location.search])
   const [openKey, setOpenKey] = React.useState(null)
   const [fixAlbum, setFixAlbum] = React.useState(null)
   const [refetchAlbum, setRefetchAlbum] = React.useState(null)
@@ -320,6 +366,21 @@ export default function HealthView({ onAddMusic }) {
   const [rgRunning, setRgRunning] = React.useState(() => new Set())
   const navigate = useNavigate()
   const loadId = React.useRef(0)
+
+  // The picked issue is kept in the URL, so Back and shared links keep it
+  const setPick = key => {
+    setPickState(key)
+    const p = new URLSearchParams(location.search)
+    if (key) p.set('issue', key)
+    else p.delete('issue')
+    navigate({ search: p.toString() ? `?${p}` : '' }, { replace: true })
+  }
+  const setGroupBy = value => {
+    setGroupByState(value)
+    saveGroupBy(localStorage, value)
+    const p = new URLSearchParams(location.search)
+    if (p.has('group')) { p.delete('group'); navigate({ search: p.toString() ? `?${p}` : '' }, { replace: true }) }
+  }
 
   const load = React.useCallback(async () => {
     const id = ++loadId.current
@@ -352,7 +413,9 @@ export default function HealthView({ onAddMusic }) {
   const mandatory = tagSettings && Object.entries(tagSettings).filter(([, v]) => v === 'mandatory').map(([k]) => k)
   const ignoredCount = tagSettings && ignoredTagCount(tagSettings)
   const totals = issueTotals(issuesByAlbum)
-  const albums = summary ? albumsWithIssue(summary.albums, issuesByAlbum, pick) : []
+  const worstFirst = summary ? albumsWorstFirst(summary.albums, issuesByAlbum) : []
+  const albums = albumsWithIssue(worstFirst, issuesByAlbum, pick)
+  const sections = groupBy === 'type' ? albumsByIssue(worstFirst, issuesByAlbum, totals, pick) : null
   const openAlbum = summary?.albums.find(a => a.key === openKey) ?? null
   // Refetch only takes albums with an issue a MusicBrainz lookup fills
   const refetchable = summary ? summary.albums.filter(a => musicBrainzCanFix(issuesByAlbum.get(a.key))) : []
@@ -377,19 +440,22 @@ export default function HealthView({ onAddMusic }) {
   }
   const pad = isMobile ? 14 : 28
 
+  const listProps = { issuesByAlbum, isMobile, running: rgRunning, onOpen: a => setOpenKey(a.key), onFix: fixAlbumNow }
   const albumsPanel = summary && (
     <div className="panel" style={{ minWidth: 0 }}>
-      <div className="panel-hd">
+      <div className="panel-hd" style={{ flexWrap: 'wrap', gap: 8 }}>
         <span className="title">Albums with issues</span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--ink-4)' }}>
-          {pick ? `${label({ key: pick, label: totals.find(t => t.key === pick)?.label })}: ${albums.length}` : `${summary.albumsWithIssues}`}
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--ink-4)', flexWrap: 'wrap' }}>
+          {pick ? `${label({ key: pick, label: totals.find(t => t.key === pick)?.label })}: ${albums.length}` : `${summary.albumsWithIssues} album${summary.albumsWithIssues !== 1 ? 's' : ''}`}
           {pick && <button type="button" className="btn ghost sm" onClick={() => setPick(null)}>Show all</button>}
+          <GroupByToggle value={groupBy} onChange={setGroupBy} />
         </span>
       </div>
       {summary.albums.length === 0
         ? <div style={{ padding: 14, fontSize: 12, color: 'var(--green)' }}>Every album passes.</div>
-        : <AlbumList albums={albums} issuesByAlbum={issuesByAlbum} isMobile={isMobile} running={rgRunning}
-            onOpen={a => setOpenKey(a.key)} onFix={fixAlbumNow} />}
+        : sections
+          ? <IssueSections sections={sections} counting={counting} {...listProps} />
+          : <AlbumList albums={albums} {...listProps} />}
     </div>
   )
 

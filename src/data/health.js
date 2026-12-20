@@ -108,3 +108,46 @@ export async function mapLimit(items, limit, fn) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
   return out
 }
+
+/**
+ * Albums worst first: lowest health score, then most issues, else in the
+ * order given. Albums not scored yet go last.
+ */
+export function albumsWorstFirst(albums, issuesByAlbum) {
+  const score = a => (typeof a.score === 'number' ? a.score : Infinity)
+  const count = a => issuesByAlbum.get(a.key)?.length ?? 0
+  return albums.map((a, i) => ({ a, i }))
+    .sort((x, y) => score(x.a) - score(y.a) || count(y.a) - count(x.a) || x.i - y.i)
+    .map(x => x.a)
+}
+
+/**
+ * One section per issue, in the order of totals (issueTotals), each with the
+ * albums that have it, in the order given. An album with several issues is in
+ * each of their sections. With pick, only that issue's section.
+ */
+export function albumsByIssue(albums, issuesByAlbum, totals, pick = null) {
+  return totals
+    .filter(t => !pick || t.key === pick)
+    .map(t => ({ key: t.key, label: t.label, albums: albumsWithIssue(albums, issuesByAlbum, t.key) }))
+}
+
+export const GROUP_BY = ['album', 'type']
+const GROUP_STORE = 'gt:health:groupBy'
+
+/** How the album list is grouped: 'album' (default) or 'type', as last chosen. */
+export function loadGroupBy(storage) {
+  const saved = storage.getItem(GROUP_STORE)
+  return GROUP_BY.includes(saved) ? saved : 'album'
+}
+
+export function saveGroupBy(storage, value) {
+  if (GROUP_BY.includes(value)) storage.setItem(GROUP_STORE, value)
+}
+
+/** What a link asks for: ?issue=cover_art picks an issue, ?group=album|type the grouping. */
+export function healthLinkState(search) {
+  const p = new URLSearchParams(search)
+  const group = p.get('group')
+  return { issue: p.get('issue') || null, group: GROUP_BY.includes(group) ? group : null }
+}

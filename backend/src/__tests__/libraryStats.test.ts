@@ -55,13 +55,13 @@ function oracle(tracks: ApiRow[]): Omit<LibraryStats, 'libraryPath'> {
   const albumMap: Record<string, ApiRow> = {}
   tracks.forEach(t => {
     const key = `${t.albumartist || t.artist}__${t.album}`
-    const bt = t.file_birthtime || 0
-    if (!albumMap[key] || bt < albumMap[key]._birthtime) albumMap[key] = { ...t, _birthtime: bt }
+    const seen = t.first_seen || 0
+    if (!albumMap[key] || seen < albumMap[key]._seen) albumMap[key] = { ...t, _seen: seen }
   })
   const recentAlbums = Object.values(albumMap)
-    .sort((a, b) => (b._birthtime || 0) - (a._birthtime || 0))
+    .sort((a, b) => (b._seen || 0) - (a._seen || 0))
     .slice(0, 6)
-    .map(t => ({ path: t.path, albumartist: t.albumartist || t.artist, album: t.album, date: t.date, file_birthtime: t.file_birthtime, scanned_at: t.scanned_at }))
+    .map(t => ({ path: t.path, albumartist: t.albumartist || t.artist, album: t.album, date: t.date, first_seen: t.first_seen }))
   const seen = new Set()
   const artPaths: string[] = []
   for (const tr of tracks) {
@@ -111,6 +111,7 @@ function seedMixed(db: Db, size = 400, blanks = true) {
       duration: pick(durations), date: pick(dates), genre: pick(genres),
       file_size: pick([null, 0, 1000, 123_456_789]),
       file_birthtime: pick([null, 0, 100, 200, 200, 300]),
+      first_seen: pick([null, 100, 200, 200, 300, 400]),
       health_score: pick([null, 100, 100, 99, 50, 0, 75]),
     }))
   }

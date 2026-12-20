@@ -136,7 +136,8 @@ const SCHEMA_SQL = `
     album_gain       TEXT,
     grid_text        TEXT,
     grid_fold        TEXT,
-    integrity_json   TEXT
+    integrity_json   TEXT,
+    first_seen       INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_tracks_albumartist ON tracks (albumartist COLLATE NOCASE);
   CREATE INDEX IF NOT EXISTS idx_tracks_album       ON tracks (album COLLATE NOCASE);

@@ -13,6 +13,16 @@ import { isSupportedAudio } from './audioFormats.js'
 import { CancelledError, currentSignal, isCancelled } from './cancel.js'
 
 
+
+/**
+ * When a track is first seen: the file's birth time where the filesystem
+ * gives one (never later than now), else now. upsertTrack only uses it for a
+ * new row, so writes and rescans don't change it.
+ */
+export function firstSeenOf(stat: { birthtimeMs: number }, nowMs = Date.now()): number {
+  return Math.floor(Math.min(stat.birthtimeMs > 0 ? stat.birthtimeMs : nowMs, nowMs) / 1000)
+}
+
 export interface ScanResult {
   scanned: number
   added: number
@@ -188,6 +198,7 @@ export async function rescanFile(filePath: string, driver: ITagDriver): Promise<
     file_size:      stat.size,
     file_mtime:     mtime,
     file_birthtime: Math.floor((stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs) / 1000),
+    first_seen:     firstSeenOf(stat),
     title:          firstStr(tags, 'title'),
     artist:         firstStr(tags, 'artist'),
     albumartist:    firstStr(tags, 'albumartist'),
@@ -356,6 +367,7 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
           file_size:      stat.size,
           file_mtime:     mtime,
           file_birthtime: Math.floor((stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs) / 1000),
+          first_seen:     firstSeenOf(stat),
           title:          firstStr(tags, 'title'),
           artist:         firstStr(tags, 'artist'),
           albumartist:    firstStr(tags, 'albumartist'),

@@ -5,7 +5,7 @@ import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from
 import { formatKeysOf, getMappingRows, keyTablesFromRows, mergedInto } from './tagMappings.js'
 import { ensureEventTable } from './eventLog.js'
 import { withProbe, type ProbeId, type ProbeRecord } from './pipeline/integrityChecks.js'
-import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumCheckFailsSql, albumGainOf, albumHasIssuesSql, issueLabel, storedTrackHealth, type HealthPolicy, type IssueKind } from './pipeline/health.js'
+import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumCheckFailsSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthPolicy, type IssueKind } from './pipeline/health.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -118,6 +118,9 @@ function migrate(db: Database.Database): void {
   try { db.exec(`ALTER TABLE tracks ADD COLUMN grid_fold TEXT`) } catch { /* already exists */ }
   // Integrity probe results, a JSON object by probe (see pipeline/integrityChecks.ts)
   try { db.exec(`ALTER TABLE tracks ADD COLUMN integrity_json TEXT`) } catch { /* already exists */ }
+  // When Graffiti first saw the track; never changed by writes or rescans
+  try { db.exec(`ALTER TABLE tracks ADD COLUMN first_seen INTEGER`) } catch { /* already exists */ }
+  fillFirstSeen(db)
   fillGridColumns(db)
   rereadTagsOnce(db)
 }
@@ -174,6 +177,8 @@ export interface TrackRow {
   grid_fold?: string | null
   /** Integrity probe results by probe, each with the size and mtime it was taken at. */
   integrity_json?: string | null
+  /** Unix seconds when Graffiti first saw the track. Set on insert (now when not given), then never changed. */
+  first_seen?: number | null
 }
 
 /** Writes a track's row. integrity_json left out (or null) keeps the stored probe results. */
@@ -185,11 +190,12 @@ export function upsertTrack(
     INSERT INTO tracks
       (path, format, file_size, file_mtime, file_birthtime, title, artist, albumartist,
        album, tracknumber, discnumber, date, genre, duration, tags_json,
-       health_score, has_cover_art, picture_types, has_folder_cover, album_gain, grid_text, grid_fold, integrity_json)
+       health_score, has_cover_art, picture_types, has_folder_cover, album_gain, grid_text, grid_fold, integrity_json, first_seen)
     VALUES
       (@path, @format, @file_size, @file_mtime, @file_birthtime, @title, @artist, @albumartist,
        @album, @tracknumber, @discnumber, @date, @genre, @duration, @tags_json,
-       @health_score, @has_cover_art, @picture_types, @has_folder_cover, @album_gain, @grid_text, @grid_fold, @integrity_json)
+       @health_score, @has_cover_art, @picture_types, @has_folder_cover, @album_gain, @grid_text, @grid_fold, @integrity_json,
+       COALESCE(@first_seen, unixepoch()))
     ON CONFLICT(path) DO UPDATE SET
       format         = excluded.format,
       file_size      = excluded.file_size,
@@ -213,8 +219,9 @@ export function upsertTrack(
       grid_text      = excluded.grid_text,
       grid_fold      = excluded.grid_fold,
       integrity_json = COALESCE(excluded.integrity_json, tracks.integrity_json),
+      first_seen     = COALESCE(tracks.first_seen, excluded.first_seen),
       scanned_at     = unixepoch()
-  `).run({ picture_types: null, has_folder_cover: null, integrity_json: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track) })
+  `).run({ picture_types: null, has_folder_cover: null, integrity_json: null, first_seen: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track) })
   listFileTags(db, track.tags_json)
 }
 
@@ -834,6 +841,7 @@ export function trackToApiRow(row: TrackRow): Record<string, unknown> {
     file_size:      row.file_size ?? 0,
     file_birthtime: row.file_birthtime ?? null,
     scanned_at:     row.scanned_at,
+    first_seen:     row.first_seen ?? null,
     title:       row.title ?? '',
     artist:      row.artist ?? '',
     albumartist: row.albumartist ?? '',
@@ -940,6 +948,29 @@ function fillAlbumGain(db: Database.Database): void {
   const rows = db.prepare('SELECT id, tags_json FROM tracks').all() as Array<{ id: number; tags_json: string }>
   const update = db.prepare('UPDATE tracks SET album_gain = ? WHERE id = ?')
   db.transaction(() => { for (const row of rows) update.run(albumGainOfJson(row.tags_json), row.id) })()
+}
+
+/**
+ * Fills first_seen for tracks indexed before it existed, from the earliest
+ * time known for each: its birth time, its last scan, or the first event
+ * logged about its path (a promote, a tag write). Never the modified time.
+ */
+function fillFirstSeen(db: Database.Database): void {
+  if (!db.prepare('SELECT 1 FROM tracks WHERE first_seen IS NULL LIMIT 1').get()) return
+  db.transaction(() => {
+    // The first event per path, looked up by key (the events table has no path index)
+    db.exec(`
+      DROP TABLE IF EXISTS temp.first_events;
+      CREATE TEMP TABLE first_events (path TEXT PRIMARY KEY, ts INTEGER);
+      INSERT INTO first_events SELECT path, MIN(ts) / 1000 FROM events WHERE path IS NOT NULL GROUP BY path;
+      UPDATE tracks SET first_seen = MIN(
+        COALESCE(NULLIF(file_birthtime, 0), scanned_at, unixepoch()),
+        COALESCE(scanned_at, unixepoch()),
+        COALESCE((SELECT ts FROM first_events WHERE first_events.path = tracks.path), unixepoch())
+      )
+      WHERE first_seen IS NULL;
+      DROP TABLE temp.first_events;`)
+  })()
 }
 
 /** Writes grid_text and grid_fold for tracks indexed before they existed. */
@@ -1213,8 +1244,8 @@ export interface LibraryStats {
   topGenres: Array<{ genre: string; count: number }>
   /** Tracks per decade, from years after 1900. */
   decades: Array<{ decade: number; count: number }>
-  /** Six albums whose earliest file is newest; the fields are of that file. */
-  recentAlbums: Array<{ path: string; albumartist: string; album: string; date: string; file_birthtime: number | null; scanned_at: number }>
+  /** Six albums Graffiti saw most recently (first_seen of the album's first track seen); the fields are of that track. */
+  recentAlbums: Array<{ path: string; albumartist: string; album: string; date: string; first_seen: number | null }>
   /** The first FLAC or MP3 track of up to ten albums, for background art. */
   artPaths: string[]
   unhealthyAlbumCount: number
@@ -1228,7 +1259,7 @@ export interface LibraryStats {
 const STATS_TABLE = `
   CREATE TEMP TABLE library_stats (
     pos INTEGER PRIMARY KEY, path TEXT, fmt TEXT, who TEXT, album TEXT, secs INTEGER, bytes INTEGER,
-    genre TEXT, date TEXT, file_birthtime INTEGER, scanned_at INTEGER, health_score INTEGER,
+    genre TEXT, date TEXT, first_seen INTEGER, health_score INTEGER,
     album_tag TEXT, album_gain TEXT
   );
   INSERT INTO library_stats
@@ -1244,7 +1275,7 @@ const STATS_TABLE = `
       ELSE CAST(duration AS INTEGER) * 60
     END,
     COALESCE(file_size, 0), COALESCE(genre, ''), COALESCE(date, ''),
-    file_birthtime, scanned_at, health_score, album, album_gain
+    first_seen, health_score, album, album_gain
   FROM tracks;
   CREATE INDEX temp.library_stats_album ON library_stats (who, album, pos);`
 
@@ -1293,15 +1324,15 @@ function libraryStats(db: Database.Database, libraryPath: string, policy: Health
     SELECT CAST(date AS INTEGER) / 10 * 10 AS decade, COUNT(*) AS count
     FROM library_stats WHERE CAST(date AS INTEGER) > 1900 GROUP BY decade ORDER BY decade`)
 
-  // Each album's earliest file (the first in library order on a tie), newest first
+  // Each album's first track seen (the first in library order on a tie), newest first
   const recentAlbums = all<LibraryStats['recentAlbums'][number]>(`
-    SELECT r.path, r.who AS albumartist, r.album, r.date, r.file_birthtime, r.scanned_at FROM (
+    SELECT r.path, r.who AS albumartist, r.album, r.date, r.first_seen FROM (
       SELECT who, album, MIN(pos) AS first FROM library_stats GROUP BY who, album
     ) AS a JOIN library_stats AS r ON r.pos = (
       SELECT pos FROM library_stats AS f WHERE f.who = a.who AND f.album = a.album
-      ORDER BY COALESCE(f.file_birthtime, 0), f.pos LIMIT 1
+      ORDER BY COALESCE(f.first_seen, 0), f.pos LIMIT 1
     )
-    ORDER BY COALESCE(r.file_birthtime, 0) DESC, a.first LIMIT 6`)
+    ORDER BY COALESCE(r.first_seen, 0) DESC, a.first LIMIT 6`)
 
   const artPaths = all<{ path: string }>(`
     SELECT f.path FROM (
@@ -1377,6 +1408,46 @@ export function getHealthSummary(db: Database.Database, policy: HealthPolicy): H
   `).get() as Omit<HealthSummary, 'passingPercent'>
   const passingPercent = row.checked ? Math.round(row.passing / row.checked * 1000) / 10 : null
   return { ...row, passingPercent }
+}
+
+export interface IssueAlbums {
+  key: string
+  kind: IssueKind
+  /** As issueLabel gives it; tags have none (the UI names them). */
+  label?: string
+  /** Albums with this issue. */
+  albums: number
+  /** Tracks with it, summed over those albums. */
+  tracks: number
+}
+
+/**
+ * Per issue, the albums with issues that have it: the Health page's
+ * per-album breakdown (health-issues on each album's tracks), added up.
+ * Most albums first, then most tracks.
+ */
+export function getHealthIssueAlbums(db: Database.Database, policy: HealthPolicy): IssueAlbums[] {
+  const rows = db.prepare(`
+    SELECT t.*, ${ALBUM_ARTIST_SQL} AS group_artist, ${ALBUM_TITLE_SQL} AS group_album FROM tracks AS t
+    WHERE (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(policy)}))
+  `).all() as Array<TrackRow & { group_artist: string; group_album: string }>
+  const albums = new Map<string, TrackRow[]>()
+  for (const r of rows) {
+    const k = `${r.group_artist}\u0000${r.group_album}`
+    const list = albums.get(k)
+    if (list) list.push(r)
+    else albums.set(k, [r])
+  }
+  const totals = new Map<string, IssueAlbums>()
+  for (const tracks of albums.values()) {
+    for (const issue of healthIssues(tracks, policy).issues) {
+      const t = totals.get(issue.key) ?? { key: issue.key, kind: issue.kind, ...issueLabel(issue), albums: 0, tracks: 0 }
+      t.albums += 1
+      t.tracks += issue.missing
+      totals.set(issue.key, t)
+    }
+  }
+  return [...totals.values()].sort((a, b) => b.albums - a.albums || b.tracks - a.tracks)
 }
 
 /**

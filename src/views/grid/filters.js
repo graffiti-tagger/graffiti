@@ -86,11 +86,20 @@ export function saveFilters(storage, list) {
   storage.removeItem(OLD_EMPTY)
 }
 
-/** Filters a link asks for (?empty=genre,date), or null when it asks for none. */
+/**
+ * Filters a link asks for, or null when it asks for none: ?where= takes a
+ * JSON list like the one sent to the server, ?empty=genre,date adds "is
+ * empty" filters. Entries that aren't filters are dropped.
+ */
 export function filtersFromSearch(search) {
-  const empty = new URLSearchParams(search).get('empty')
-  if (!empty) return null
-  return empty.split(',').map(s => s.trim()).filter(Boolean).reduce((list, key) => addFilter(list, { key, op: 'empty' }), [])
+  const params = new URLSearchParams(search)
+  const where = params.get('where')
+  const empty = params.get('empty')
+  if (!where && !empty) return null
+  const listed = where ? parse(where) : []
+  let out = Array.isArray(listed) ? listed.reduce(addFilter, []) : []
+  for (const key of (empty ?? '').split(',').map(s => s.trim()).filter(Boolean)) out = addFilter(out, { key, op: 'empty' })
+  return out
 }
 
 /** The query string for GET /api/library/tracks. */
