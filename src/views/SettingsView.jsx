@@ -2,9 +2,11 @@ import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar, Marker } from '../components/shell.jsx'
 import { FileBrowser } from '../components/FileBrowser.jsx'
-import { PATH_PLACEHOLDER_TAGS, TAG_GROUPS, TAGS_BY_GROUP, useTagSchemaVersion, refreshTagSchema } from '../data/tags.js'
+import { PATH_PLACEHOLDER_TAGS, TAG_GROUPS, TAGS_BY_GROUP, TAG_BY_KEY, useTagSchemaVersion, refreshTagSchema } from '../data/tags.js'
 import TagName, { tagHintId } from '../components/TagName.jsx'
 import { isRenamed, renameRequest } from './tagLabels.js'
+import { canMergeFrom, hasMappedKeys } from './tagMapping.js'
+import SameTagDialog from '../components/SameTagDialog.jsx'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useEventMarker } from '../hooks/useEventMarker.js'
 import { previewPath } from './pathPreview.js'
@@ -399,6 +401,8 @@ const SettingsView = ({ onAddMusic }) => {
   const recheckTimer = React.useRef(null)
   const [recomputingHealth, setRecomputingHealth] = React.useState(false)
   const [removeIgnoredRunning, setRemoveIgnoredRunning] = React.useState(false)
+  // "Same tag as…": { from } to merge a tag, { reset } to undo
+  const [sameTag, setSameTag] = React.useState(null)
   const [removeIgnoredResult, setRemoveIgnoredResult] = React.useState(null)
   const [removeIgnoredJob, setRemoveIgnoredJob] = React.useState(null)
   const tagSettingsChanged = React.useRef(false)
@@ -745,6 +749,7 @@ const SettingsView = ({ onAddMusic }) => {
           {section === "tags" && (
             <div style={{ maxWidth: isMobile ? '100%' : 820 }}>
               <TagManagerPanel />
+              {sameTag && <SameTagDialog key={JSON.stringify(sameTag.reset ?? sameTag.from.key)} from={sameTag.from} reset={sameTag.reset} onClose={() => setSameTag(null)} />}
               <div style={{ padding: "10px 14px", marginBottom: 20, background: "color-mix(in oklch, var(--yellow) 8%, transparent)", borderLeft: "3px solid var(--yellow)", display: "flex", alignItems: "center", gap: 12 }}>
                 <span style={{ fontSize: 13, color: "var(--ink-2)", flex: 1 }}>
                   Define which tags are required for a healthy track. Ignored tags are excluded from health scoring and can be stripped from library files on demand.
@@ -783,6 +788,17 @@ const SettingsView = ({ onAddMusic }) => {
                       <span style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--ink-4)", marginLeft: 8, overflowWrap: "anywhere" }}>{tag.key}</span>
                       {tag.readOnly && (
                         <span style={{ fontSize: 10, color: "var(--ink-4)", marginLeft: 8, border: "1px solid var(--line)", padding: "1px 5px" }}>read-only</span>
+                      )}
+                      {tag.mergedInto ? (
+                        <>
+                          <span style={{ fontSize: 11, color: "var(--ink-3)", marginLeft: 8 }}>Merged into {TAG_BY_KEY[tag.mergedInto]?.label ?? tag.mergedInto}</span>
+                          <button type="button" className="text-btn" style={{ fontSize: 11, color: "var(--cyan)", marginLeft: 8 }} aria-label={`Unmerge ${tag.label}`} onClick={() => setSameTag({ reset: { mergedFrom: tag.key } })}>Unmerge</button>
+                        </>
+                      ) : canMergeFrom(tag) && tag.formatKeys && (
+                        <button type="button" className="text-btn" style={{ fontSize: 11, color: "var(--cyan)", marginLeft: 8 }} aria-label={`${tag.label}: same tag as…`} onClick={() => setSameTag({ from: tag })}>Same tag as…</button>
+                      )}
+                      {hasMappedKeys(tag) && (
+                        <button type="button" className="text-btn" style={{ fontSize: 11, color: "var(--cyan)", marginLeft: 8 }} aria-label={`Reset the names of ${tag.label} in files`} title="Names in files chosen in Settings; reset them to the built-in ones" onClick={() => setSameTag({ reset: { key: tag.key } })}>Reset names</button>
                       )}
                     </div>
                     <TagModeToggle

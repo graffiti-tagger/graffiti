@@ -24,7 +24,8 @@ const FILE_COLS = [
  */
 export function gridColumns() {
   return [
-    ...TAGS.filter(t => !t.readOnly && t.key !== "acoustid_fingerprint" && t.key !== "lyrics").map(t => ({
+    // A tag merged into another holds no values: its values show in that column
+    ...TAGS.filter(t => !t.readOnly && !t.mergedInto && t.key !== "acoustid_fingerprint" && t.key !== "lyrics").map(t => ({
       key: t.key,
       label: t.label,
       group: t.group,

@@ -63,3 +63,38 @@ test('tag schema routes refuse invalid input', async () => {
   assert.match(badRequest(await app.inject({ method: 'DELETE', url: '/api/tags/schema/definitions', payload: {} })), /key/)
   assert.match(badRequest(await app.inject({ method: 'PUT', url: '/api/tags/schema/vocabularies', payload: { vocabKey: 'moods', value: '' } })), /value must NOT have fewer than 1 characters/)
 })
+
+test('tag mappings: make a tag with its own FLAC name, preview, apply, reset', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const file = await flacFile(join(env.library, 'M', '01.flac'), { feeling: 'Calm' })
+  const app = await routeApp(tagRoutes)
+  const change = { kind: 'set', key: 'feel', keys: { vorbis: 'FEELING' } }
+  // A tag that doesn't exist needs a name
+  assert.match(badRequest(await app.inject({ method: 'POST', url: '/api/tags/mappings/preview', payload: { change } })), /give a name/)
+  const preview = (await app.inject({ method: 'POST', url: '/api/tags/mappings/preview', payload: { change, label: 'Feel' } })).json()
+  assert.deepEqual(preview.moves, [{ from: 'feeling', to: 'feel', files: 1 }])
+  assert.equal(JSON.parse(getTrackByPath(getDb(), file)!.tags_json).feeling, 'Calm')
+
+  const applied = await app.inject({ method: 'POST', url: '/api/tags/mappings', payload: { change, label: 'Feel', group: 'content' } })
+  assert.deepEqual(applied.json(), { tracks: 1 })
+  assert.equal(JSON.parse(getTrackByPath(getDb(), file)!.tags_json).feel, 'Calm')
+  const tag = getTagSchema(getDb()).tags.find(x => x.key === 'feel')
+  assert.equal(tag?.label, 'Feel')
+  assert.equal(tag?.storage?.[0].name, 'FEELING')
+  assert.equal((await readTags(file)).feel, 'Calm')
+  assert.match(badRequest(await app.inject({ method: 'DELETE', url: '/api/tags/schema/definitions', payload: { key: 'feel' } })), /reset them/)
+
+  const reset = await app.inject({ method: 'POST', url: '/api/tags/mappings', payload: { change: { kind: 'reset', key: 'feel' } } })
+  assert.deepEqual(reset.json(), { tracks: 1 })
+  assert.equal(JSON.parse(getTrackByPath(getDb(), file)!.tags_json).feeling, 'Calm')
+  assert.equal((await readTags(file)).feeling, 'Calm')
+})
+
+test('tag mapping routes refuse invalid input', async () => {
+  const app = await routeApp(tagRoutes)
+  const post = (payload: unknown) => app.inject({ method: 'POST', url: '/api/tags/mappings/preview', payload: payload as object })
+  assert.match(badRequest(await post({ change: { kind: 'set', key: 'mood', keys: { id3: 'TRCK' } } })), /TXXX/)
+  assert.match(badRequest(await post({ change: { kind: 'set', key: 'title', keys: { id3: 'TXXX:x' } } })), /keeps the names/)
+  assert.match(badRequest(await post({ change: { kind: 'reset' } })), /which tag/)
+  assert.equal((await post({ change: { kind: 'other' } })).statusCode, 400)
+})

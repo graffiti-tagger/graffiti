@@ -7,6 +7,7 @@ import { HttpError } from '../httpError.js'
 import type { TagMap } from '../drivers/index.js'
 import type { CoreDeps, TagIoDeps } from './types.js'
 import { object, pathString, requiredString, shortString, tagMap, MAX_TAG_KEY_LENGTH } from './schemas.js'
+import { applyMappingChange, mergeProposal, previewMappingChange, type MappingChange } from '../tagMappings.js'
 
 export type TagRouteDeps = CoreDeps & TagIoDeps
 
@@ -27,7 +28,66 @@ const definitionBody = object({
   notes: shortString,
 }, ['key', 'group'])
 
+// A change to the per-format keys ("Same tag as…"): set a tag's names, or
+// put a tag's names (or those a merge took from a tag) back to the built-in ones
+const formatName = { type: ['string', 'null'], maxLength: MAX_TAG_KEY_LENGTH } as const
+const mappingBody = object({
+  change: {
+    oneOf: [
+      object({
+        kind: { const: 'set' },
+        key: tagKey,
+        keys: { type: 'object', additionalProperties: false, properties: { vorbis: formatName, id3: formatName, mp4: formatName } },
+        mergedFrom: tagKey,
+      }, ['kind', 'key', 'keys']),
+      object({ kind: { const: 'reset' }, key: tagKey, mergedFrom: tagKey }, ['kind']),
+    ],
+  },
+  // For a new tag: its name and group
+  label: shortString,
+  group: requiredString,
+}, ['change'])
+
+type MappingBody = { change: MappingChange; label?: string; group?: string }
+
 export const tagRoutes: FastifyPluginAsync<TagRouteDeps> = async (app, deps) => {
+  /** Answers 400 for a change that can't be made. */
+  const mappingRoute = async (body: MappingBody, reply: { code: (n: number) => { send: (b: unknown) => unknown } }, run: () => unknown) => {
+    const { change, label } = body
+    if (change.kind === 'reset' && change.key === undefined && change.mergedFrom === undefined) {
+      return reply.code(400).send({ error: 'Say which tag to reset' })
+    }
+    if (change.kind === 'set' && !label && !getTagSchema(deps.db()).tags.some(t => t.key === change.key)) {
+      return reply.code(400).send({ error: `There is no tag "${change.key}"; give a name to make it` })
+    }
+    try { return await run() } catch (e) {
+      if (e instanceof TagSchemaError) return reply.code(400).send({ error: e.message })
+      throw e
+    }
+  }
+
+  // The names a merge of one tag into another would give it, per format
+  app.get<{ Querystring: { from: string; into: string } }>('/api/tags/mappings/proposal', {
+    schema: { querystring: object({ from: tagKey, into: tagKey }, ['from', 'into']) },
+  }, async req => ({ keys: mergeProposal(deps.db(), req.query.from, req.query.into) }))
+
+  // What a change would do to the library's tags; changes nothing
+  app.post<{ Body: MappingBody }>('/api/tags/mappings/preview', { schema: { body: mappingBody } }, async (req, reply) =>
+    mappingRoute(req.body, reply, () => previewMappingChange(deps.db(), req.body.change)))
+
+  // Makes the change. Files are not read or written: the library's stored
+  // tags move to the new keys, and the drivers use the new names from now on.
+  app.post<{ Body: MappingBody }>('/api/tags/mappings', { schema: { body: mappingBody } }, async (req, reply) =>
+    mappingRoute(req.body, reply, async () => {
+      const { change, label, group } = req.body
+      const { tracks } = applyMappingChange(deps.db(), change, { tagSettings: (await deps.config()).tagSettings, label, group })
+      deps.log.info('tags', change.kind === 'set'
+        ? (change.mergedFrom ? `Tag ${change.mergedFrom} merged into ${change.key}` : `Tag names per format saved: ${change.key}`)
+        : (change.mergedFrom ? `Tag ${change.mergedFrom} unmerged` : `Tag names per format reset: ${change.key}`),
+      { details: { change, tracks } })
+      return { tracks }
+    }))
+
   app.get('/api/tags/schema', async () => getTagSchema(deps.db()))
 
   app.put<{ Body: { key: string; label?: string | null; group: string; sortOrder?: number; coreField?: boolean; gridDefault?: boolean; readOnly?: boolean; placeholder?: string | null; notes?: string } }>(

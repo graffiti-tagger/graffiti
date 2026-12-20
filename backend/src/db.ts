@@ -2,6 +2,7 @@ import Database from 'better-sqlite3'
 import { logicalTagKey } from './tagKeys.js'
 import { customName } from './drivers/standardTags.js'
 import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from './tagNames.js'
+import { formatKeysOf, getMappingRows, keyTablesFromRows, mergedInto } from './tagMappings.js'
 import { ensureEventTable } from './eventLog.js'
 import fs from 'fs'
 import os from 'os'
@@ -216,7 +217,7 @@ const definedTagKeys = new WeakMap<Database.Database, Set<string>>()
  * editor's fields and the grid's columns, and can be set mandatory or
  * ignored. Existing definitions are left as they are.
  */
-function listFileTags(db: Database.Database, tagsJson: string): void {
+export function listFileTags(db: Database.Database, tagsJson: string): void {
   let tags: Record<string, unknown>
   try { tags = JSON.parse(tagsJson || '{}') } catch { return }
   let defined = definedTagKeys.get(db)
@@ -476,6 +477,12 @@ export interface TagDefinitionRecord {
   holds?: string
   /** For a tag under another name: the standard field that name stands for. */
   alternateOf?: string
+  /** Each format's name for the tag, for "Same tag as…" (see tagMappings.ts). */
+  formatKeys?: ReturnType<typeof formatKeysOf>
+  /** For a tag merged into another: that tag. */
+  mergedInto?: string
+  /** One of Graffiti's own tags (not found in files or added by the user). */
+  builtIn?: boolean
 }
 
 export interface TagGroupRecord {
@@ -498,7 +505,7 @@ const DEFAULT_TAG_GROUPS: TagGroupRecord[] = [
 ]
 
 // Display names come from DEFAULT_LABELS (tagNames.ts), or the user.
-const DEFAULT_TAG_DEFS: Omit<TagDefinitionRecord, 'sortOrder' | 'label' | 'defaultLabel' | 'storage' | 'holds' | 'alternateOf'>[] = [
+const DEFAULT_TAG_DEFS: Omit<TagDefinitionRecord, 'sortOrder' | 'label' | 'defaultLabel' | 'storage' | 'holds' | 'alternateOf' | 'formatKeys' | 'mergedInto' | 'builtIn'>[] = [
   { key: 'title', group: 'core', coreField: true, gridDefault: true, placeholder: '%title%' },
   { key: 'artist', group: 'core', coreField: true, gridDefault: true, placeholder: '%artist%' },
   { key: 'albumartist', group: 'core', coreField: true, gridDefault: true, placeholder: '%albumartist%', notes: 'Also written as ALBUM_ARTIST in some Vorbis tools.' },
@@ -699,6 +706,9 @@ export function getTagSchema(db: Database.Database): {
   const vocabRows = db
     .prepare('SELECT vocab_key AS vocabKey, value FROM tag_vocabularies ORDER BY vocab_key ASC, sort_order ASC, value ASC')
     .all() as Array<{ vocabKey: string; value: string }>
+  const mappings = getMappingRows(db)
+  const tables = keyTablesFromRows(mappings)
+  const merged = mergedInto(mappings)
   const tags: TagDefinitionRecord[] = tagRows.map(r => ({
     key: r.key,
     label: r.userLabel ?? defaultLabel(r.key),
@@ -710,9 +720,12 @@ export function getTagSchema(db: Database.Database): {
     ...(r.readOnly ? { readOnly: true } : {}),
     placeholder: r.placeholder,
     ...(r.notes ? { notes: r.notes } : {}),
-    storage: tagStorage(r.key),
+    storage: tagStorage(r.key, tables),
     ...(ID_HOLDS[r.key] ? { holds: ID_HOLDS[r.key] } : {}),
-    ...(alternateOf(r.key) ? { alternateOf: alternateOf(r.key) } : {}),
+    ...(alternateOf(r.key, tables) ? { alternateOf: alternateOf(r.key, tables) } : {}),
+    formatKeys: formatKeysOf(r.key, tables, mappings),
+    ...(merged.has(r.key) ? { mergedInto: merged.get(r.key) } : {}),
+    ...(DEFAULT_TAG_DEFS.some(t => t.key === r.key) ? { builtIn: true } : {}),
   }))
   const vocabularies: Record<string, string[]> = {}
   for (const v of vocabRows) {
@@ -797,6 +810,10 @@ export function upsertTagDefinition(db: Database.Database, input: TagDefinitionI
 export function deleteTagDefinition(db: Database.Database, key: string): void {
   // Built-ins are re-seeded on every schema read, so deleting one can't work.
   if (DEFAULT_TAG_DEFS.some(t => t.key === key)) throw new TagSchemaError(`"${key}" is a built-in tag and can't be deleted`)
+  // Its names per format would go on deciding how files are read
+  if (getMappingRows(db).some(r => r.key === key || r.mergedFrom === key)) {
+    throw new TagSchemaError(`"${key}" has its own names in files (Same tag as…); reset them or unmerge it first`)
+  }
   db.prepare('DELETE FROM tag_definitions WHERE key = ?').run(key)
   definedTagKeys.delete(db)
 }

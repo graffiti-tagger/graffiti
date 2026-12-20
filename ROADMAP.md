@@ -48,9 +48,9 @@ Settings had a server and port for MusicBrainz, but the backend always calls `ht
 
 The inbox used to accept `.wav`, `.aiff` and `.aac`, but no tag driver can read or write them and the library scanner skips them, so they always failed. Ingest now refuses them. Supporting them means a tag driver for each (ID3 chunks in WAV and AIFF; raw AAC has no tag container, so it would need remuxing to M4A), and adding them to `SUPPORTED_AUDIO_EXTS` in `backend/src/audioFormats.ts` and `src/components/audioFormats.js`.
 
-### Custom tag mappings per format
+### More per-format tag names
 
-The tag schema stored a native key per format (`nativeKey`), whether a tag can hold several values (`multi`) and whether it is standard in that format (`standard`), but no driver used them: the mapping is the built-in key table in `backend/src/drivers/standardTags.ts` (and `backend/src/tagKeys.ts`). Each driver is given its format's table when it is created, so a finished version can build the tables from the schema instead and let the drivers read and write tags through it, so a custom tag added in Settings is written to the right frame or atom in every format. The database still has the `multi_json`, `standard_json` and `native_json` columns. Custom tag groups (`PUT`/`DELETE /api/tags/schema/groups`) and deleting vocabulary values were API-only and were removed with it; they belong in the same Settings work.
+Settings → Tags → "Same tag as…" gives a tag its own name per format (a Vorbis comment, an MP3 TXXX or text frame, an M4A `----:com.apple.iTunes` atom), stored in the `tag_format_keys` table and built into the drivers' key tables (`backend/src/tagMappings.ts`, `backend/src/drivers/keyTables.ts`). Not covered yet: the core fields that have their own column in `tracks` (title, artist, album...), tags stored their own way in a format (track and disc numbers, the date, TIPL/TMCL roles, comments, lyrics, M4A atoms such as `©grp`), and reading one tag from more than one name in the same format. The unused `multi_json`, `standard_json` and `native_json` columns are still in the database. Custom tag groups (`PUT`/`DELETE /api/tags/schema/groups`) and deleting vocabulary values were API-only and were removed; they belong in the same Settings work.
 
 ### Cover-art detection for OGG and M4A
 
