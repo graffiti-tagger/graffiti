@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { artText, confirmLabel, destinationText, initialChoices, reasonsText, removalPlan, resultText, sampleText, sizeText } from './duplicates.js'
+import { artText, confirmLabel, destinationText, initialChoices, mergeResults, reasonsText, removalBatches, removalPlan, resultText, sampleText, sizeText } from './duplicates.js'
 
 const sets = [
   { reasons: ['number', 'name'], suggested: '/l/01 S.flac', copies: [{ path: '/l/01 S.flac' }, { path: '/l/01 S (1).flac' }] },
@@ -17,6 +17,12 @@ test('the suggested copy is picked to start with; nothing is removed for a set l
   assert.deepEqual(removalPlan(sets, ['/elsewhere.flac', null]), { keep: [], remove: [] })
   // A possible set (no suggestion) starts with nothing picked
   assert.deepEqual(initialChoices([{ possible: true, suggested: null, copies: [{ path: '/a/1.flac' }, { path: '/b/1.flac' }] }]), [null])
+})
+
+test('the plan goes as one request per set acted on; the answers add up', () => {
+  assert.deepEqual(removalBatches(sets, ['/l/01 S.flac', null]), [{ keep: ['/l/01 S.flac'], remove: ['/l/01 S (1).flac'] }])
+  assert.deepEqual(removalBatches(sets, initialChoices(sets)).map(b => b.remove.length), [1, 2])
+  assert.deepEqual(mergeResults([{ moved: [1], deleted: [], errors: [] }, { moved: [2], deleted: [3], errors: [4] }]), { moved: [1, 2], deleted: [3], errors: [4] })
 })
 
 test('the confirmation says where each file goes, and how many', () => {

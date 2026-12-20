@@ -3,9 +3,10 @@ import { sendJSON, errorMessage } from '../lib/api.js'
 import { toast } from './Toast.jsx'
 import TagName from './TagName.jsx'
 import { SEVERITY_WORD } from './integrityRuns.js'
+import { BusyOverlay } from './JobProgress.jsx'
 import {
-  artText, bitrateText, confirmLabel, destinationText, initialChoices, reasonsText,
-  removalPlan, resultText, sampleText, sizeText, tagValueText,
+  artText, bitrateText, confirmLabel, destinationText, initialChoices, mergeResults, reasonsText,
+  removalBatches, removalPlan, resultText, sampleText, sizeText, tagValueText,
 } from './duplicates.js'
 
 // ─── DuplicatesDialog ─────────────────────────────────────────────────────────
@@ -99,17 +100,17 @@ function DuplicateSet({ set, index, choice, onChoose }) {
   )
 }
 
-function ConfirmRemoval({ files, action, holdingFolder, onCancel, onConfirm, running }) {
+function ConfirmRemoval({ files, action, holdingFolder, onCancel, onConfirm }) {
   const confirmRef = React.useRef(null)
   React.useEffect(() => {
     const previous = document.activeElement
     confirmRef.current?.focus()
-    const onKey = e => { if (e.key === 'Escape' && !running) onCancel() }
+    const onKey = e => { if (e.key === 'Escape') onCancel() }
     window.addEventListener('keydown', onKey)
     return () => { window.removeEventListener('keydown', onKey); previous?.focus?.() }
-  }, [onCancel, running])
+  }, [onCancel])
   return (
-    <div className="dialog-backdrop" style={{ zIndex: 130 }} onClick={running ? undefined : onCancel}>
+    <div className="dialog-backdrop" style={{ zIndex: 130 }} onClick={onCancel}>
       <div role="alertdialog" aria-modal="true" aria-labelledby="dup-confirm-title" aria-describedby="dup-confirm-body" onClick={e => e.stopPropagation()}
         style={{ background: 'var(--bg-1)', border: '1.5px solid var(--line)', padding: 20, maxWidth: 640, width: '100%', maxHeight: '85dvh', overflow: 'auto' }}>
         <h2 id="dup-confirm-title" style={{ margin: '0 0 10px', fontFamily: 'var(--f-display)', fontSize: 18 }}>
@@ -129,9 +130,9 @@ function ConfirmRemoval({ files, action, holdingFolder, onCancel, onConfirm, run
           </ul>
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-          <button type="button" className="btn" onClick={onCancel} disabled={running}>Cancel</button>
-          <button ref={confirmRef} type="button" className={`btn ${action === 'delete' ? 'danger' : 'primary'}`} onClick={onConfirm} disabled={running}>
-            {running ? (action === 'delete' ? 'Deleting…' : 'Moving…') : confirmLabel(action, files.length, holdingFolder)}
+          <button type="button" className="btn" onClick={onCancel}>Cancel</button>
+          <button ref={confirmRef} type="button" className={`btn ${action === 'delete' ? 'danger' : 'primary'}`} onClick={onConfirm}>
+            {confirmLabel(action, files.length, holdingFolder)}
           </button>
         </div>
       </div>
@@ -145,7 +146,9 @@ const DuplicatesDialog = ({ paths, onChanged, onClose }) => {
   const [choices, setChoices] = React.useState([])
   const [action, setAction] = React.useState('move')
   const [confirming, setConfirming] = React.useState(false)
-  const [running, setRunning] = React.useState(false)
+  // While removing: sets done of the total, and whether Cancel was asked
+  const [progress, setProgress] = React.useState(null)
+  const stop = React.useRef(false)
   const [done, setDone] = React.useState(null)
 
   const load = React.useCallback(() => {
@@ -164,25 +167,43 @@ const DuplicatesDialog = ({ paths, onChanged, onClose }) => {
   const copies = new Map(sets.flatMap(s => s.copies).map(c => [c.path, c]))
   const files = plan.remove.map(p => copies.get(p) ?? { path: p, relativePath: p })
 
+  // One request per set, so the dialog shows n of N and Cancel stops between sets
   const resolve = async () => {
-    setRunning(true)
-    try {
-      const result = await sendJSON('/api/library/duplicates/resolve', 'POST', { ...plan, action, confirmed: true })
-      const text = resultText(result)
-      setDone(text)
-      toast(text, { tone: result.errors?.length ? 'error' : 'success', timeout: result.errors?.length ? 8000 : undefined })
-      setConfirming(false)
-      onChanged?.()
-      load()
-    } catch (e) {
-      toast(`Duplicates not removed: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 })
-    } finally { setRunning(false) }
+    const batches = removalBatches(sets, choices)
+    setConfirming(false)
+    stop.current = false
+    setProgress({ done: 0, total: batches.length })
+    const results = []
+    let failed = null
+    for (const [i, batch] of batches.entries()) {
+      if (stop.current) break
+      try {
+        results.push(await sendJSON('/api/library/duplicates/resolve', 'POST', { ...batch, action, confirmed: true }))
+      } catch (e) {
+        failed = errorMessage(e)
+        break
+      }
+      setProgress({ done: i + 1, total: batches.length })
+    }
+    const result = mergeResults(results)
+    const text = [results.length ? resultText(result) : '', failed ? `Stopped: ${failed}` : '', stop.current ? 'Cancelled' : ''].filter(Boolean).join('. ')
+    const bad = failed || result.errors.length
+    setDone(text)
+    toast(text, { tone: bad ? 'error' : 'success', timeout: bad ? 8000 : undefined })
+    setProgress(null)
+    if (results.length) onChanged?.()
+    load()
   }
 
   return (
-    <div className="dialog-backdrop" style={{ zIndex: 120 }} onClick={onClose}>
-      <div onClick={e => e.stopPropagation()} className="dialog" role="dialog" aria-label="Duplicate tracks"
-        style={{ width: 'min(96vw, 1100px)', maxHeight: '90dvh', boxShadow: '4px 4px 0 var(--cyan)' }}>
+    <div className="dialog-backdrop" style={{ zIndex: 120 }} onClick={progress ? undefined : onClose}>
+      <div onClick={e => e.stopPropagation()} className="dialog" role="dialog" aria-label="Duplicate tracks" aria-busy={progress ? true : undefined}
+        style={{ width: 'min(96vw, 1100px)', maxHeight: '90dvh', boxShadow: '4px 4px 0 var(--cyan)', position: 'relative' }}>
+        {progress && (
+          <BusyOverlay title={action === 'delete' ? 'Deleting the copies…' : 'Moving the copies to the holding folder…'}
+            done={progress.done} total={progress.total} unit={progress.total === 1 ? 'set' : 'sets'}
+            onCancel={() => { stop.current = true }} />
+        )}
         <div className="dialog-bar" style={{ padding: '8px 16px', minHeight: 48, gap: 12, borderBottom: '1.5px solid var(--line)', background: 'var(--bg-2)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 14, letterSpacing: '0.04em' }}>DUPLICATE TRACKS</span>
           <span style={{ flex: 1 }} />
@@ -230,7 +251,7 @@ const DuplicatesDialog = ({ paths, onChanged, onClose }) => {
         </div>
       </div>
       {confirming && (
-        <ConfirmRemoval files={files} action={action} holdingFolder={holdingFolder} running={running}
+        <ConfirmRemoval files={files} action={action} holdingFolder={holdingFolder}
           onCancel={() => setConfirming(false)} onConfirm={resolve} />
       )}
     </div>

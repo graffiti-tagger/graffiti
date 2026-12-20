@@ -10,7 +10,7 @@ import { driverFor } from '../../drivers/index.js'
 import { rescanFile } from '../../scanner.js'
 import { makeSilentMp3 } from '../../__tests__/helpers.js'
 import { duplicatesFolderProblem } from '../../settingsApi.js'
-import { setupEnv, routeApp, flacFile, canTagFlac } from './routeHelpers.js'
+import { setupEnv, routeApp, flacFile, canTagFlac, finishedJob } from './routeHelpers.js'
 // @ts-expect-error plain JS from the frontend
 import { initialChoices, removalPlan } from '../../../../src/components/duplicates.js'
 
@@ -128,7 +128,7 @@ test('move: to the holding folder under the same path; the index and Health foll
   const albums = (await app.inject({ url: '/api/library/albums?unhealthy=1' })).json().albums
   assert.equal(albums.some((x: { issues: Array<{ key: string }> }) => x.issues.some(i => i.key === 'duplicate_tracks')), false)
   // A scan skips the holding folder
-  assert.equal((await app.inject(post('/api/library/scan', {}))).statusCode, 200)
+  assert.equal((await finishedJob(await app.inject(post('/api/library/scan', {})))).status, 'done')
   assert.equal(getTrackByPath(getDb(), join(holding, '01 Song (1).flac')), undefined)
   assert.equal((getDb().prepare('SELECT COUNT(*) AS n FROM tracks').get() as { n: number }).n, 3)
 })

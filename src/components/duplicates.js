@@ -36,6 +36,26 @@ export function removalPlan(sets, choices) {
   return { keep, remove }
 }
 
+/**
+ * The plan as one request per set, so the dialog can show "n of N" sets
+ * and stop between them.
+ */
+export function removalBatches(sets, choices) {
+  return sets.flatMap((set, i) => {
+    const { keep, remove } = removalPlan([set], [choices[i]])
+    return remove.length ? [{ keep, remove }] : []
+  })
+}
+
+/** The resolve responses of several requests, as one. */
+export function mergeResults(results) {
+  return {
+    moved: results.flatMap(r => r?.moved ?? []),
+    deleted: results.flatMap(r => r?.deleted ?? []),
+    errors: results.flatMap(r => r?.errors ?? []),
+  }
+}
+
 /** Where a removed copy goes, as shown before the user confirms. */
 export function destinationText(relativePath, action, holdingFolder) {
   return action === 'delete' ? 'deleted' : `${holdingFolder}/${relativePath}`
