@@ -1,6 +1,23 @@
-import { isCancelled } from '../cancel.js'
+// AcoustID web service calls. All of them go through acoustidFetch: one base
+// URL, one User-Agent and one rate limiter shared by every caller.
+import { currentSignal, isCancelled } from '../cancel.js'
 import { fetchWithTimeout, ACOUSTID_TIMEOUT_MS, ACOUSTID_SUBMIT_TIMEOUT_MS } from '../fetchWithTimeout.js'
 import { log } from '../eventLog.js'
+import { USER_AGENT } from '../constants.js'
+import { RateLimiter } from '../rateLimiter.js'
+
+export const ACOUSTID_BASE_URL = 'https://api.acoustid.org/v2'
+/** AcoustID allows three requests per second. */
+export const ACOUSTID_MIN_GAP_MS = 334
+const limiter = new RateLimiter(ACOUSTID_MIN_GAP_MS)
+
+async function acoustidFetch(pathAndQuery: string, init: RequestInit, timeoutMs = ACOUSTID_TIMEOUT_MS): Promise<Response> {
+  await limiter.acquire(currentSignal())
+  return fetchWithTimeout(`${ACOUSTID_BASE_URL}/${pathAndQuery}`, {
+    ...init,
+    headers: { 'User-Agent': USER_AGENT, ...(init.headers as Record<string, string> | undefined) },
+  }, timeoutMs, { source: 'acoustid' })
+}
 
 export interface AcoustIDSubmission {
   fingerprint: string
@@ -43,11 +60,11 @@ export async function batchSubmitAcoustID(
     if (s.bitrate != null) body.set(`bitrate.${i}`,  String(s.bitrate))
     if (s.fileFormat)   body.set(`fileformat.${i}`,  s.fileFormat)
   }
-  const res = await fetchWithTimeout('https://api.acoustid.org/v2/submit', {
+  const res = await acoustidFetch('submit', {
     method: 'POST',
-    headers: { 'User-Agent': 'GraffitiTagger/1.0', 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
-  }, ACOUSTID_SUBMIT_TIMEOUT_MS, { source: 'acoustid' })
+  }, ACOUSTID_SUBMIT_TIMEOUT_MS)
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`AcoustID submit HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}`)
@@ -72,9 +89,7 @@ export async function getSubmissionStatus(
 ): Promise<SubmissionStatus[]> {
   const params = new URLSearchParams({ client: appKey })
   for (const id of submissionIds) params.append('id', String(id))
-  const res = await fetchWithTimeout(`https://api.acoustid.org/v2/submission_status?${params}`, {
-    headers: { 'User-Agent': 'GraffitiTagger/1.0' },
-  }, ACOUSTID_TIMEOUT_MS, { source: 'acoustid' })
+  const res = await acoustidFetch(`submission_status?${params}`, {})
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`AcoustID submission_status HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}`)
@@ -99,9 +114,7 @@ export async function listAcoustIDsByMbid(
 ): Promise<Map<string, string>> {
   const params = new URLSearchParams({ client: appKey, batch: '1' })
   for (const mbid of recordingIds) params.append('mbid', mbid)
-  const res = await fetchWithTimeout(`https://api.acoustid.org/v2/track/list_by_mbid?${params}`, {
-    headers: { 'User-Agent': 'GraffitiTagger/1.0' },
-  }, ACOUSTID_TIMEOUT_MS, { source: 'acoustid' })
+  const res = await acoustidFetch(`track/list_by_mbid?${params}`, {})
   // An empty map means "none known"; failures are logged so they don't look the same
   if (!res.ok) {
     log.warn('acoustid', `AcoustID lookup by recording failed: HTTP ${res.status}`, { details: { recordings: recordingIds.length } })
@@ -150,9 +163,7 @@ export async function lookupAcoustID(
   let lastError: Error | null = null
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const res = await fetchWithTimeout(`https://api.acoustid.org/v2/lookup?${params}`, {
-        headers: { 'User-Agent': 'GraffitiTagger/1.0' },
-      }, ACOUSTID_TIMEOUT_MS, { source: 'acoustid' })
+      const res = await acoustidFetch(`lookup?${params}`, {})
 
       const text = await res.text()
       let data: { status: string; error?: { code: number; message: string }; results?: Array<{ id: string; score: number; recordings?: Array<{ id: string }> }> }

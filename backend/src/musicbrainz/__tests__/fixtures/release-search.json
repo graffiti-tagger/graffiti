@@ -1,0 +1,218 @@
+{
+  "created": "2026-12-20T05:12:05.299Z",
+  "count": 4,
+  "offset": 0,
+  "releases": [
+    {
+      "id": "7eaa369b-53a8-4043-ad69-ff75c87bd1dc",
+      "title": "Joe Strummer 001",
+      "status": "Official",
+      "date": "2018-09-28",
+      "country": "GB",
+      "barcode": "5052946153024",
+      "artist-credit": [
+        {
+          "name": "Joe Strummer",
+          "joinphrase": "",
+          "artist": {
+            "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+            "name": "Joe Strummer",
+            "sort-name": "Strummer, Joe"
+          }
+        }
+      ],
+      "release-group": {
+        "id": "043d7cc9-52a5-429e-998e-91254cc5e234",
+        "title": "Joe Strummer 001",
+        "primary-type": "Album"
+      },
+      "label-info": [
+        {
+          "catalog-number": "IGNCD53",
+          "label": {
+            "id": "309d5e6b-8a40-4789-a650-4aeeaeda32cb",
+            "name": "Ignition Records"
+          }
+        }
+      ],
+      "score": 100,
+      "track-count": 32,
+      "count": 2,
+      "media": [
+        {
+          "format": "CD",
+          "disc-count": 1,
+          "track-count": 20
+        },
+        {
+          "format": "CD",
+          "disc-count": 1,
+          "track-count": 12
+        }
+      ]
+    },
+    {
+      "id": "ffba7982-1802-4d38-bf67-4d8919ac4b3d",
+      "title": "Joe Strummer 001",
+      "status": "Official",
+      "date": "2018-09-28",
+      "country": "GB",
+      "barcode": "5052946153000",
+      "artist-credit": [
+        {
+          "name": "Joe Strummer",
+          "joinphrase": "",
+          "artist": {
+            "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+            "name": "Joe Strummer",
+            "sort-name": "Strummer, Joe"
+          }
+        }
+      ],
+      "release-group": {
+        "id": "043d7cc9-52a5-429e-998e-91254cc5e234",
+        "title": "Joe Strummer 001",
+        "primary-type": "Album"
+      },
+      "label-info": [
+        {
+          "catalog-number": "IGNCD53X",
+          "label": {
+            "id": "309d5e6b-8a40-4789-a650-4aeeaeda32cb",
+            "name": "Ignition Records"
+          }
+        }
+      ],
+      "score": 100,
+      "track-count": 32,
+      "count": 2,
+      "media": [
+        {
+          "format": "CD",
+          "disc-count": 1,
+          "track-count": 20
+        },
+        {
+          "format": "CD",
+          "disc-count": 1,
+          "track-count": 12
+        }
+      ]
+    },
+    {
+      "id": "97e5acc5-de1a-4d92-821b-9e7b432ac876",
+      "title": "Joe Strummer 001",
+      "date": "2018-09-28",
+      "country": "XE",
+      "barcode": "5052946153086",
+      "artist-credit": [
+        {
+          "name": "Joe Strummer",
+          "joinphrase": "",
+          "artist": {
+            "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+            "name": "Joe Strummer",
+            "sort-name": "Strummer, Joe"
+          }
+        }
+      ],
+      "release-group": {
+        "id": "043d7cc9-52a5-429e-998e-91254cc5e234",
+        "title": "Joe Strummer 001",
+        "primary-type": "Album"
+      },
+      "label-info": [
+        {
+          "catalog-number": "IGN53BOX",
+          "label": {
+            "id": "309d5e6b-8a40-4789-a650-4aeeaeda32cb",
+            "name": "Ignition Records"
+          }
+        }
+      ],
+      "score": 100,
+      "track-count": 35,
+      "count": 6,
+      "media": [
+        {
+          "format": "12\" Vinyl",
+          "disc-count": 0,
+          "track-count": 11
+        },
+        {
+          "format": "12\" Vinyl",
+          "disc-count": 0,
+          "track-count": 9
+        },
+        {
+          "format": "12\" Vinyl",
+          "disc-count": 0,
+          "track-count": 11
+        },
+        {
+          "format": "12\" Vinyl",
+          "disc-count": 0,
+          "track-count": 1
+        },
+        {
+          "format": "7\" Vinyl",
+          "disc-count": 0,
+          "track-count": 2
+        },
+        {
+          "format": "Cassette",
+          "disc-count": 0,
+          "track-count": 1
+        }
+      ]
+    },
+    {
+      "id": "673567eb-de82-4540-be65-ebc1c0a20053",
+      "title": "Joe Strummer 001",
+      "status": "Official",
+      "date": "2018-09-28",
+      "country": "XW",
+      "barcode": "4050538823165",
+      "artist-credit": [
+        {
+          "name": "Joe Strummer",
+          "joinphrase": "",
+          "artist": {
+            "id": "af4ea2a3-c54d-40b4-8120-a1f0b838ad54",
+            "name": "Joe Strummer",
+            "sort-name": "Strummer, Joe"
+          }
+        }
+      ],
+      "release-group": {
+        "id": "043d7cc9-52a5-429e-998e-91254cc5e234",
+        "title": "Joe Strummer 001",
+        "primary-type": "Album"
+      },
+      "label-info": [
+        {
+          "catalog-number": null,
+          "label": {
+            "id": "82ef9b02-7b42-49fe-a6bc-0d8ba816d72f",
+            "name": "BMG"
+          }
+        }
+      ],
+      "score": 100,
+      "track-count": 32,
+      "count": 2,
+      "media": [
+        {
+          "format": "Digital Media",
+          "disc-count": 0,
+          "track-count": 20
+        },
+        {
+          "format": "Digital Media",
+          "disc-count": 0,
+          "track-count": 12
+        }
+      ]
+    }
+  ]
+}

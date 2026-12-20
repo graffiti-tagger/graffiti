@@ -1,4 +1,4 @@
-import { normalizeMusicBrainzText } from './musicbrainz.js'
+import { normalizeMusicBrainzText } from '../musicbrainz/client.js'
 
 /** What we know about a local file when matching it to a release's tracklist. */
 export interface FileTrackInfo {

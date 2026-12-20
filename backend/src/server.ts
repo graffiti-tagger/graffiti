@@ -24,7 +24,6 @@ import { toLogicalTags } from './tagKeys.js'
 import { generateFingerprint } from './fingerprint.js'
 import { SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
 import { runTool, ToolTimeoutError, VERSION_TIMEOUT_MS } from './runTool.js'
-import { fetchWithTimeout, MUSICBRAINZ_TIMEOUT_MS } from './fetchWithTimeout.js'
 import { downloadUrlToInbox, saveUploadedFile, saveUploadedZip, MAX_INGEST_BYTES, type IngestEvent } from './inbox-ingest.js'
 import { type ProcessEvent } from './pipeline/process.js'
 import { logRefetchEvent, type RefetchEvent } from './pipeline/refetchAlbums.js'
@@ -39,7 +38,7 @@ import { startProcessRun, startRefetchRun, startLibraryReplayGain, startScan, st
 import { computeHealth } from './pipeline/health.js'
 import { lookupAcoustID, batchSubmitAcoustID, getSubmissionStatus, listAcoustIDsByMbid } from './pipeline/acoustid.js'
 import { ACOUSTID_APP_KEY } from './constants.js'
-import { fetchReleaseTracklist, lookupRecording, lookupReleasesText } from './pipeline/musicbrainz.js'
+import { musicbrainz, musicbrainzCredentials, type MBRelease } from './musicbrainz/client.js'
 import { fetchCoverArt } from './pipeline/coverart.js'
 import { startInboxWatcher } from './watcher.js'
 import { applyPuidPgid } from './privileges.js'
@@ -808,12 +807,9 @@ async function start() {
     const { paths: filePaths } = req.body
     if (!filePaths?.length) { reply.code(400); return { error: 'paths required' } }
     await guardPaths(filePaths)
-    const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
     try {
       const config = await readConfig()
-      const creds = config.musicbrainz?.username
-        ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-        : undefined
+      const creds = musicbrainzCredentials(config)
 
       type PerPath = {
         path: string
@@ -822,24 +818,22 @@ async function start() {
         artistId: string | null
         recordingTitle: string | null
         recordingArtist: string | null
-        releases: import('./pipeline/musicbrainz.js').MBRelease[]
+        releases: MBRelease[]
         error?: string
       }
 
       const perPath: PerPath[] = []
-      const releaseMap = new Map<string, import('./pipeline/musicbrainz.js').MBRelease & { matchCount: number }>()
+      const releaseMap = new Map<string, MBRelease & { matchCount: number }>()
 
       for (const filePath of filePaths) {
         try {
           const fp = await generateFingerprint(filePath, config.bins.fpcalc)
           const matches = await lookupAcoustID(fp.fingerprint, fp.duration, ACOUSTID_APP_KEY)
-          await sleep(400)
           if (!matches.length || !matches[0].recordingId) {
             perPath.push({ path: filePath, acoustidId: matches[0]?.acoustidId ?? null, recordingId: null, artistId: null, recordingTitle: null, recordingArtist: null, releases: [] })
             continue
           }
-          const recording = await lookupRecording(matches[0].recordingId, creds)
-          await sleep(creds ? 250 : 1100)
+          const recording = await musicbrainz.getRecording(matches[0].recordingId, creds)
           perPath.push({
             path: filePath,
             acoustidId: matches[0].acoustidId,
@@ -877,10 +871,7 @@ async function start() {
     if (!artist && !album) { reply.code(400); return { error: 'artist or album required' } }
     try {
       const config = await readConfig()
-      const creds = config.musicbrainz?.username
-        ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-        : undefined
-      const releases = await lookupReleasesText(artist ?? '', album ?? '', creds, 25)
+      const releases = await musicbrainz.searchReleases(artist ?? '', album ?? '', { limit: 25, creds: musicbrainzCredentials(config) })
       return { releases }
     } catch (err: unknown) {
       throw HttpError.wrap(err, 'musicbrainz', { message: 'MusicBrainz search failed', details: { artist, album } })
@@ -895,10 +886,7 @@ async function start() {
     if (!releaseId) { reply.code(400); return { error: 'releaseId required' } }
     try {
       const config = await readConfig()
-      const creds = config.musicbrainz?.username
-        ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-        : undefined
-      const release = await fetchReleaseTracklist(releaseId, creds)
+      const release = await musicbrainz.getRelease(releaseId, musicbrainzCredentials(config))
       const assignments = files?.length ? matchFilesToTracks(files, release.tracks) : {}
       return { ...release, assignments }
     } catch (err: unknown) {
@@ -916,70 +904,31 @@ async function start() {
     if (!paths?.length || !releaseId) { reply.code(400); return { error: 'paths and releaseId required' } }
     try {
       const config = await readConfig()
-      const mbHeaders: Record<string, string> = {
-        'User-Agent': 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )',
-        Accept: 'application/json',
-      }
-      if (config.musicbrainz?.username && config.musicbrainz?.password) {
-        mbHeaders['Authorization'] = 'Basic ' + Buffer.from(`${config.musicbrainz.username}:${config.musicbrainz.password}`).toString('base64')
-      }
-
-      const relRes = await fetchWithTimeout(
-        `https://musicbrainz.org/ws/2/release/${releaseId}?inc=recordings+artist-credits+release-groups+labels+media&fmt=json`,
-        { headers: mbHeaders }, MUSICBRAINZ_TIMEOUT_MS, { source: 'musicbrainz' }
-      )
-      if (!relRes.ok) {
-        const body = await relRes.text().catch(() => '')
-        throw new Error(`MusicBrainz HTTP ${relRes.status}${body ? `: ${body.slice(0, 120)}` : ''}`)
-      }
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const rel = await relRes.json() as any
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const joinAc = (ac: any[]): string =>
-        (ac ?? []).map((x: unknown) => typeof x === 'string' ? x : (x as { artist?: { name: string } }).artist?.name ?? '').join('')
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const getAcId = (ac: any[]): string =>
-        ((ac ?? []).find((x: unknown) => typeof x !== 'string') as { artist?: { id: string } } | undefined)?.artist?.id ?? ''
-
-      const releaseTitle: string  = rel.title ?? ''
-      const releaseAc             = rel['artist-credit'] ?? []
-      const releaseArtist: string = joinAc(releaseAc)
-      const releaseArtistId       = getAcId(releaseAc)
-      const releaseGroupId: string = rel['release-group']?.id ?? ''
-      const releaseDate: string   = rel.date ?? ''
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const labelInfo: any[]      = rel['label-info'] ?? []
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const firstLabel            = labelInfo.find((li: any) => li.label?.name)
-      const releaseLabel: string  = firstLabel?.label?.name ?? ''
-      const releaseCatalogNo: string = firstLabel?.['catalog-number'] ?? ''
+      const release = await musicbrainz.getRelease(releaseId, musicbrainzCredentials(config))
+      const releaseTitle     = release.title
+      const releaseArtist    = release.artist
+      const releaseArtistId  = release.artistId
+      const releaseGroupId   = release.releaseGroupId
+      const releaseDate      = release.date
+      const releaseLabel     = release.labelName ?? ''
+      const releaseCatalogNo = release.labelCatalogNo ?? ''
 
       type TrackInfo = {
         recordingId: string; trackId: string; title: string
         artist: string; artistId: string
         trackNumber: string; trackCount: number; discNumber: number; discCount: number
       }
-      const discCount: number = (rel.media ?? []).length
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const allTracks: TrackInfo[] = (rel.media ?? []).flatMap((m: any, di: number) =>
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (m.tracks ?? []).map((t: any) => {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const tAc: any[] = t['artist-credit'] ?? t.recording?.['artist-credit'] ?? []
-          return {
-            recordingId: t.recording?.id ?? '',
-            trackId:     t.id ?? '',
-            title:       t.title || t.recording?.title || '',
-            artist:      joinAc(tAc) || releaseArtist,
-            artistId:    getAcId(tAc) || releaseArtistId,
-            trackNumber: t.number ?? String(t.position ?? ''),
-            trackCount:  m['track-count'] ?? 0,
-            discNumber:  di + 1,
-            discCount,
-          }
-        })
-      )
+      const allTracks: TrackInfo[] = release.tracks.map(t => ({
+        recordingId: t.recordingId,
+        trackId:     t.trackId,
+        title:       t.title,
+        artist:      t.artist || releaseArtist,
+        artistId:    t.artistId || releaseArtistId,
+        trackNumber: t.number,
+        trackCount:  t.trackCount,
+        discNumber:  t.discNumber,
+        discCount:   t.discCount,
+      }))
 
       const assignmentByPath = new Map((assignments ?? []).map(a => [a.path, a]))
       const trackByRecordingId = new Map(allTracks.map(t => [t.recordingId, t]))

@@ -1,13 +1,12 @@
 import path from 'path'
-import { formatArtistCredit, lookupReleasesTextWithRetry, normalizeMusicBrainzText, type MBReleaseCandidate } from './musicbrainz.js'
+import { musicbrainz, musicbrainzCredentials, MusicBrainzNotFoundError, normalizeMusicBrainzText, type MBReleaseCandidate, type MBReleaseDetail, type MusicBrainzCredentials } from '../musicbrainz/client.js'
 import { fetchCoverArt } from './coverart.js'
-import { fetchWithTimeout, MUSICBRAINZ_TIMEOUT_MS } from '../fetchWithTimeout.js'
 import { addEmbeddedArt } from '../art.js'
 import { driverFor } from '../drivers/index.js'
 import { updateTags } from '../tagWriter.js'
 import { getDb, getTagPrefs, getTrackByPath, TrackRow } from '../db.js'
 import { computeHealth } from './health.js'
-import { fileIdentifiers, makeRateLimiter } from './process.js'
+import { fileIdentifiers } from './process.js'
 import { rescanFile } from '../scanner.js'
 import type { Config } from '../config.js'
 import { errorDetails, log } from '../eventLog.js'
@@ -106,18 +105,6 @@ function firstStr(tags: Record<string, unknown>, key: string): string | null {
   return Array.isArray(v) ? (v[0] ?? null) : String(v)
 }
 
-interface ReleaseDetails {
-  id: string
-  title: string
-  date: string
-  releaseGroupId: string
-  albumArtist: string
-  labelName: string | null
-  labelCatalogNo: string | null
-  country: string | null
-  totalTracks: number
-}
-
 interface AlbumGroup {
   releaseId: string | null
   releaseIds: string[]
@@ -170,47 +157,13 @@ export function groupByAlbum(tracks: TrackRow[]): AlbumGroup[] {
   return [...byName.values()]
 }
 
-async function fetchReleaseDetails(
-  releaseId: string,
-  creds: { username: string; password: string } | undefined,
-  acquireMB: () => Promise<void>
-): Promise<ReleaseDetails | null> {
-  const headers: Record<string, string> = {
-    'User-Agent': 'GraffitiTagger/1.0 ( https://github.com/graffiti-tagger )',
-    Accept: 'application/json',
-  }
-  if (creds?.username && creds?.password) {
-    headers['Authorization'] = 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64')
-  }
-  await acquireMB()
-  const res = await fetchWithTimeout(
-    `https://musicbrainz.org/ws/2/release/${releaseId}?inc=artist-credits+release-groups+labels+media&fmt=json`,
-    { headers }, MUSICBRAINZ_TIMEOUT_MS, { source: 'musicbrainz' }
-  )
-  // null only when MusicBrainz has no such release; other failures throw
-  if (res.status === 404) return null
-  if (!res.ok) throw new Error(`MusicBrainz HTTP ${res.status} for release ${releaseId}`)
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rel: any = await res.json()
-
-  const ac: any[] = rel['artist-credit'] ?? []
-  const albumArtist = formatArtistCredit(ac)
-
-  const labelInfo: any[] = rel['label-info'] ?? []
-  const firstLabel = labelInfo.find((li: any) => li.label?.name)
-  const labelName = firstLabel?.label?.name ?? null
-  const labelCatalogNo = firstLabel?.['catalog-number'] ?? null
-
-  return {
-    id: rel.id,
-    title: rel.title ?? '',
-    date: rel.date ?? '',
-    releaseGroupId: rel['release-group']?.id ?? '',
-    albumArtist,
-    labelName,
-    labelCatalogNo,
-    country: rel.country ?? null,
-    totalTracks: (rel.media ?? []).reduce((s: number, m: any) => s + (m['track-count'] ?? 0), 0),
+/** The release, or null when MusicBrainz has no such release. Other failures throw. */
+async function fetchReleaseDetails(releaseId: string, creds: MusicBrainzCredentials | undefined): Promise<MBReleaseDetail | null> {
+  try {
+    return await musicbrainz.getRelease(releaseId, creds)
+  } catch (e) {
+    if (e instanceof MusicBrainzNotFoundError) return null
+    throw e
   }
 }
 
@@ -240,12 +193,7 @@ export async function refetchAlbums(
   const signal = currentSignal()
   const db = getDb()
   const ts = config.tagSettings ?? {}
-  const creds = config.musicbrainz?.username
-    ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-    : undefined
-
-  // Rate limit MusicBrainz: 1 req/s anonymous, 250ms authenticated
-  const acquireMB = makeRateLimiter(creds ? 250 : 1100)
+  const creds = musicbrainzCredentials(config)
 
   // Load current DB rows for all paths
   const rows: TrackRow[] = []
@@ -278,7 +226,7 @@ export async function refetchAlbums(
       // ── Step 1: resolve MusicBrainz release ─────────────────────────
       emit({ path: group.paths[0], step: 'resolve', status: 'running' })
 
-      let release: ReleaseDetails | null = null
+      let release: MBReleaseDetail | null = null
       let resolveMessage = minScore === undefined ? 'No MusicBrainz release found' : 'No MusicBrainz release found above the score threshold'
 
       // Try every release ID seen in this album group (tracks from different
@@ -287,7 +235,7 @@ export async function refetchAlbums(
       // in automatic mode too.
       for (const rid of group.releaseIds) {
         try {
-          release = await fetchReleaseDetails(rid, creds, acquireMB)
+          release = await fetchReleaseDetails(rid, creds)
           if (release) break
           log.warn('refetch', `Release ${rid} from the tags is not on MusicBrainz`, { path: group.paths[0] })
         } catch (e) {
@@ -300,13 +248,13 @@ export async function refetchAlbums(
       if (!release && (minScore !== undefined || group.releaseIds.length === 0)) {
         // (automatic mode still searches when stored IDs don't resolve)
         try {
-          const candidates = await lookupReleasesTextWithRetry(group.albumartist, group.album, creds, minScore === undefined ? 10 : 100, acquireMB)
+          const candidates = await musicbrainz.searchReleases(group.albumartist, group.album, { limit: minScore === undefined ? 10 : 100, creds })
           const best = minScore === undefined
             ? findExactReleaseCandidate(candidates, group.albumartist, group.album, group.tracks.length, group.releaseGroupIds)
             : findConfidentReleaseCandidate(candidates, group.albumartist, group.album, group.tracks.length, minScore)
           if (best) {
             try {
-              release = await fetchReleaseDetails(best.id, creds, acquireMB)
+              release = await fetchReleaseDetails(best.id, creds)
               if (!release) resolveMessage = `MusicBrainz release ${best.id} not found`
             } catch (e) {
               resolveMessage = `Could not fetch MusicBrainz release details: ${(e as Error).message}`
@@ -345,7 +293,7 @@ export async function refetchAlbums(
       const releaseDate = release.date || ''
       const proposedTags: Record<string, string> = {
         album: release.title,
-        albumartist: release.albumArtist || group.albumartist,
+        albumartist: release.artist || group.albumartist,
         date: releaseDate,
       }
       if (release.labelName) proposedTags.label = release.labelName

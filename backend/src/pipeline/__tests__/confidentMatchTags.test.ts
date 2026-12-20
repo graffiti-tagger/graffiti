@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { confidentMatchTags, identifierConflicts, shouldFetchCoverArt } from '../process.js'
-import type { MBRecording, MBRelease } from '../musicbrainz.js'
+import type { MBRecording, MBRelease } from '../../musicbrainz/client.js'
 
 const rel: MBRelease = {
   id: 'rel', title: 'Revolver', date: '2009-09-09', status: 'Official', trackNumber: 'A1', trackCount: 14,

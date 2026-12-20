@@ -3,7 +3,7 @@ import { checkIntegrity } from './integrity.js'
 import { getAudioInfo, checkFakeLossless } from './audio-info.js'
 import { lookupAcoustID, type AcoustIDMatch } from './acoustid.js'
 import { ACOUSTID_APP_KEY } from '../constants.js'
-import { lookupRecording, lookupReleasesTextWithRetry, fetchReleaseTracklist, normalizeMusicBrainzText, type MBRecording, type MBRelease, type MBReleaseCandidate, type ReleaseTracklist } from './musicbrainz.js'
+import { musicbrainz, musicbrainzCredentials, normalizeMusicBrainzText, type MBRecording, type MBRelease, type MBReleaseCandidate, type MBReleaseDetail } from '../musicbrainz/client.js'
 import { generateFingerprint } from '../fingerprint.js'
 import { extractAllFlacArt, extractAllMp3Art, addEmbeddedArt } from '../art.js'
 import { fetchCoverArt } from './coverart.js'
@@ -170,7 +170,7 @@ export function identifierMismatch(ids: FileIdentifiers, recording: MBRecording,
  * when the file's release is missing from the recording lookup, which lists
  * a limited number of releases. Undefined when the recording isn't on it.
  */
-export function releaseFromTracklist(tracklist: ReleaseTracklist, recordingId: string): MBRelease | undefined {
+export function releaseFromTracklist(tracklist: MBReleaseDetail, recordingId: string): MBRelease | undefined {
   const track = tracklist.tracks.find(t => t.recordingId === recordingId)
   if (!track) return undefined
   return {
@@ -379,22 +379,6 @@ export function logProcessEvent(event: ProcessEvent, threshold: number): void {
 
 const REQUIRED_TAGS = ['title', 'artist', 'album', 'albumartist', 'tracknumber', 'date']
 
-function sleep(ms: number) {
-  return new Promise<void>(resolve => setTimeout(resolve, ms))
-}
-
-// Returns an acquire function. Each call waits until at least minGapMs has
-// passed since the previous call, serialising external API requests across all
-// concurrent workers without a sleep on every individual track.
-export function makeRateLimiter(minGapMs: number): () => Promise<void> {
-  let gate: Promise<void> = Promise.resolve()
-  return () => {
-    const slot = gate
-    gate = slot.then(() => sleep(minGapMs))
-    return slot
-  }
-}
-
 export const CONCURRENCY = 5
 
 export async function hasEmbeddedArt(filePath: string): Promise<boolean> {
@@ -427,16 +411,12 @@ export async function processFiles(
   const skipMusicbrainz = ['musicbrainz_recordingid', 'musicbrainz_releaseid', 'musicbrainz_artistid', 'musicbrainz_releasegroupid', 'musicbrainz_releasetrackid']
     .every(k => (ts[k] ?? 'optional') === 'ignored')
 
-  const acquireAcoustID = makeRateLimiter(400)
-  const acquireMB = makeRateLimiter(config.musicbrainz.username ? 250 : 1100)
-  const mbCreds = config.musicbrainz.username
-    ? { username: config.musicbrainz.username, password: config.musicbrainz.password }
-    : undefined
+  const mbCreds = musicbrainzCredentials(config)
 
   // One MusicBrainz release search per artist/album in this run, shared by
   // every track of the album, instead of one search per track.
   const searchReleases = sharedSearch((artist: string, album: string) =>
-    lookupReleasesTextWithRetry(artist, album, mbCreds, 10, acquireMB))
+    musicbrainz.searchReleases(artist, album, { limit: 10, creds: mbCreds }))
 
   const roots = configRoots(config)
   // The job's cancel (see jobs.ts): files not started are left alone, and a
@@ -563,7 +543,6 @@ export async function processFiles(
         } catch (e: unknown) {
           emit({ path: filePath, step: 'acoustid', status: 'warn', ...describeFailure('AcoustID lookup failed', e) })
         }
-        await acquireAcoustID()
       } else {
         emit({ path: filePath, step: 'acoustid', status: 'warn', message: 'Skipped: no fingerprint' })
       }
@@ -607,8 +586,7 @@ export async function processFiles(
 
         if (bestRecordingId) {
           try {
-            await acquireMB()
-            const recording = await lookupRecording(bestRecordingId, mbCreds)
+            const recording = await musicbrainz.getRecording(bestRecordingId, mbCreds)
             result.bestMatch = recording
             // The recording lookup lists a limited number of releases. If the
             // file's release isn't among them, ask MusicBrainz for that one
@@ -616,7 +594,7 @@ export async function processFiles(
             const ownRelease = fileIds.releaseIds[0]
             if (ownRelease && !recording.releases.some(r => fileIds.releaseIds.includes(r.id))) {
               try {
-                const found = releaseFromTracklist(await fetchReleaseTracklist(ownRelease, mbCreds, acquireMB), recording.id)
+                const found = releaseFromTracklist(await musicbrainz.getRelease(ownRelease, mbCreds), recording.id)
                 if (found) recording.releases.push(found)
               } catch (e: unknown) {
                 log.debug('process', `Could not look up the file's release ${ownRelease}: ${(e as Error).message}`, { path: filePath })

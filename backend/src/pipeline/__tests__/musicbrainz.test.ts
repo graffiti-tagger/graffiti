@@ -1,7 +1,10 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { jsonResponse } from '../../__tests__/helpers.js'
-import { lookupRecording } from '../musicbrainz.js'
+import { MusicBrainzClient } from '../../musicbrainz/client.js'
+
+const client = new MusicBrainzClient({ minGapMs: 0 })
+const lookupRecording = (id: string, creds?: { username: string; password: string }) => client.getRecording(id, creds)
 
 // Minimal MB recording response for one track on one release
 function mbRecordingFixture(overrides: Record<string, unknown> = {}) {
