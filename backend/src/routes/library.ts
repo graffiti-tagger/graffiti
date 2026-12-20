@@ -85,14 +85,15 @@ export function parseConditions(raw?: string): TrackCondition[] | string {
   return out
 }
 
-/** albumGainExplanation for the albums of these rows (as Health groups them) whose album gain differs. */
-function albumGainWhy(rows: Array<{ path: string; tags_json: string; album_gain?: string | null; albumartist?: string | null; artist?: string | null; album?: string | null }>): string {
+/** albumGainExplanation for the albums of these rows (as Health groups them) whose album gain differs, joined. */
+function albumGainWhy(rows: Array<{ path: string; tags_json: string; album_gain?: string | null; albumartist?: string | null; artist?: string | null; album?: string | null }>): { detail: string; fix: string } | null {
   const albums = new Map<string, typeof rows>()
   for (const r of rows) albums.set(albumIdentity(r), [...(albums.get(albumIdentity(r)) ?? []), r])
-  return [...albums.values()]
+  const found = [...albums.values()]
     .filter(tracks => tracks.every(t => t.album))
-    .map(tracks => albumGainExplanation(tracks.map(t => ({ path: t.path, tags_json: t.tags_json, album_gain: t.album_gain !== undefined ? t.album_gain : albumGainOf(JSON.parse(t.tags_json || '{}')) }))))
-    .filter(Boolean).join(' ')
+    .flatMap(tracks => albumGainExplanation(tracks.map(t => ({ path: t.path, tags_json: t.tags_json, album_gain: t.album_gain !== undefined ? t.album_gain : albumGainOf(JSON.parse(t.tags_json || '{}')) }))) ?? [])
+  if (!found.length) return null
+  return { detail: found.map(f => f.detail).join(' '), fix: [...new Set(found.map(f => f.fix))].join(' ') }
 }
 
 export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, deps) => {
@@ -376,12 +377,12 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
       return ids.releaseIds.length > 0 || ids.releaseGroupIds.length > 0
     })
     // Album gain differs: what differs and why ReplayGain left it so
-    const gainWhy = issues.some(i => i.key === ALBUM_GAIN_DIFFERS) ? albumGainWhy(rows) : ''
+    const gainWhy = issues.some(i => i.key === ALBUM_GAIN_DIFFERS) ? albumGainWhy(rows) : null
     return {
       total,
       issues: issues.map(i => {
-        const detail = i.key === ALBUM_GAIN_DIFFERS && gainWhy ? gainWhy : undefined
-        return { ...i, ...issueLabel(i), fix: issueFix(i), actions: issueActions(i), hint: detail ? `${detail} ${issueHint(i)}` : issueHint(i), ...(detail ? { detail } : {}) }
+        const why = i.key === ALBUM_GAIN_DIFFERS ? gainWhy : null
+        return { ...i, ...issueLabel(i), fix: issueFix(i), actions: issueActions(i), hint: why ? `${why.detail} ${why.fix}` : issueHint(i), ...(why ? { detail: why.detail } : {}) }
       }),
       fixes: fixGroups(issues, { hasReleaseId }),
       hasReleaseId,

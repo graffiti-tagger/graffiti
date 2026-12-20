@@ -1,6 +1,7 @@
 // ReplayGain: for chosen inbox or library files, and the library-wide job.
 import type { FastifyPluginAsync, FastifyReply } from 'fastify'
 import path from 'path'
+import fs from 'fs/promises'
 import type Database from 'better-sqlite3'
 import { albumGainExplanation, albumGroupsOf, type runReplayGain } from '../pipeline/replaygain.js'
 import { ALBUM_GAIN_DIFFERS, albumIssues, healthPolicy } from '../pipeline/health.js'
@@ -41,14 +42,22 @@ function albumRunGroups(db: Database.Database, paths: string[]): Array<{ paths: 
   return groups
 }
 
-/** After an album run: why the album's gain still differs (albumGainExplanation), or '' when it is the same throughout. */
-function albumGainStillDiffers(db: Database.Database, paths: string[], config: Config): string {
-  const rows = paths.flatMap(p => getTrackByPath(db, p) ?? [])
-  if (!rows.length || !rows.every(r => r.album)) return ''
-  const issues = albumIssues(rows.map(r => ({ album: r.album, album_gain: r.album_gain ?? null })), healthPolicy(config))
-  if (!issues.some(i => i.key === ALBUM_GAIN_DIFFERS)) return ''
-  return albumGainExplanation(rows.map(r => ({ path: r.path, tags_json: r.tags_json, album_gain: r.album_gain ?? null })))
+/**
+ * After a library run: for each album (as Health counts it) of these files
+ * whose album gain still differs, what differs, why and the fix.
+ */
+function albumGainStillDiffers(db: Database.Database, paths: string[], config: Config): string[] {
+  const policy = healthPolicy(config)
+  return healthAlbumRows(db, paths).flatMap(rows => {
+    if (!rows.length || !rows.every(r => r.album)) return []
+    const issues = albumIssues(rows.map(r => ({ album: r.album, album_gain: r.album_gain ?? null })), policy)
+    if (!issues.some(i => i.key === ALBUM_GAIN_DIFFERS)) return []
+    const why = albumGainExplanation(rows.map(r => ({ path: r.path, tags_json: r.tags_json, album_gain: r.album_gain ?? null })))
+    return why ? [`"${rows[0].album}": album gain still differs. ${why.detail} ${why.fix}`] : []
+  })
 }
+
+const exists = (p: string) => fs.access(p).then(() => true, () => false)
 
 export const replayGainRoutes: FastifyPluginAsync<ReplayGainRouteDeps> = async (app, deps) => {
   const readTags = (p: string) => deps.driverFor(p).readTags(p)
@@ -59,9 +68,9 @@ export const replayGainRoutes: FastifyPluginAsync<ReplayGainRouteDeps> = async (
    * so album gain covers the album and not other albums in the same folder.
    * With `album`, one run per album as Health counts it (healthAlbumRows):
    * every indexed track of the album, whatever its folder or release ID, so
-   * a fix from Health leaves one album gain. Afterwards each album is checked
-   * again; if its album gain still differs the job ends with a warning that
-   * says why. Answers 202 with the job at once: rsgain can take minutes,
+   * a fix from Health leaves one album gain. Afterwards each library album
+   * is checked again; if its album gain still differs, or files asked for no
+   * longer exist, the job ends done with a warning that says why. Answers 202 with the job at once: rsgain can take minutes,
    * and a request held that long ties up one of the browser's few
    * connections (#1). The page follows the job on GET /api/jobs/stream.
    * A failed album doesn't stop the others; the job fails at the end,
@@ -86,10 +95,21 @@ export const replayGainRoutes: FastifyPluginAsync<ReplayGainRouteDeps> = async (
         let done = 0
         let firstError: string | null = null
         const warnings: string[] = []
-        const groups = healthAlbums ?? (await albumGroupsOf(filePaths, readTags)).map(paths => ({ paths, album: null }))
-        for (const group of groups) {
+        // A page loaded before files were moved or deleted (the duplicates
+        // fix) can still send them: leave them out, and say so
+        const gone = new Set<string>()
+        for (const p of filePaths) if (!(await exists(p))) gone.add(p)
+        if (gone.size === filePaths.length) throw new Error(`${gone.size === 1 ? 'The file no longer exists' : 'None of the files exist any more'} (moved or deleted?): reload the page and try again`)
+        if (gone.size) {
+          const names = [...gone].map(p => path.basename(p))
+          warnings.push(`${gone.size === 1 ? '1 file no longer exists' : `${gone.size} files no longer exist`} (${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}), so ${gone.size === 1 ? 'it was' : 'they were'} left out.`)
+        }
+        const present = filePaths.filter(p => !gone.has(p))
+        const groups = healthAlbums
+          ? healthAlbums.map(g => g.paths.filter(p => !gone.has(p))).filter(g => g.length)
+          : await albumGroupsOf(present, readTags)
+        for (const groupPaths of groups) {
           if (job.signal.aborted) break
-          const groupPaths = group.paths
           const dir = path.dirname(groupPaths[0])
           try {
             await deps.runReplayGain(groupPaths, config.bins.rsgain, config.replaygainStandard, job.signal,
@@ -97,10 +117,6 @@ export const replayGainRoutes: FastifyPluginAsync<ReplayGainRouteDeps> = async (
             job.report(undefined)
             deps.log.info('replaygain', `ReplayGain written to ${groupPaths.length} file(s)`, { path: dir })
             if (opts.rescan) await uncancellable(() => Promise.all(groupPaths.map(p => deps.rescanFile(p))))
-            if (healthAlbums) {
-              const still = albumGainStillDiffers(db, groupPaths, config)
-              if (still) warnings.push(`${group.album ? `"${group.album}": a` : 'A'}lbum gain still differs. ${still}`)
-            }
           } catch (err) {
             if (job.signal.aborted) break
             firstError ??= `ReplayGain failed for ${dir}: ${(err as Error).message}`
@@ -109,6 +125,8 @@ export const replayGainRoutes: FastifyPluginAsync<ReplayGainRouteDeps> = async (
           job.progress(done)
         }
         if (firstError) throw new Error(firstError)
+        // Library files: check their albums again, as Health will
+        if (opts.rescan && !job.signal.aborted) warnings.push(...albumGainStillDiffers(db, present, config))
         if (warnings.length) {
           job.warn(warnings.join(' '))
           return { warning: warnings.join(' ') }

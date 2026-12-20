@@ -5,7 +5,7 @@
 // test files, which would hide the split.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replayGainRoutes } from '../replaygain.js'
 import { libraryRoutes } from '../library.js'
@@ -119,23 +119,67 @@ async function healthIssuesOf(a: Awaited<ReturnType<typeof app>>, paths: string[
   return (await a.inject({ method: 'POST', url: '/api/library/health-issues', payload: { paths } })).json().issues as Array<{ key: string; hint: string; detail?: string }>
 }
 
-test('a run on chosen files still splits by release ID; Health says why the gain differs', async t => {
+/** How many files each rsgain run since `from` covered. */
+async function runSizes(from: number): Promise<number[]> {
+  const lines = (await readFile(RUNS, 'utf8')).trim().split('\n').slice(from)
+  return lines.map(l => l.split('.mp3').length - 1)
+}
+const runCount = async () => (await readFile(RUNS, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length
+
+// The maintainer's case: duplicates resolved, keeping a "(1)" copy from
+// another release, left 9 + 1 release IDs in one folder; ReplayGain then
+// ran twice (9 files, 1 file) and the album stayed on Health
+test('resolve duplicates keeping a copy from another release, then ReplayGain: the album leaves Health', async t => {
   if (!(await canRun())) return t.skip('needs ffmpeg')
-  const album = 'Two Releases'
-  const paths = await mp3s(Array.from({ length: 4 }, (_, i) => ({
-    dir: 'Morning Glory/Two Releases', name: `${i + 1}.mp3`,
-    tags: tags(album, i + 1, { musicbrainz_releaseid: i < 2 ? 'release-c' : 'release-d' }),
+  const album = 'Duplicates Then Gain'
+  const dir = 'Morning Glory/Duplicates Then Gain'
+  const originals = await mp3s(Array.from({ length: 10 }, (_, i) => ({
+    dir, name: `${String(i + 1).padStart(2, '0')} Track ${i + 1}.mp3`, tags: tags(album, i + 1, { musicbrainz_releaseid: 'release-a' }),
   })))
+  const [copy] = await mp3s([{ dir, name: '05 Track 5 (1).mp3', tags: tags(album, 5, { musicbrainz_releaseid: 'release-b' }) }])
   const a = await app()
-  const job = await finishedJob(await a.inject({ method: 'POST', url: '/api/library/replaygain', payload: { paths } }))
-  assert.equal(job.status, 'done', job.error)
+  const stalePaths = await healthAlbumPaths(a, album)
+  assert.equal(stalePaths.length, 11)
+  const resolved = await a.inject({ method: 'POST', url: '/api/library/duplicates/resolve', payload: { keep: [copy], remove: [originals[4]], action: 'move', confirmed: true } })
+  assert.equal(resolved.statusCode, 200, resolved.body)
+  assert.equal(resolved.json().moved.length, 1)
+
+  // Health counts the 10 tracks left, with their album gains as indexed
+  const listed = getUnhealthyAlbums(getDb(), healthPolicy({})).find(x => x.album === album)!
+  assert.equal(listed.n_tracks, 10)
+  assert.deepEqual(listed.issues.map(i => [i.key, i.count]), [['album_gain_differs', 10]])
+
+  // A page loaded before the resolve sends the old paths, without album:
+  // true (as before this fix). rsgain runs 9 + 1; the job says so, and why
+  const before = await runCount()
+  const old = await finishedJob(await a.inject({ method: 'POST', url: '/api/library/replaygain', payload: { paths: stalePaths } }))
+  assert.equal(old.status, 'done', old.error)
+  assert.deepEqual(await runSizes(before), [9, 1])
+  const fix = 'Set the release ID (MusicBrainz in Fix, or Refetch) to match the rest of the album, then run ReplayGain on the album.'
+  const why = '2 different album gains. 1 track has a different release ID (05 Track 5 (1).mp3), so ReplayGain on a folder or the whole library splits the album.'
+  assert.equal(old.warning, `1 file no longer exists (05 Track 5.mp3), so it was left out. "${album}": album gain still differs. ${why} ${fix}`)
   assert.equal(albumGainDiffers(album), true)
+  // Health points at the track's release ID, not at ReplayGain again
+  const paths = await healthAlbumPaths(a, album)
   const issue = (await healthIssuesOf(a, paths)).find(i => i.key === 'album_gain_differs')
-  assert.equal(issue?.detail, '2 different album gains. Tracks have 2 release IDs, so ReplayGain on a folder or the whole library treats them as separate albums.')
-  assert.equal(issue?.hint, `${issue?.detail} Run ReplayGain (rsgain) on the whole album.`)
-  // The album fix then gives it one gain
-  assert.equal((await finishedJob(await a.inject({ method: 'POST', url: '/api/library/replaygain', payload: { paths, album: true } }))).warning, undefined)
-  assert.equal(albumGainDiffers(album), false)
+  assert.equal(issue?.detail, why)
+  assert.equal(issue?.hint, `${why} ${fix}`)
+
+  // The album fix: one run over the 10 tracks, and the album leaves Health
+  const fixed = await finishedJob(await a.inject({ method: 'POST', url: '/api/library/replaygain', payload: { paths, album: true } }))
+  assert.equal(fixed.status, 'done', fixed.error)
+  assert.equal(fixed.warning, undefined)
+  assert.deepEqual(await runSizes(before + 2), [10])
+  // No issue left (the test files score below 100 for tags they lack, so the album itself stays listed)
+  assert.deepEqual(getUnhealthyAlbums(getDb(), healthPolicy({})).find(x => x.album === album)?.issues, [])
+})
+
+test('ReplayGain on files that are all gone fails, saying so', async () => {
+  const a = await app()
+  const gone = join(env.library, 'Gone', '01.mp3')
+  const job = await finishedJob(await a.inject({ method: 'POST', url: '/api/library/replaygain', payload: { paths: [gone], album: true } }))
+  assert.equal(job.status, 'failed')
+  assert.match(job.error ?? '', /no longer exists/)
 })
 
 test('album fix-run that leaves the gain differing ends with a warning, and Health keeps the issue', async t => {
@@ -149,8 +193,8 @@ test('album fix-run that leaves the gain differing ends with a warning, and Heal
   const a = await app()
   const job = await finishedJob(await a.inject({ method: 'POST', url: '/api/library/replaygain', payload: { paths: paths.slice(0, 1), album: true } }))
   assert.equal(job.status, 'done', job.error)
-  const why = '2 different album gains. Tracks are in 2 folders, so ReplayGain on a folder or the whole library treats them as separate albums.'
-  assert.equal(job.warning, `"${album}": album gain still differs. ${why}`)
+  const why = '2 different album gains. 1 track is in another folder (03 skip.mp3), so ReplayGain on a folder or the whole library splits the album.'
+  assert.equal(job.warning, `"${album}": album gain still differs. ${why} Run ReplayGain (rsgain) on the whole album.`)
   assert.deepEqual(job.result, { warning: job.warning })
   assert.equal(job.label, `ReplayGain: ${album}`)
   assert.equal(albumGainDiffers(album), true)

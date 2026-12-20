@@ -174,40 +174,74 @@ export async function albumGainGroups(paths: string[], readTags: ReadTags = p =>
   return groups.filter(g => g.some(p => given.has(p)))
 }
 
+export interface AlbumSplitReason {
+  kind: 'folders' | 'release_id' | 'album_artist'
+  /** "1 track has a different release ID (05 Gimme Heroin (1).mp3)" */
+  text: string
+}
+
+const releaseIdOf = (tags: Tags) => fileIdentifiers(tags).releaseIds[0] ?? ''
+const fileNames = (paths: string[]) => {
+  const names = paths.map(p => path.basename(p))
+  return names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`
+}
+const tracksThat = (n: number, one: string, many: string) => n === 1 ? `1 track ${one}` : `${n} tracks ${many}`
+
+/** The files outside the largest group by `keyOf`; [] when all share one key. */
+function outliers(files: Array<{ path: string; tags: Tags }>, keyOf: (f: { path: string; tags: Tags }) => string): string[] {
+  const by = new Map<string, string[]>()
+  for (const f of files) by.set(keyOf(f), [...(by.get(keyOf(f)) ?? []), f.path])
+  if (by.size <= 1) return []
+  const largest = new Set([...by.values()].sort((a, b) => b.length - a.length)[0])
+  return files.map(f => f.path).filter(p => !largest.has(p))
+}
+
 /**
  * Why groupByAlbum splits these files (one Health album) into more than one
- * album: "tracks are in 2 folders", "tracks have 2 release IDs". [] when it
- * keeps them together.
+ * album, naming the tracks that differ from the rest: "1 track has a
+ * different release ID (05.mp3)", "2 tracks are in another folder (...)".
+ * [] when it keeps them together.
  */
-export function albumSplitReasons(files: Array<{ path: string; tags: Tags }>): string[] {
+export function albumSplitReasons(files: Array<{ path: string; tags: Tags }>): AlbumSplitReason[] {
   if (groupByAlbum(files).length <= 1) return []
-  const reasons: string[] = []
-  const folders = new Set(files.map(f => path.dirname(f.path))).size
-  if (folders > 1) reasons.push(`tracks are in ${folders} folders`)
-  const releases = new Set(files.map(f => fileIdentifiers(f.tags).releaseIds[0] ?? '').filter(Boolean)).size
-  if (releases > 1) reasons.push(`tracks have ${releases} release IDs`)
-  const albumArtists = new Set(files.map(f => firstStr(f.tags, 'albumartist'))).size
-  if (albumArtists > 1) reasons.push(files.some(f => !firstStr(f.tags, 'albumartist')) ? 'some tracks have no album artist tag' : `tracks have ${albumArtists} album artist tags`)
+  const reasons: AlbumSplitReason[] = []
+  const folder = outliers(files, f => path.dirname(f.path))
+  if (folder.length) reasons.push({ kind: 'folders', text: `${tracksThat(folder.length, 'is', 'are')} in another folder (${fileNames(folder)})` })
+  // Tracks without a release ID only split off when there are two or more
+  if (new Set(files.map(f => releaseIdOf(f.tags)).filter(Boolean)).size > 1) {
+    const release = outliers(files, f => releaseIdOf(f.tags))
+    if (release.length) reasons.push({ kind: 'release_id', text: `${tracksThat(release.length, 'has', 'have')} a different release ID (${fileNames(release)})` })
+  }
+  const albumArtist = outliers(files, f => firstStr(f.tags, 'albumartist'))
+  if (albumArtist.length) {
+    const none = files.filter(f => albumArtist.includes(f.path)).every(f => !firstStr(f.tags, 'albumartist'))
+    reasons.push({ kind: 'album_artist', text: `${tracksThat(albumArtist.length, 'has', 'have')} ${none ? 'no' : 'a different'} album artist tag (${fileNames(albumArtist)})` })
+  }
   return reasons
 }
 
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
-const listed = (parts: string[]) => parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
 
 /**
- * What is wrong with one Health album's album gain, and why ReplayGain run
- * on folders or the whole library leaves it so. `album_gain` as albumGainOf
- * gives it. '' when the album gain is the same on every track.
+ * One Health album whose album gain differs: what differs and why folder or
+ * library ReplayGain runs split it (`detail`), and what to do (`fix`). The
+ * fix for a track with another release ID or album artist is that tag, not
+ * ReplayGain: a later library run would split the album again. null when
+ * the album gain is the same on every track. `album_gain` as albumGainOf
+ * gives it.
  */
-export function albumGainExplanation(rows: Array<{ path: string; tags_json: string; album_gain: string | null }>): string {
+export function albumGainExplanation(rows: Array<{ path: string; tags_json: string; album_gain: string | null }>): { detail: string; fix: string } | null {
   const missing = rows.filter(r => !r.album_gain).length
   const values = new Set(rows.map(r => r.album_gain).filter(Boolean)).size
-  if (values === 0 || (values === 1 && missing === 0)) return ''
+  if (values === 0 || (values === 1 && missing === 0)) return null
   const parts = [
     ...(values > 1 ? [`${values} different album gains`] : []),
     ...(missing ? [`${missing} of ${rows.length} tracks ${missing === 1 ? 'has' : 'have'} none`] : []),
   ]
   const reasons = albumSplitReasons(rows.map(r => ({ path: r.path, tags: parseTags(r.tags_json) })))
-  const why = reasons.length ? ` ${sentence(listed(reasons))}, so ReplayGain on a folder or the whole library treats them as separate albums.` : ''
-  return `${sentence(parts.join('; '))}.${why}`
+  const why = reasons.length ? ` ${sentence(reasons.map(r => r.text).join('; '))}, so ReplayGain on a folder or the whole library splits the album.` : ''
+  const tag = reasons.find(r => r.kind === 'release_id') ? 'release ID (MusicBrainz in Fix, or Refetch)'
+    : reasons.find(r => r.kind === 'album_artist') ? 'album artist tag' : null
+  const fix = tag ? `Set the ${tag} to match the rest of the album, then run ReplayGain on the album.` : 'Run ReplayGain (rsgain) on the whole album.'
+  return { detail: `${sentence(parts.join('; '))}.${why}`, fix }
 }

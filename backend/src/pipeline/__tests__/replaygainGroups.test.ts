@@ -122,19 +122,27 @@ test('one folder with two albums gets two album gains, each shared within its al
   assert.notEqual(String((await driver.readTags(loud[0])).replaygain_track_gain), String((await driver.readTags(loud[1])).replaygain_track_gain))
 })
 
-test('albumSplitReasons: why one Health album gets several album gains from folder runs', () => {
+test('albumSplitReasons: why one Health album gets several album gains from folder runs, naming the odd tracks', () => {
   const t = (albumartist: string, releaseId = '') => ({ artist: 'X', ...(albumartist ? { albumartist } : {}), album: 'A', ...(releaseId ? { musicbrainz_releaseid: releaseId } : {}) })
-  assert.deepEqual(albumSplitReasons([{ path: '/m/A/1.mp3', tags: t('X') }, { path: '/m/A/2.mp3', tags: t('X') }]), [])
-  assert.deepEqual(albumSplitReasons([{ path: '/m/A/1.mp3', tags: t('X', 'r1') }, { path: '/m/A/2.mp3', tags: t('X', 'r2') }]), ['tracks have 2 release IDs'])
-  assert.deepEqual(albumSplitReasons([{ path: '/m/A/1.mp3', tags: t('X') }, { path: '/m/A (1)/2.mp3', tags: t('X') }]), ['tracks are in 2 folders'])
+  const texts = (files: Array<{ path: string; tags: Record<string, unknown> }>) => albumSplitReasons(files).map(r => [r.kind, r.text])
+  assert.deepEqual(texts([{ path: '/m/A/1.mp3', tags: t('X') }, { path: '/m/A/2.mp3', tags: t('X') }]), [])
+  // 9 + 1: a kept "(1)" copy from another release
+  const nine = Array.from({ length: 9 }, (_, i) => ({ path: `/m/A/0${i + 1}.mp3`, tags: t('X', 'r1') }))
+  assert.deepEqual(texts([...nine, { path: '/m/A/05 (1).mp3', tags: t('X', 'r2') }]), [['release_id', '1 track has a different release ID (05 (1).mp3)']])
+  // Tracks without a release ID join the only one there is
+  assert.deepEqual(texts([{ path: '/m/A/1.mp3', tags: t('X', 'r1') }, { path: '/m/A/2.mp3', tags: t('X') }]), [])
+  assert.deepEqual(texts([{ path: '/m/A/1.mp3', tags: t('X') }, { path: '/m/A/2.mp3', tags: t('X') }, { path: '/m/A (1)/3.mp3', tags: t('X') }]), [['folders', '1 track is in another folder (3.mp3)']])
   // Health falls back to the artist; folder runs use the album artist tag only
-  assert.deepEqual(albumSplitReasons([{ path: '/m/A/1.mp3', tags: t('X') }, { path: '/m/A/2.mp3', tags: t('') }]), ['some tracks have no album artist tag'])
+  assert.deepEqual(texts([{ path: '/m/A/1.mp3', tags: t('X') }, { path: '/m/A/2.mp3', tags: t('X') }, { path: '/m/A/3.mp3', tags: t('') }]), [['album_artist', '1 track has no album artist tag (3.mp3)']])
 })
 
-test('albumGainExplanation: what differs, then why', () => {
+test('albumGainExplanation: what differs, why, and the fix', () => {
   const row = (path: string, album_gain: string | null, releaseId = 'r1') => ({ path, album_gain, tags_json: JSON.stringify({ albumartist: 'X', album: 'A', musicbrainz_releaseid: releaseId }) })
-  assert.equal(albumGainExplanation([row('/m/A/1.mp3', '-1.00 dB'), row('/m/A/2.mp3', '-1.00 dB')]), '')
-  assert.equal(albumGainExplanation([row('/m/A/1.mp3', '-1.00 dB'), row('/m/A/2.mp3', null)]), '1 of 2 tracks has none.')
-  assert.equal(albumGainExplanation([row('/m/A/1.mp3', '-1.00 dB'), row('/m/B/2.mp3', '-2.00 dB', 'r2'), row('/m/B/3.mp3', null, 'r2')]),
-    '2 different album gains; 1 of 3 tracks has none. Tracks are in 2 folders and tracks have 2 release IDs, so ReplayGain on a folder or the whole library treats them as separate albums.')
+  assert.equal(albumGainExplanation([row('/m/A/1.mp3', '-1.00 dB'), row('/m/A/2.mp3', '-1.00 dB')]), null)
+  assert.deepEqual(albumGainExplanation([row('/m/A/1.mp3', '-1.00 dB'), row('/m/A/2.mp3', null)]),
+    { detail: '1 of 2 tracks has none.', fix: 'Run ReplayGain (rsgain) on the whole album.' })
+  assert.deepEqual(albumGainExplanation([row('/m/A/1.mp3', '-1.00 dB'), row('/m/A/2.mp3', '-1.00 dB'), row('/m/A/3.mp3', '-2.00 dB', 'r2')]), {
+    detail: '2 different album gains. 1 track has a different release ID (3.mp3), so ReplayGain on a folder or the whole library splits the album.',
+    fix: 'Set the release ID (MusicBrainz in Fix, or Refetch) to match the rest of the album, then run ReplayGain on the album.',
+  })
 })
