@@ -217,7 +217,10 @@ curl http://localhost:3001/api/library/tracks              # every indexed track
 # startsWith, empty, notEmpty, differs (within the album folder) or unhealthy
 curl -G http://localhost:3001/api/library/tracks --data-urlencode 'where=[{"key":"genre","op":"empty"}]' --data-urlencode 'search=saltwater'
 curl "http://localhost:3001/api/library/values?key=albumartist&q=ark"   # a tag's values with track counts
-curl http://localhost:3001/api/library/tree                # artist → album → tracks
+curl http://localhost:3001/api/library/tree                # artists, with album and track counts
+curl "http://localhost:3001/api/library/tree/albums?artist=A"           # one artist's albums
+curl "http://localhost:3001/api/library/tree/tracks?artist=A&album=B"   # one album's tracks and their tags
+curl "http://localhost:3001/api/library/tree/search?q=glass"            # artists, albums and titles matching
 curl "http://localhost:3001/api/tags?path=/music/A/B/01.flac"
 curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
   "http://localhost:3001/api/tags?path=/music/A/B/01.flac"

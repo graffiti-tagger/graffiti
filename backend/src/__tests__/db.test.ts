@@ -8,7 +8,7 @@ import {
   getTagPrefs, upsertTagPrefs, deleteTagPrefs,
   insertPendingSubmissions, getPendingSubmissions, hasPathInQueue,
   resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions,
-  getLibraryTree, trackToApiRow, getUnhealthyAlbums, getTagsJsonByPaths, rereadTagsOnce, getTagSchema, deleteTagDefinition,
+  trackToApiRow, getUnhealthyAlbums, getTagsJsonByPaths, rereadTagsOnce, getTagSchema, deleteTagDefinition,
 } from '../db.js'
 import type { Database } from 'better-sqlite3'
 
@@ -377,66 +377,6 @@ describe('db — AcoustID submission queue', () => {
     const removed = removeStaleSubmissions(db)
     assert.equal(removed, 0)
     assert.equal(getPendingSubmissions(db).length, 1)
-  })
-})
-
-describe('db — getLibraryTree', () => {
-  beforeEach(() => { db = makeTestDb() })
-
-  test('returns empty array when no tracks', () => {
-    assert.deepEqual(getLibraryTree(db), [])
-  })
-
-  test('groups tracks by albumartist and album', () => {
-    upsertTrack(db, makeTrack({ path: '/a/1.flac', albumartist: 'Artist A', album: 'Album 1', tracknumber: '1', title: 'T1', date: '2020' }))
-    upsertTrack(db, makeTrack({ path: '/a/2.flac', albumartist: 'Artist A', album: 'Album 1', tracknumber: '2', title: 'T2', date: '2020' }))
-    upsertTrack(db, makeTrack({ path: '/b/1.flac', albumartist: 'Artist B', album: 'Album B', tracknumber: '1', title: 'T3', date: '2019' }))
-
-    const tree = getLibraryTree(db)
-    assert.equal(tree.length, 2)
-
-    const artistA = tree.find(a => a.artist === 'Artist A')!
-    assert.ok(artistA)
-    assert.equal(artistA.albums.length, 1)
-    assert.equal(artistA.albums[0].tracks.length, 2)
-    assert.equal(artistA.albums[0].tracks[0].n, 1)
-    assert.equal(artistA.albums[0].tracks[1].n, 2)
-  })
-
-  test('sorts artists alphabetically', () => {
-    upsertTrack(db, makeTrack({ path: '/z', albumartist: 'Zebra', album: 'Z' }))
-    upsertTrack(db, makeTrack({ path: '/a', albumartist: 'Aardvark', album: 'A' }))
-    const tree = getLibraryTree(db)
-    assert.equal(tree[0].artist, 'Aardvark')
-    assert.equal(tree[1].artist, 'Zebra')
-  })
-
-  test('falls back to artist when albumartist is null', () => {
-    upsertTrack(db, makeTrack({ path: '/a', albumartist: null, artist: 'Solo Artist' }))
-    const tree = getLibraryTree(db)
-    assert.equal(tree[0].artist, 'Solo Artist')
-  })
-
-  test('orders a multi-disc album by disc, then track', () => {
-    const t = (path: string, discnumber: string | null, tracknumber: string) =>
-      upsertTrack(db, makeTrack({ path, albumartist: 'A', album: 'Box', discnumber, tracknumber }))
-    t('/d2t1', '2', '1')
-    t('/d1t2', '1', '2')
-    t('/d3t1', '3/3', '1')
-    t('/d1t1', '1', '1')
-    t('/nodisc', null, '3')
-    const tracks = getLibraryTree(db)[0].albums[0].tracks
-    assert.deepEqual(tracks.map(x => [x.path, x.disc, x.n]), [
-      ['/d1t1', 1, 1], ['/d1t2', 1, 2], ['/nodisc', 1, 3], ['/d2t1', 2, 1], ['/d3t1', 3, 1],
-    ])
-  })
-
-  test('sorts albums within an artist by year', () => {
-    upsertTrack(db, makeTrack({ path: '/b', albumartist: 'A', album: 'Later', date: '2022', tracknumber: '1' }))
-    upsertTrack(db, makeTrack({ path: '/a', albumartist: 'A', album: 'Earlier', date: '2018', tracknumber: '1' }))
-    const albums = getLibraryTree(db)[0].albums
-    assert.equal(albums[0].name, 'Earlier')
-    assert.equal(albums[1].name, 'Later')
   })
 })
 

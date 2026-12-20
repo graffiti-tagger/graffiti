@@ -28,7 +28,8 @@ const ROUTES: Array<[string, string]> = [
   ['POST', '/api/library/musicbrainz/apply-tags'],
   ['GET', '/api/library/rebuild/status'], ['POST', '/api/library/rebuild'], ['POST', '/api/library/scan'], ['GET', '/api/library/tracks'], ['GET', '/api/library/values'],
   ['GET', '/api/library/stats'], ['GET', '/api/library/albums/paths'], ['POST', '/api/library/track-albums'],
-  ['GET', '/api/library/tree'], ['GET', '/api/library/albums'], ['GET', '/api/library/path-review'], ['POST', '/api/library/path-review'],
+  ['GET', '/api/library/tree'], ['GET', '/api/library/tree/albums'], ['GET', '/api/library/tree/tracks'],
+  ['GET', '/api/library/tree/paths'], ['GET', '/api/library/tree/search'], ['GET', '/api/library/albums'], ['GET', '/api/library/path-review'], ['POST', '/api/library/path-review'],
   ['POST', '/api/library/audit-tags'], ['POST', '/api/library/recompute-health'], ['POST', '/api/library/health-issues'], ['POST', '/api/library/delete'],
 ]
 
