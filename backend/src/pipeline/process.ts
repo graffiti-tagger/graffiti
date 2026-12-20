@@ -17,9 +17,14 @@ import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
 export type FilePhase = 'running' | 'needs-review' | 'done' | 'error'
 
+/**
+ * `message` is a short sentence for the panel. `detail` is the raw text behind
+ * it (a tool's stderr, an HTTP error), shown on request and kept in the event log.
+ * `reason` says why a file needs review.
+ */
 export type ProcessEvent =
-  | { path: string; step: string; status: StepStatus; message?: string }
-  | { path: string; phase: FilePhase; error?: string; result?: FileResult }
+  | { path: string; step: string; status: StepStatus; message?: string; detail?: string }
+  | { path: string; phase: FilePhase; error?: string; detail?: string; reason?: string; result?: FileResult }
 
 export interface FileResult {
   acoustidMatches: AcoustIDMatch[]
@@ -301,11 +306,45 @@ export function reviewReason(
   return null
 }
 
+/** Short reason a file needs review, for the panel; null when it is ready. reviewReason has the full one. */
+export function reviewSummary(
+  result: Pick<FileResult, 'bestMatch' | 'confidence' | 'isDuplicate' | 'albumMismatch' | 'idMismatch'>,
+  threshold: number,
+): string | null {
+  if (result.isDuplicate) return 'Already in the library'
+  if (result.idMismatch?.length) return 'Match differs from the file\'s MusicBrainz IDs'
+  if (result.albumMismatch) return 'Match is from a different album'
+  if (!result.bestMatch) return 'No match found'
+  if (result.confidence < threshold) return `Match confidence ${percent(result.confidence)} is below ${percent(threshold)}`
+  return null
+}
+
+const MAX_DETAIL = 4000
+
+/**
+ * A failed step as a short sentence plus the raw error (message and stderr)
+ * as detail. A tool that isn't installed is named, with where to set it.
+ */
+export function describeFailure(summary: string, err: unknown): { message: string; detail?: string } {
+  const e = err as (NodeJS.ErrnoException & { stderr?: string }) | undefined
+  const message = (e?.message ?? String(err)).trim()
+  const stderr = e?.stderr?.trim()
+  // execFile's message already ends with the tool's stderr
+  const raw = stderr && !message.includes(stderr) ? `${message}\n${stderr}` : message
+  const detail = raw ? (raw.length > MAX_DETAIL ? `${raw.slice(0, MAX_DETAIL - 1)}…` : raw) : undefined
+  if (e?.code === 'ENOENT' && e.path && /^spawn /.test(e.message ?? '')) {
+    return { message: `${path.basename(e.path)} not found. Check Settings > Backend Tools`, detail }
+  }
+  return { message: summary, detail }
+}
+
 /** Records a processing outcome (and failed or skipped steps) in the event log. */
 export function logProcessEvent(event: ProcessEvent, threshold: number): void {
   if ('step' in event) {
-    if (event.status === 'error') log.warn('process', `${event.step}: ${event.message ?? 'failed'}`, { path: event.path })
-    else if (event.status !== 'running') log.debug('process', `${event.step}: ${event.status}${event.message ? ` (${event.message})` : ''}`, { path: event.path })
+    // A step with a detail failed: log it where it is seen, with the raw text
+    if (event.status === 'error' || event.detail) {
+      log.warn('process', `${event.step}: ${event.message ?? 'failed'}`, { path: event.path, details: event.detail ? { detail: event.detail } : null })
+    } else if (event.status !== 'running') log.debug('process', `${event.step}: ${event.status}${event.message ? ` (${event.message})` : ''}`, { path: event.path })
     return
   }
   const r = event.result
@@ -318,7 +357,7 @@ export function logProcessEvent(event: ProcessEvent, threshold: number): void {
       details: matched ? { match: matched, recordingId: r?.bestMatch?.id, ...(r?.idMismatch?.length ? { idMismatch: r.idMismatch } : {}) } : null,
     })
   } else if (event.phase === 'error') {
-    log.error('process', `Processing failed: ${event.error ?? 'unknown error'}`, { path: event.path })
+    log.error('process', `Processing failed: ${event.error ?? 'unknown error'}`, { path: event.path, details: event.detail ? { detail: event.detail } : null })
   }
 }
 
@@ -413,11 +452,14 @@ export async function processFiles(
         ffprobe: config.bins.ffprobe,
         ffmpeg: config.bins.ffmpeg,
       })
-      emit({ path: filePath, step: 'integrity', status: integrity.ok ? 'ok' : 'error', message: integrity.message })
       if (!integrity.ok) {
-        emit({ path: filePath, phase: 'error', error: `Integrity check failed${integrity.message ? `: ${integrity.message}` : ''}` })
+        const message = integrity.toolMissing ? integrity.message! : 'The file is damaged or can\'t be decoded'
+        const detail = integrity.toolMissing ? undefined : integrity.message
+        emit({ path: filePath, step: 'integrity', status: 'error', message, detail })
+        emit({ path: filePath, phase: 'error', error: message, detail })
         return
       }
+      emit({ path: filePath, step: 'integrity', status: 'ok' })
 
       // ── 2. Audio stream info ────────────────────────────────────────
       emit({ path: filePath, step: 'audio', status: 'running' })
@@ -441,14 +483,14 @@ export async function processFiles(
           message: flags.length > 0 ? flags.map(f => f.message).join('; ') : summary,
         })
       } catch (e: unknown) {
-        emit({ path: filePath, step: 'audio', status: 'warn', message: (e as Error).message })
+        emit({ path: filePath, step: 'audio', status: 'warn', ...describeFailure('Could not read the audio stream', e) })
       }
 
       // ── 3. Fingerprint ──────────────────────────────────────────────
       let fingerprint: string | null = null
       let duration: number | null = null
       if (skipAcoustid) {
-        emit({ path: filePath, step: 'fingerprint', status: 'ok', message: 'Skipped — AcoustID tags ignored' })
+        emit({ path: filePath, step: 'fingerprint', status: 'ok', message: 'Skipped: AcoustID tags are ignored' })
       } else {
         emit({ path: filePath, step: 'fingerprint', status: 'running' })
         try {
@@ -457,7 +499,7 @@ export async function processFiles(
           duration = fp.duration
           emit({ path: filePath, step: 'fingerprint', status: 'ok' })
         } catch (e: unknown) {
-          emit({ path: filePath, step: 'fingerprint', status: 'warn', message: (e as Error).message })
+          emit({ path: filePath, step: 'fingerprint', status: 'warn', ...describeFailure('Could not fingerprint the audio', e) })
         }
       }
 
@@ -471,7 +513,7 @@ export async function processFiles(
       let bestRecordingId: string | null = null
 
       if (skipAcoustid) {
-        emit({ path: filePath, step: 'acoustid', status: 'ok', message: 'Skipped — AcoustID tags ignored' })
+        emit({ path: filePath, step: 'acoustid', status: 'ok', message: 'Skipped: AcoustID tags are ignored' })
       } else if (fingerprint && duration) {
         emit({ path: filePath, step: 'acoustid', status: 'running' })
         try {
@@ -494,11 +536,11 @@ export async function processFiles(
             })
           }
         } catch (e: unknown) {
-          emit({ path: filePath, step: 'acoustid', status: 'warn', message: (e as Error).message })
+          emit({ path: filePath, step: 'acoustid', status: 'warn', ...describeFailure('AcoustID lookup failed', e) })
         }
         await acquireAcoustID()
       } else {
-        emit({ path: filePath, step: 'acoustid', status: 'warn', message: 'Skipped — no fingerprint' })
+        emit({ path: filePath, step: 'acoustid', status: 'warn', message: 'Skipped: no fingerprint' })
       }
 
       // ── 5. Duplicate check ──────────────────────────────────────────
@@ -520,10 +562,11 @@ export async function processFiles(
       let mbMessage = ''
 
       if (skipMusicbrainz) {
-        emit({ path: filePath, step: 'musicbrainz', status: 'ok', message: 'Skipped — MusicBrainz tags ignored' })
+        emit({ path: filePath, step: 'musicbrainz', status: 'ok', message: 'Skipped: MusicBrainz tags are ignored' })
       } else {
         emit({ path: filePath, step: 'musicbrainz', status: 'running' })
         let message = ''
+        let detail: string | undefined
         let status: StepStatus = 'ok'
 
         // Album search by the file's tags. Runs even when the fingerprint
@@ -532,7 +575,7 @@ export async function processFiles(
           try {
             result.mbSearchCandidates = await searchReleases(searchArtist, searchAlbum)
           } catch (e: unknown) {
-            if (!bestRecordingId) { status = 'warn'; message = (e as Error).message }
+            if (!bestRecordingId) { status = 'warn'; ({ message, detail } = describeFailure('MusicBrainz search failed', e)) }
           }
         }
 
@@ -576,7 +619,7 @@ export async function processFiles(
               log.info('process', `Used the file's MusicBrainz IDs to pick the match: ${usedIds.join(', ')}`, { path: filePath })
             }
           } catch (e: unknown) {
-            status = 'warn'; message = (e as Error).message
+            status = 'warn'; ({ message, detail } = describeFailure('MusicBrainz lookup failed', e))
           }
         } else if (!message) {
           if (!searchArtist && !searchAlbum) {
@@ -588,7 +631,7 @@ export async function processFiles(
           }
         }
         mbMessage = message
-        emit({ path: filePath, step: 'musicbrainz', status, message })
+        emit({ path: filePath, step: 'musicbrainz', status, message, detail })
       }
 
       // ── 6b. Write identifier tags for confident matches ─────────────
@@ -613,7 +656,7 @@ export async function processFiles(
             log.warn('process', `Match IDs differ from the file's; kept the file's ${keys}`, { path: filePath, details: { conflicts } })
           }
         } catch (e: unknown) {
-          emit({ path: filePath, step: 'musicbrainz', status: 'warn', message: `Could not write MB tags: ${(e as Error).message}` })
+          emit({ path: filePath, step: 'musicbrainz', status: 'warn', ...describeFailure('Could not write the MusicBrainz tags', e) })
         }
       }
 
@@ -641,7 +684,7 @@ export async function processFiles(
           message: missing.length > 0 ? `Missing: ${missing.join(', ')}` : undefined,
         })
       } catch (e: unknown) {
-        emit({ path: filePath, step: 'tags', status: 'warn', message: (e as Error).message })
+        emit({ path: filePath, step: 'tags', status: 'warn', ...describeFailure('Could not read the tags', e) })
       }
 
       // ── 8. Cover art ────────────────────────────────────────────────
@@ -668,20 +711,19 @@ export async function processFiles(
           message: hasArt ? undefined : 'No embedded cover art',
         })
       } catch (e: unknown) {
-        emit({ path: filePath, step: 'art', status: 'warn', message: (e as Error).message })
+        emit({ path: filePath, step: 'art', status: 'warn', ...describeFailure('Could not check the cover art', e) })
       }
 
       // ── Determine final phase ───────────────────────────────────────
-      const needsReview =
-        result.isDuplicate ||
-        !!result.albumMismatch ||
-        !!result.idMismatch?.length ||
-        result.confidence < config.acoustidConfidenceThreshold
-
-      emit({ path: filePath, phase: needsReview ? 'needs-review' : 'done', result })
+      // The same rules as the event log's reason, so the two never disagree
+      const reason = reviewSummary(result, config.acoustidConfidenceThreshold)
+      emit(reason
+        ? { path: filePath, phase: 'needs-review', reason, result }
+        : { path: filePath, phase: 'done', result })
 
     } catch (e: unknown) {
-      emit({ path: filePath, phase: 'error', error: (e as Error).message })
+      const { message, detail } = describeFailure('Processing stopped unexpectedly', e)
+      emit({ path: filePath, phase: 'error', error: message, detail })
     }
   }
 

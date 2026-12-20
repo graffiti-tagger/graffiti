@@ -1272,7 +1272,9 @@ async function start() {
     const config = await readConfig()
     const readError = configReadError(config)
     if (readError) { reply.code(500); return { error: readError } }
-    return { results: reviewLibraryPaths(config) }
+    const results = reviewLibraryPaths(config)
+    // The dialog shows paths relative to the library root
+    return { results, libraryPath: path.resolve(config.libraryPath) }
   })
   app.post<{ Body: { moves: Array<{ path: string; destination: string }> } }>('/api/library/path-review', async (req, reply) => {
     const moves = req.body?.moves
