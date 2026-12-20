@@ -401,7 +401,7 @@ const LibraryTree = ({ onAddMusic }) => {
     )
   } else if (sel?.kind === 'track' && selTrackIndex !== -1) {
     detail = (
-      <TrackEditor artist={sel.artist} album={sel.album} track={selTracks[selTrackIndex]} albumNode={albumNode}
+      <TrackEditor artist={sel.artist} album={sel.album} track={selTracks[selTrackIndex]} albumPaths={selTracks.map(t => t.path)} albumNode={albumNode}
         trackIndex={selTrackIndex} trackCount={selTracks.length}
         libraryPath={settings.libraryPath} tagSettings={settings.tagSettings} isMobile={isMobile}
         onOpenAlbum={() => select({ kind: 'album', artist: sel.artist, album: sel.album })}

@@ -52,3 +52,38 @@ test('GET /api/integrity/spectrogram: a PNG of a library file; paths outside the
   assert.equal(res.rawPayload.subarray(1, 4).toString(), 'PNG')
   assert.equal((await app.inject({ url: `/api/integrity/spectrogram?path=${encodeURIComponent('/etc/passwd')}` })).statusCode, 403)
 })
+
+test('POST /api/integrity/recheck: runs a check again on the files that fail it, nothing else', async t => {
+  const why = await fixturesProblem(); if (why) return t.skip(why)
+  const f = (await fixtures())!
+  const flip = await copyTo(f.flacFlip, env.library, 'recheck-flip.flac')
+  const good = await copyTo(f.flac, env.library, 'recheck-good.flac')
+  for (const file of [flip, good]) {
+    const st = await stat(file)
+    upsertTrack(getDb(), {
+      path: file, format: 'flac', file_size: st.size, file_mtime: Math.floor(st.mtimeMs / 1000), file_birthtime: 1, title: null, artist: null,
+      albumartist: null, album: null, tracknumber: null, discnumber: null, date: null, genre: null, duration: '0:20', tags_json: '{}',
+      health_score: 100, has_cover_art: 0, picture_types: '[]',
+    })
+  }
+  const rescanned: string[] = []
+  const app = await routeApp(integrityRoutes, { rescanFile: async p => { rescanned.push(p) } })
+  const res = await app.inject(post('/api/integrity/recheck', { paths: [flip], checks: ['decode'] }))
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(res.json(), { checked: 1, failed: [] })
+  // The decode probe ran on that file only, and its result is stored
+  const row = (p: string) => getDb().prepare('SELECT integrity_json, health_score FROM tracks WHERE path = ?').get(p) as { integrity_json: string | null; health_score: number }
+  assert.ok(JSON.parse(row(flip).integrity_json!).decode)
+  assert.ok(row(flip).health_score < 100)
+  assert.equal(row(good).integrity_json, null)
+  assert.deepEqual(rescanned, [])
+
+  // Checks taken at scan (track length, structure) re-read the file
+  const again = await app.inject(post('/api/integrity/recheck', { paths: [good], checks: ['track_length', 'm4a_structure'] }))
+  assert.deepEqual(again.json(), { checked: 1, failed: [] })
+  assert.deepEqual(rescanned, [good])
+
+  assert.equal((await app.inject(post('/api/integrity/recheck', { paths: [good], checks: ['nope'] }))).statusCode, 400)
+  assert.equal((await app.inject(post('/api/integrity/recheck', { paths: [good] }))).statusCode, 400)
+  assert.equal((await app.inject(post('/api/integrity/recheck', { paths: ['/etc/passwd'], checks: ['decode'] }))).statusCode, 403)
+})

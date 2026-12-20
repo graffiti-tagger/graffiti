@@ -22,7 +22,7 @@ import { checkFakeLossless } from './audio-info.js'
 import { runTool, PROBE_TIMEOUT_MS } from '../runTool.js'
 import {
   ACOUSTID_REQUESTS_PER_SEC, DECODE_SEC_PER_TRACK, MUSICBRAINZ_REQUESTS_PER_SEC, SPECTRUM_SEC_PER_TRACK,
-  checksOfProbe, currentProbes, integrityCheckOn, type CheckCost, type ProbeId, type ProbeRecord,
+  INTEGRITY_CHECKS, checksOfProbe, currentProbes, integrityCheckOn, type CheckCost, type ProbeId, type ProbeRecord,
 } from './integrityChecks.js'
 
 export type RunId = 'decode' | 'spectrum' | 'acoustid' | 'musicbrainz'
@@ -332,4 +332,64 @@ export function startIntegrityRun(id: RunId, config: Config, services: RunServic
   })
   latestRunJob.set(id, started.job.id)
   return { ...started, plan }
+}
+
+export interface RecheckResult {
+  /** Tracks checked again. */
+  checked: number
+  /** Tracks that could not be checked, with why. */
+  failed: Array<{ path: string; error: string }>
+}
+
+/**
+ * Runs these checks again on these tracks, whether or not they were checked
+ * since they last changed (the Fix dialog's "Re-check"). Checks with a probe
+ * of their own run it; checks taken when a file is read (track length, the
+ * structure checks) read the file again with `rescan`. Only those tracks and
+ * checks: an album at most, so it runs in the request.
+ */
+export async function recheckTracks(
+  paths: string[], checkIds: string[], config: Config, rescan: (filePath: string) => Promise<void>, services: RunServices = realServices,
+): Promise<RecheckResult> {
+  const db = getDb()
+  const rows = [...new Set(paths)].flatMap(p => (db.prepare('SELECT * FROM tracks WHERE path = ?').get(p) as TrackRow | undefined) ?? [])
+  // Structure checks run when a file is read, as track length does
+  const probeOf = (id: string) => INTEGRITY_CHECKS.find(c => c.id === id)?.probe
+  const probes = new Set(checkIds.map(id => { const p = probeOf(id); return !p || p === 'structure' ? 'scan' : p }))
+  const policy = healthPolicy(config)
+  const failed = new Map<string, string>()
+  const fail = (filePath: string, err: unknown) => { if (!failed.has(filePath)) failed.set(filePath, (err as Error).message) }
+  const tagsOf = (row: TrackRow) => toLogicalTags(JSON.parse(row.tags_json || '{}'))
+  for (const probe of probes) {
+    if (probe === 'scan') {
+      for (const row of rows) await rescan(row.path).catch(err => fail(row.path, err))
+      continue
+    }
+    const id = probe as RunId
+    let items: Item[]
+    if (id === 'musicbrainz') {
+      const byRelease = new Map<string, TrackRow[]>()
+      for (const row of rows) {
+        const release = first(tagsOf(row), 'musicbrainz_releaseid')
+        if (release) byRelease.set(release, [...(byRelease.get(release) ?? []), row])
+        else fail(row.path, new Error('No MusicBrainz release ID to compare with'))
+      }
+      items = [...byRelease].map(([key, tracks]) => ({ key, rows: tracks }))
+    } else {
+      items = rows
+        .filter(row => id !== 'spectrum' || ['flac', 'm4a'].includes(row.format))
+        .filter(row => id !== 'acoustid' || first(tagsOf(row), 'musicbrainz_recordingid') || (fail(row.path, new Error('No recording ID to compare with')), false))
+        .map(row => ({ key: row.path, rows: [row] }))
+    }
+    const run = PROBES[id](policy, services)
+    for (const item of items) {
+      try {
+        await run(item, config)
+      } catch (err) {
+        for (const row of item.rows) fail(row.path, err)
+      }
+    }
+  }
+  if (failed.size) log.warn('integrity', `Re-check: ${failed.size} of ${rows.length} track(s) not checked`, { details: { failed: [...failed] } })
+  return { checked: rows.length - failed.size, failed: [...failed].map(([path, error]) => ({ path, error })) }
 }

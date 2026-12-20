@@ -3,6 +3,10 @@ import { Link, useNavigate } from 'react-router-dom'
 import { TopNav, StatusBar } from '../components/shell.jsx'
 import FixDialog from '../components/FixDialog.jsx'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
+import ArtDialog from './library/ArtDialog.jsx'
+import { artTargets } from './library/coverArt.js'
+import { toast } from '../components/Toast.jsx'
+import { directFix, fixButtonLabel, musicBrainzCanFix } from '../components/healthFixes.js'
 import HealthTools from '../components/HealthTools.jsx'
 import IntegrityRuns from '../components/IntegrityRuns.jsx'
 import { SEVERITY_WORD } from '../components/integrityRuns.js'
@@ -32,7 +36,7 @@ const AlbumArt = ({ path, size }) => {
 const issueColor = issue => issue.severity === 'info' ? 'var(--ink-3)' : 'var(--yellow)'
 
 const IssueChip = ({ issue }) => (
-  <span style={{ display: 'inline-flex', gap: 5, padding: '1px 8px', border: `1px solid ${issueColor(issue)}`, color: issueColor(issue), fontSize: 12, whiteSpace: 'nowrap' }}>
+  <span title={issue.hint} style={{ display: 'inline-flex', gap: 5, padding: '1px 8px', border: `1px solid ${issueColor(issue)}`, color: issueColor(issue), fontSize: 12, whiteSpace: 'nowrap' }}>
     {label(issue)} <span className="mono" style={{ fontSize: 11 }}>{issue.missing}/{issue.total}</span>
   </span>
 )
@@ -44,6 +48,7 @@ const Chips = ({ issues }) => issues === undefined
     : <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>{issues.map(i => <IssueChip key={i.key} issue={i} />)}</div>
 
 const albumTitle = a => a.album || 'Unknown Album'
+const libraryLink = a => `/tree?${new URLSearchParams({ artist: a.albumartist ?? '', album: a.album ?? '' })}`
 const albumByline = a => [a.albumartist || 'Unknown Artist', a.year].filter(Boolean).join(' · ')
 
 // The share of tracks that pass every mandatory check
@@ -152,8 +157,17 @@ function FileHits({ paths, labelOf }) {
   )
 }
 
+// What the album's Fix button does, from the fixes its issues need
+function fixText(issues) {
+  const fix = directFix(issues)
+  if (fix === 'replaygain') return 'Scans the album with rsgain and writes its ReplayGain tags. Nothing is looked up.'
+  if (fix === 'art') return 'Opens the art step: another track\'s art, a folder image, the Cover Art Archive or a file.'
+  const mb = musicBrainzCanFix(issues)
+  return `Fix groups the issues by what fixes them; each fix runs only when you choose it.${mb ? ' Refetch looks the whole album up on MusicBrainz again and shows every change before it is written.' : ''}`
+}
+
 // One album: its issues, and the ways to fix them
-function AlbumDetail({ album, issues, isMobile, covered, onClose, onFix, onRefetch }) {
+function AlbumDetail({ album, issues, isMobile, covered, running, onClose, onFix, onRefetch }) {
   const closeRef = React.useRef(null)
   // Escape closes, unless a dialog opened from here (Fix, Refetch) is on top
   const escape = React.useRef(null)
@@ -165,7 +179,6 @@ function AlbumDetail({ album, issues, isMobile, covered, onClose, onFix, onRefet
     window.addEventListener('keydown', onKey)
     return () => { window.removeEventListener('keydown', onKey); previous?.focus?.() }
   }, [])
-  const libraryLink = `/tree?${new URLSearchParams({ artist: album.albumartist ?? '', album: album.album ?? '' })}`
   return (
     <div className="dialog-backdrop" style={{ zIndex: 100, justifyContent: 'flex-end', alignItems: 'stretch', padding: 0 }} onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-labelledby="health-album-title" onClick={e => e.stopPropagation()} style={{
@@ -189,9 +202,10 @@ function AlbumDetail({ album, issues, isMobile, covered, onClose, onFix, onRefet
             {issues && issues.length > 0 && (
               <ul style={{ listStyle: 'none', margin: 0, padding: 0, border: '1.5px solid var(--line)' }}>
                 {issues.map(i => (
-                  <li key={i.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', fontSize: 13 }}>
+                  <li key={i.key} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '4px 12px', padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', fontSize: 13 }}>
                     <span style={{ fontWeight: 600 }}>{label(i)}{i.severity === 'info' && <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}> · info, not scored</span>}</span>
                     <span style={{ color: issueColor(i) }}>{i.missing} of {i.total} track{i.total !== 1 ? 's' : ''}</span>
+                    {i.hint && <span style={{ flexBasis: '100%', fontSize: 12, color: 'var(--ink-3)' }}>{i.hint}</span>}
                   </li>
                 ))}
               </ul>
@@ -201,13 +215,12 @@ function AlbumDetail({ album, issues, isMobile, covered, onClose, onFix, onRefet
           <section>
             <h3 className="label" style={{ margin: '0 0 8px' }}>Fix</h3>
             <p style={{ fontSize: 13, color: 'var(--ink-2)', margin: '0 0 12px', lineHeight: 1.5 }}>
-              Fix analyses this album and proposes values for what is missing; you choose what to write.
-              Refetch looks the whole album up on MusicBrainz again and shows every change before it is written.
+              {fixText(issues)}
             </p>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="btn primary" disabled={!album.paths.length} onClick={onFix}>Fix…</button>
-              <button type="button" className="btn" disabled={!album.paths.length} onClick={onRefetch}>Refetch…</button>
-              <Link to={libraryLink} className="btn ghost">Open in Library</Link>
+              <button type="button" className="btn primary" disabled={!album.paths.length || running || issues?.length === 0} onClick={onFix}>{fixButtonLabel(issues, running)}</button>
+              {musicBrainzCanFix(issues) && <button type="button" className="btn" disabled={!album.paths.length} onClick={onRefetch}>Refetch…</button>}
+              <Link to={libraryLink(album)} className="btn ghost">Open in Library</Link>
             </div>
           </section>
         </div>
@@ -216,7 +229,12 @@ function AlbumDetail({ album, issues, isMobile, covered, onClose, onFix, onRefet
   )
 }
 
-function AlbumList({ albums, issuesByAlbum, isMobile, onOpen, onFix }) {
+function AlbumList({ albums, issuesByAlbum, isMobile, running, onOpen, onFix }) {
+  const fixButton = a => (
+    <button type="button" className="btn sm" disabled={!a.paths.length || running.has(a.key)} onClick={() => onFix(a)} aria-label={`${fixButtonLabel(issuesByAlbum.get(a.key)).replace('…', '')}: ${albumTitle(a)}`}>
+      {fixButtonLabel(issuesByAlbum.get(a.key), running.has(a.key))}
+    </button>
+  )
   if (isMobile) {
     return (
       <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
@@ -228,7 +246,7 @@ function AlbumList({ albums, issuesByAlbum, isMobile, onOpen, onFix }) {
                 <div style={{ fontSize: 14, fontWeight: 600, overflowWrap: 'anywhere' }}>{albumTitle(a)}</div>
                 <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{albumByline(a)} · {a.tracks} track{a.tracks !== 1 ? 's' : ''}</div>
               </button>
-              <button type="button" className="btn sm" disabled={!a.paths.length} onClick={() => onFix(a)} aria-label={`Fix ${albumTitle(a)}`}>Fix…</button>
+              {fixButton(a)}
             </div>
             <Chips issues={issuesByAlbum.get(a.key)} />
           </li>
@@ -261,7 +279,7 @@ function AlbumList({ albums, issuesByAlbum, isMobile, onOpen, onFix }) {
             <td style={{ padding: '8px 12px' }}><Chips issues={issuesByAlbum.get(a.key)} /></td>
             <td className="mono" style={{ padding: '8px 12px', color: 'var(--ink-3)' }}>{a.tracks}</td>
             <td style={{ padding: '8px 12px', textAlign: 'right' }}>
-              <button type="button" className="btn sm" disabled={!a.paths.length} onClick={() => onFix(a)} aria-label={`Fix ${albumTitle(a)}`}>Fix…</button>
+              {fixButton(a)}
             </td>
           </tr>
         ))}
@@ -298,6 +316,9 @@ export default function HealthView({ onAddMusic }) {
   const [openKey, setOpenKey] = React.useState(null)
   const [fixAlbum, setFixAlbum] = React.useState(null)
   const [refetchAlbum, setRefetchAlbum] = React.useState(null)
+  const [artAlbum, setArtAlbum] = React.useState(null)
+  const [rgRunning, setRgRunning] = React.useState(() => new Set())
+  const navigate = useNavigate()
   const loadId = React.useRef(0)
 
   const load = React.useCallback(async () => {
@@ -333,7 +354,27 @@ export default function HealthView({ onAddMusic }) {
   const totals = issueTotals(issuesByAlbum)
   const albums = summary ? albumsWithIssue(summary.albums, issuesByAlbum, pick) : []
   const openAlbum = summary?.albums.find(a => a.key === openKey) ?? null
-  const unhealthyPaths = summary ? summary.albums.flatMap(a => a.paths) : []
+  // Refetch only takes albums with an issue a MusicBrainz lookup fills
+  const refetchable = summary ? summary.albums.filter(a => musicBrainzCanFix(issuesByAlbum.get(a.key))) : []
+  const refetchPaths = refetchable.flatMap(a => a.paths)
+
+  // The fix the album's button runs: ReplayGain and art straight away, as on
+  // the Library album page; anything else in the Fix dialog
+  const fixAlbumNow = async album => {
+    const fix = directFix(issuesByAlbum.get(album.key))
+    if (fix === 'art') { setArtAlbum(album); return }
+    if (fix !== 'replaygain') { setFixAlbum(album); return }
+    setRgRunning(r => new Set(r).add(album.key))
+    try {
+      await sendJSON('/api/library/replaygain', 'POST', { paths: album.paths })
+      toast(`ReplayGain written to ${album.paths.length} track${album.paths.length !== 1 ? 's' : ''}`, { tone: 'success' })
+      window.dispatchEvent(new CustomEvent('gt:library-refresh'))
+    } catch (e) {
+      toast(`ReplayGain failed: ${errorMessage(e)}`, { tone: 'error', timeout: 8000 })
+    } finally {
+      setRgRunning(r => { const n = new Set(r); n.delete(album.key); return n })
+    }
+  }
   const pad = isMobile ? 14 : 28
 
   const albumsPanel = summary && (
@@ -347,8 +388,8 @@ export default function HealthView({ onAddMusic }) {
       </div>
       {summary.albums.length === 0
         ? <div style={{ padding: 14, fontSize: 12, color: 'var(--green)' }}>Every album passes.</div>
-        : <AlbumList albums={albums} issuesByAlbum={issuesByAlbum} isMobile={isMobile}
-            onOpen={a => setOpenKey(a.key)} onFix={a => setFixAlbum(a)} />}
+        : <AlbumList albums={albums} issuesByAlbum={issuesByAlbum} isMobile={isMobile} running={rgRunning}
+            onOpen={a => setOpenKey(a.key)} onFix={fixAlbumNow} />}
     </div>
   )
 
@@ -357,7 +398,7 @@ export default function HealthView({ onAddMusic }) {
       <IntegrityRuns />
       <div className="panel">
         <div className="panel-hd"><span className="title" id="health-tools">Tools</span></div>
-        <HealthTools unhealthyPaths={unhealthyPaths} albumsWithIssues={summary.albumsWithIssues} ignoredCount={ignoredCount} onChanged={load} />
+        <HealthTools refetchPaths={refetchPaths} refetchAlbums={refetchable.length} counting={counting} ignoredCount={ignoredCount} onChanged={load} />
       </div>
       {!isMobile && <EventsLink isMobile={isMobile} />}
     </aside>
@@ -396,13 +437,20 @@ export default function HealthView({ onAddMusic }) {
 
       {openAlbum && (
         <AlbumDetail album={openAlbum} issues={issuesByAlbum.get(openAlbum.key)} isMobile={isMobile}
-          covered={Boolean(fixAlbum || refetchAlbum)}
+          covered={Boolean(fixAlbum || refetchAlbum || artAlbum)} running={rgRunning.has(openAlbum.key)}
           onClose={() => setOpenKey(null)}
-          onFix={() => setFixAlbum(openAlbum)}
+          onFix={() => fixAlbumNow(openAlbum)}
           onRefetch={() => setRefetchAlbum(openAlbum)} />
       )}
       {fixAlbum && (
-        <FixDialog paths={fixAlbum.paths} scope="album" albumName={albumTitle(fixAlbum)} onClose={() => { setFixAlbum(null); load() }} />
+        <FixDialog paths={fixAlbum.paths} scope="album" albumName={albumTitle(fixAlbum)} artist={fixAlbum.albumartist ?? ''}
+          onEditTags={() => navigate(libraryLink(fixAlbum))} onOpenLibrary={() => navigate(libraryLink(fixAlbum))}
+          onClose={() => { setFixAlbum(null); load() }} />
+      )}
+      {artAlbum && (
+        <ArtDialog albumObj={{ name: albumTitle(artAlbum), tracks: artAlbum.paths.map(path => ({ path })) }} targets={artTargets(issuesByAlbum.get(artAlbum.key))}
+          onChanged={() => window.dispatchEvent(new CustomEvent('gt:library-refresh'))}
+          onClose={() => { setArtAlbum(null); load() }} />
       )}
       {refetchAlbum && (
         <BatchRefetchDialog paths={refetchAlbum.paths} onClose={() => setRefetchAlbum(null)} onComplete={load} />

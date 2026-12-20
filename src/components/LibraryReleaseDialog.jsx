@@ -8,7 +8,8 @@ import { toast } from './Toast.jsx'
 // "Refetch from MusicBrainz" for library files: fingerprints the files, looks
 // up their recordings and the album's own release, then the shared release
 // picker. Used by the library editor and by batch refetch for one album.
-export default function LibraryReleaseDialog({ paths, artist, album, onClose, onApplied }) {
+// onlyKeys: only these tags can be written (finding the release ID for cover art).
+export default function LibraryReleaseDialog({ paths, artist, album, onClose, onApplied, onlyKeys, title = 'MUSICBRAINZ — SELECT RELEASE', note }) {
   const [lookup, setLookup] = React.useState(null)
   const [error, setError] = React.useState(null)
 
@@ -50,14 +51,14 @@ export default function LibraryReleaseDialog({ paths, artist, album, onClose, on
   }
 
   const matched = (lookup?.perPath ?? []).filter(p => p.recordingId).length
-  const fingerprintNote = lookup && `Fingerprint matched ${matched} of ${paths.length} track${paths.length !== 1 ? 's' : ''}.`
+  const fingerprintNote = lookup && [note, `Fingerprint matched ${matched} of ${paths.length} track${paths.length !== 1 ? 's' : ''}.`].filter(Boolean).join(' ')
 
   return (
     <div className="dialog-backdrop" style={{ zIndex: 210 }} onClick={onClose}>
       <div onClick={e => e.stopPropagation()} className="dialog" role="dialog" aria-label="Select a MusicBrainz release"
         style={{ border: '2px solid var(--line)', width: 780, maxHeight: '90dvh' }}>
         <div className="dialog-bar" style={{ padding: '14px 16px', borderBottom: '1px solid var(--line)' }}>
-          <span style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em', color: 'var(--cyan)' }}>MUSICBRAINZ — SELECT RELEASE</span>
+          <span style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em', color: 'var(--cyan)' }}>{title}</span>
           <span style={{ flex: 1, fontSize: 11, color: 'var(--ink-4)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {[artist, album].filter(Boolean).join(' — ')}
           </span>
@@ -85,6 +86,7 @@ export default function LibraryReleaseDialog({ paths, artist, album, onClose, on
             note={fingerprintNote}
             onApply={apply}
             onCancel={onClose}
+            onlyKeys={onlyKeys}
           />
         )}
       </div>

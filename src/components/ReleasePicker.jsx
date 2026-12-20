@@ -1,7 +1,7 @@
 import React from 'react'
 import TagName from './TagName.jsx'
 import { rankReleaseCandidates, proposedRelease } from './releaseCandidates.js'
-import { buildTagDiff, diffRowIds, initialOptOuts, prefsFor, rowId, toggleRows, writesFor } from './tagDiff.js'
+import { buildTagDiff, diffRowIds, initialOptOuts, limitToKeys, prefsFor, rowId, toggleRows, writesFor } from './tagDiff.js'
 import { sendJSON, errorMessage } from '../lib/api.js'
 
 // The one MusicBrainz release picker: album search, ranked candidates, the tag
@@ -23,6 +23,7 @@ import { sendJSON, errorMessage } from '../lib/api.js'
 //   noRelease           shown instead of the changes while no release is selected (optional)
 //   onApplyNoRelease    async () => void; lets Apply work without a release (optional)
 //   noReleaseApplyLabel button text then
+//   onlyKeys            only these tags can be written (optional; finding the release ID for cover art)
 
 const COUNTRY_NAMES = { GB: 'UK', XW: 'Worldwide', XE: 'Europe', XU: 'Universal' }
 
@@ -31,7 +32,7 @@ const mono = { fontFamily: 'var(--f-mono)' }
 export default function ReleasePicker({
   paths, rankInput, initialSearch, initialSearchResults = null, matches = [], note,
   onSelectionChange, onApply, onCancel, applyLabel = n => `Write ${n} tag${n === 1 ? '' : 's'}`,
-  noRelease, onApplyNoRelease, noReleaseApplyLabel = 'Apply',
+  noRelease, onApplyNoRelease, noReleaseApplyLabel = 'Apply', onlyKeys,
 }) {
   const [searchArtist, setSearchArtist] = React.useState(initialSearch?.artist ?? '')
   const [searchAlbum, setSearchAlbum] = React.useState(initialSearch?.album ?? '')
@@ -119,7 +120,7 @@ export default function ReleasePicker({
 
   const pick = id => { proposed.current = true; if (id !== selectedId) select(id) }
 
-  const diff = React.useMemo(() => preview ? buildTagDiff(preview.files) : null, [preview])
+  const diff = React.useMemo(() => preview ? buildTagDiff(onlyKeys ? limitToKeys(preview.files, onlyKeys) : preview.files) : null, [preview, onlyKeys])
   const writes = React.useMemo(() => diff ? writesFor(diff, optOut) : [], [diff, optOut])
   const tagCount = writes.reduce((n, w) => n + Object.keys(w.tags).length, 0)
   const unmatched = preview?.files.filter(f => !f.matched) ?? []

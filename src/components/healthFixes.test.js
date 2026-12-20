@@ -1,0 +1,128 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  ACTION_LABEL, FIX_INFO, directFix, fixButtonLabel, groupButtons, loadFixes, musicBrainzCanFix, recheckTarget, runFixAction,
+} from './healthFixes.js'
+
+// Issues and groups as POST /api/library/health-issues sends them (healthFixes.ts)
+const GAIN = { key: 'album_gain_differs', kind: 'album_gain_differs', missing: 3, total: 3, fix: 'replaygain', actions: ['replaygain'] }
+const RG_TAG = { key: 'rg_track_gain', kind: 'missing_tag', missing: 1, total: 3, fix: 'replaygain', actions: ['replaygain'] }
+const COVER = { key: 'cover_art', kind: 'missing_art', missing: 3, total: 3, fix: 'art', actions: ['art'] }
+const DATE = { key: 'date', kind: 'missing_tag', missing: 3, total: 3, fix: 'musicbrainz', actions: ['musicbrainz'] }
+const DECODE = { key: 'decode', kind: 'decode', missing: 1, total: 3, fix: 'file', actions: ['recheck'], severity: 'error' }
+const MD5 = { key: 'flac_md5', kind: 'flac_md5', missing: 1, total: 3, fix: 'file', actions: ['recheck'], severity: 'info' }
+
+const response = (issues, fixes, extra = {}) => ({ total: 3, issues, fixes, hasReleaseId: true, tracks: [], ...extra })
+const PATHS = ['/m/A/01.flac', '/m/A/02.flac', '/m/A/03.flac']
+
+// A fake sendJSON that logs every request and answers like the server
+function fakeServer(healthIssues) {
+  const log = []
+  const sendJSON = async (url, method, body) => {
+    log.push(url)
+    if (url === '/api/library/health-issues') return healthIssues
+    if (url === '/api/library/replaygain') return { ok: true }
+    if (url === '/api/integrity/recheck') return { checked: body.paths.length, failed: [] }
+    throw new Error(`unexpected request ${url}`)
+  }
+  return { log, sendJSON }
+}
+
+const MUSICBRAINZ_URL = /musicbrainz|\/api\/library\/fix\b|refetch|acoustid/
+
+// What the Fix dialog does: load the issues, then the user runs every button it offers
+async function openAndRunEverything(healthIssues) {
+  const { log, sendJSON } = fakeServer(healthIssues)
+  const opened = []
+  const { fixes, tracks } = await loadFixes(sendJSON, PATHS)
+  for (const group of fixes) {
+    for (const action of groupButtons(group)) {
+      await runFixAction(action, { sendJSON, group, tracks, paths: PATHS, open: a => opened.push(a) })
+    }
+  }
+  return { log, opened, fixes }
+}
+
+test('Fix with only album gain issues runs ReplayGain and makes no MusicBrainz request', async () => {
+  const { log, opened } = await openAndRunEverything(response([GAIN, RG_TAG], [{ fix: 'replaygain', keys: ['album_gain_differs', 'rg_track_gain'], actions: ['replaygain'] }]))
+  assert.deepEqual(log, ['/api/library/health-issues', '/api/library/replaygain'])
+  assert.deepEqual(opened, [])
+})
+
+test('Fix with only missing art opens the art step and makes no MusicBrainz request', async () => {
+  const { log, opened } = await openAndRunEverything(response([COVER], [{ fix: 'art', keys: ['cover_art'], actions: ['art'] }]))
+  assert.deepEqual(log, ['/api/library/health-issues'])
+  assert.deepEqual(opened, ['art'])
+})
+
+test('Fix with missing art and album gain: the art step and ReplayGain, no MusicBrainz', async () => {
+  const { log, opened } = await openAndRunEverything(response([GAIN, COVER], [
+    { fix: 'art', keys: ['cover_art'], actions: ['art'] },
+    { fix: 'replaygain', keys: ['album_gain_differs'], actions: ['replaygain'] },
+  ]))
+  assert.ok(!log.some(url => MUSICBRAINZ_URL.test(url)), log.join(', '))
+  assert.deepEqual(opened, ['art'])
+})
+
+test('art without a release ID: MusicBrainz is a separate choice, never run with the art step', async () => {
+  const fixes = [{ fix: 'art', keys: ['cover_art'], actions: ['art', 'find_release'], note: 'no MusicBrainz release ID' }]
+  const { sendJSON, log } = fakeServer(response([COVER], fixes, { hasReleaseId: false }))
+  const opened = []
+  const { fixes: groups } = await loadFixes(sendJSON, PATHS)
+  await runFixAction('art', { sendJSON, group: groups[0], paths: PATHS, open: a => opened.push(a) })
+  assert.deepEqual(opened, ['art'])
+  assert.deepEqual(log, ['/api/library/health-issues'])
+  assert.deepEqual(groupButtons(groups[0]), ['art', 'find_release'])
+})
+
+test('a missing date offers only the MusicBrainz step', async () => {
+  const { opened, fixes } = await openAndRunEverything(response([DATE], [{ fix: 'musicbrainz', keys: ['date'], actions: ['musicbrainz'] }]))
+  assert.deepEqual(fixes.map(g => g.fix), ['musicbrainz'])
+  assert.deepEqual(opened, ['musicbrainz'])
+})
+
+test('Re-check covers the files that fail the group\'s checks, and only those checks', async () => {
+  const tracks = [{ path: PATHS[1], key: 'decode' }, { path: PATHS[2], key: 'fake_lossless' }]
+  assert.deepEqual(recheckTarget({ keys: ['decode'] }, tracks, PATHS), { paths: [PATHS[1]], checks: ['decode'] })
+  // No file is named (an album check): all of them
+  assert.deepEqual(recheckTarget({ keys: ['x'] }, tracks, PATHS), { paths: PATHS, checks: ['x'] })
+  const { log } = await openAndRunEverything(response([DECODE], [{ fix: 'file', keys: ['decode'], actions: ['recheck', 'open_library'] }], { tracks }))
+  assert.deepEqual(log, ['/api/library/health-issues', '/api/integrity/recheck'])
+})
+
+test('spectrogram is shown per file, not as a group button', () => {
+  assert.deepEqual(groupButtons({ actions: ['recheck', 'spectrogram', 'open_library'] }), ['recheck', 'open_library'])
+})
+
+test('directFix and fixButtonLabel: ReplayGain or art straight away when that is all there is', () => {
+  assert.equal(directFix([GAIN]), 'replaygain')
+  assert.equal(directFix([GAIN, RG_TAG]), 'replaygain')
+  assert.equal(fixButtonLabel([GAIN]), 'Run ReplayGain')
+  assert.equal(fixButtonLabel([GAIN], true), 'ReplayGain running…')
+  assert.equal(directFix([COVER]), 'art')
+  assert.equal(fixButtonLabel([COVER]), 'Add cover art')
+  // Info hits don't count
+  assert.equal(directFix([GAIN, MD5]), 'replaygain')
+  assert.equal(directFix([GAIN, COVER]), null)
+  assert.equal(fixButtonLabel([GAIN, COVER]), 'Fix…')
+  assert.equal(directFix([DATE]), null)
+  assert.equal(directFix([]), null)
+  assert.equal(directFix(null), null)
+})
+
+test('musicBrainzCanFix: only issues a lookup fills', () => {
+  assert.equal(musicBrainzCanFix([GAIN, COVER, DECODE]), false)
+  assert.equal(musicBrainzCanFix([GAIN, DATE]), true)
+  assert.equal(musicBrainzCanFix(undefined), false)
+})
+
+test('every fix and action the server can send has a title and a label', () => {
+  for (const fix of ['musicbrainz', 'art', 'replaygain', 'manual', 'file']) assert.ok(FIX_INFO[fix]?.title, fix)
+  for (const a of ['musicbrainz', 'art', 'find_release', 'replaygain', 'edit_tags', 'recheck', 'spectrogram', 'review_match', 'open_library']) {
+    assert.ok(ACTION_LABEL[a], a)
+  }
+})
+
+test('loadFixes refuses an unexpected answer', async () => {
+  await assert.rejects(loadFixes(async () => ({}), PATHS), /Unexpected response/)
+})

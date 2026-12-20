@@ -1,0 +1,118 @@
+// The fixes for health issues, as the UI offers them. Which fix addresses
+// which issue is decided in one place, backend/src/pipeline/healthFixes.ts:
+// POST /api/library/health-issues gives each issue its `fix`, `actions` and
+// `hint`, and the issues grouped by fix (`fixes`). This file only says how
+// each fix and action is shown and run, for the Fix dialog, the Health page
+// and the Library album page.
+
+/** How each fix is shown: a title, what it does, and its main button. */
+export const FIX_INFO = {
+  musicbrainz: {
+    title: 'MusicBrainz',
+    text: 'Fingerprint the tracks and look the album up on MusicBrainz. You pick the release and the tags to write.',
+  },
+  art: {
+    title: 'Cover art',
+    text: 'From another track, a folder image, the Cover Art Archive (by the release ID in the files) or a file. Nothing is looked up on MusicBrainz.',
+  },
+  replaygain: {
+    title: 'ReplayGain',
+    text: 'Scan the whole album with rsgain and write its ReplayGain tags. Nothing is looked up.',
+  },
+  manual: {
+    title: 'Type in',
+    text: 'MusicBrainz does not reliably give these tags, so a lookup would not fill them. Type them in.',
+  },
+  file: {
+    title: 'Files',
+    text: 'No tag fixes these: they are about the audio files. Re-check after replacing a file, or to confirm a hit.',
+  },
+}
+
+/** Button text per action. */
+export const ACTION_LABEL = {
+  musicbrainz: 'Look up on MusicBrainz…',
+  art: 'Find cover art…',
+  find_release: 'Find the release on MusicBrainz…',
+  replaygain: 'Run ReplayGain',
+  edit_tags: 'Edit tags…',
+  recheck: 'Re-check',
+  spectrogram: 'Show spectrogram',
+  review_match: 'Review the match…',
+  open_library: 'Open in Library',
+}
+
+// Shown per file, not as a button of the group
+const FILE_ROW_ACTIONS = new Set(['spectrogram'])
+
+/** The group's buttons, the main one first. */
+export const groupButtons = group => (group?.actions ?? []).filter(a => !FILE_ROW_ACTIONS.has(a))
+
+// Info hits are shown but not scored, so they don't decide the fix
+const scored = issues => (issues ?? []).filter(i => i.severity !== 'info')
+
+/**
+ * The fix to run straight away when every scored issue has it, as the Library
+ * album page does: 'replaygain' (run it) or 'art' (open the art step); null
+ * when the issues need the Fix dialog.
+ */
+export function directFix(issues) {
+  const list = scored(issues)
+  if (list.length === 0) return null
+  const fix = list[0].fix
+  return (fix === 'replaygain' || fix === 'art') && list.every(i => i.fix === fix) ? fix : null
+}
+
+/** The text of an album's fix button: what it will do. */
+export function fixButtonLabel(issues, running = false) {
+  const fix = directFix(issues)
+  if (fix === 'replaygain') return running ? 'ReplayGain running…' : 'Run ReplayGain'
+  if (fix === 'art') return 'Add cover art'
+  return 'Fix…'
+}
+
+/** Whether a MusicBrainz lookup can fix any of these issues. */
+export const musicBrainzCanFix = issues => (issues ?? []).some(i => i.fix === 'musicbrainz')
+
+/** The tags a release lookup writes when it is only to find the release for the Cover Art Archive. */
+export const RELEASE_ID_KEYS = ['musicbrainz_releaseid', 'musicbrainz_releasegroupid', 'musicbrainz_albumartistid']
+
+/** The issues and their fixes for a set of tracks (POST /api/library/health-issues). */
+export async function loadFixes(sendJSON, paths) {
+  const data = await sendJSON('/api/library/health-issues', 'POST', { paths })
+  if (!Array.isArray(data?.issues)) throw new Error('Unexpected response from /api/library/health-issues')
+  return { issues: data.issues, fixes: data.fixes ?? [], tracks: data.tracks ?? [], hasReleaseId: !!data.hasReleaseId }
+}
+
+/** The files and checks a group's Re-check covers: the files that fail its checks. */
+export function recheckTarget(group, tracks, paths) {
+  const keys = new Set(group.keys)
+  const failing = [...new Set((tracks ?? []).filter(t => keys.has(t.key)).map(t => t.path))]
+  return { paths: failing.length ? failing : paths, checks: group.keys }
+}
+
+/**
+ * Runs an action of a fix group. ReplayGain and Re-check are requests made
+ * here; every other action opens something (`open(action)`), which the user
+ * then works in. Returns a message for what was done, or null.
+ *
+ * ctx: { sendJSON, group, tracks, paths, replayGainPaths, open }
+ */
+export async function runFixAction(action, ctx) {
+  switch (action) {
+    case 'replaygain': {
+      const paths = ctx.replayGainPaths ?? ctx.paths
+      await ctx.sendJSON('/api/library/replaygain', 'POST', { paths })
+      return `ReplayGain written to ${paths.length} track${paths.length !== 1 ? 's' : ''}`
+    }
+    case 'recheck': {
+      const target = recheckTarget(ctx.group, ctx.tracks, ctx.paths)
+      const r = await ctx.sendJSON('/api/integrity/recheck', 'POST', target)
+      const failed = r?.failed ?? []
+      return `Re-checked ${r?.checked ?? 0} track${r?.checked !== 1 ? 's' : ''}${failed.length ? `; ${failed.length} not checked: ${failed[0].error}` : ''}`
+    }
+    default:
+      ctx.open(action)
+      return null
+  }
+}
