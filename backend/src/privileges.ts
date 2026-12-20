@@ -6,17 +6,23 @@ function parseId(v: string | undefined): number | null {
   return Number.isInteger(n) && n >= 0 ? n : null
 }
 
+// The process functions applyPuidPgid uses; tests pass a fake. @types/node
+// does not declare initgroups, though Node has it on POSIX.
+export type ProcessIds = Pick<NodeJS.Process, 'getuid' | 'umask' | 'setgroups' | 'setgid' | 'setuid'> & {
+  initgroups?: (user: string | number, extraGroup: string | number) => void
+}
+
 // Honours PUID/PGID (and optional UMASK): chowns the app's own dirs, then drops root.
 // Returns problems for the caller to log: this runs before the database may be
 // opened, since opening it as root would leave root-owned files behind.
-export function applyPuidPgid(env: NodeJS.ProcessEnv = process.env): Array<{ path: string; problem: string }> {
-  const problems: Array<{ path: string; problem: string }> = []
+export function applyPuidPgid(env: NodeJS.ProcessEnv = process.env, proc: ProcessIds = process): Array<{ path?: string; problem: string }> {
+  const problems: Array<{ path?: string; problem: string }> = []
   const umask = env.UMASK?.trim()
-  if (umask && /^[0-7]{3,4}$/.test(umask)) process.umask(parseInt(umask, 8))
+  if (umask && /^[0-7]{3,4}$/.test(umask)) proc.umask(parseInt(umask, 8))
 
   const uid = parseId(env.PUID)
   const gid = parseId(env.PGID) ?? uid
-  if (uid === null || typeof process.getuid !== 'function' || process.getuid() !== 0) return problems
+  if (uid === null || typeof proc.getuid !== 'function' || proc.getuid() !== 0) return problems
 
   for (const dir of [env.GT_CONFIG_DIR, env.GT_DATA_DIR]) {
     if (!dir) continue
@@ -27,8 +33,20 @@ export function applyPuidPgid(env: NodeJS.ProcessEnv = process.env): Array<{ pat
       problems.push({ path: dir, problem: `PUID/PGID: could not chown: ${(e as Error).message}` })
     }
   }
-  if (gid !== null) { process.setgroups?.([gid]); process.setgid?.(gid) }
-  process.setuid?.(uid)
+  if (gid !== null) {
+    // initgroups keeps the user's supplementary groups (a library readable only
+    // through a secondary group is common on NAS setups). It needs a passwd entry
+    // for PUID; without one, only PGID is kept.
+    try {
+      if (!proc.initgroups) throw new Error('initgroups is not available')
+      proc.initgroups(uid, gid)
+    } catch (e) {
+      proc.setgroups?.([gid])
+      problems.push({ problem: `PUID ${uid} has no user entry (${(e as Error).message}): running with group ${gid} only, without supplementary groups` })
+    }
+    proc.setgid?.(gid)
+  }
+  proc.setuid?.(uid)
   return problems
 }
 

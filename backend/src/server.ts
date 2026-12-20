@@ -19,7 +19,7 @@ import { getDb, getAllTracks, getLibraryTree, getTagsJsonByPaths, getUnhealthyAl
 import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
-import { toFileKeys, toLogicalTags } from './tagKeys.js'
+import { toLogicalTags } from './tagKeys.js'
 import { generateFingerprint } from './fingerprint.js'
 import { SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
 import { runTool, ToolTimeoutError, VERSION_TIMEOUT_MS } from './runTool.js'
@@ -490,14 +490,9 @@ async function start() {
       }
       try {
         const driver = driverFor(filePath)
-        // Vorbis comments (FLAC, OGG) are free-form names: write each edit to the
-        // name the file already uses for it, to avoid duplicate tags.
-        const ext = path.extname(filePath).toLowerCase()
-        const writes = ext === '.flac' || ext === '.ogg'
-          ? toFileKeys(req.body, await driver.readTags(filePath))
-          : req.body
-        await driver.writeTags(filePath, writes)
-        log.info('tags', 'Tags written', { path: filePath, details: { keys: Object.keys(writes) } })
+        // The driver writes each key under its standard name for the format
+        await driver.writeTags(filePath, req.body)
+        log.info('tags', 'Tags written', { path: filePath, details: { keys: Object.keys(req.body) } })
         await rescanFile(filePath, driver)
       } catch (err) {
         throw HttpError.wrap(err, 'tags', { message: 'Tags not written', path: filePath })
@@ -1286,12 +1281,17 @@ async function start() {
     const config = await readConfig()
     const readError = refuseOnConfigReadError(config, 'Organize')
     if (readError) { reply.code(500); return { error: readError } }
-    const results = await organizeLibrary(moves, config)
+    const { results, folders } = await organizeLibrary(moves, config)
     for (const r of results) {
       if (r.error) log.error('organize', `Not renamed: ${r.error}`, { path: r.path, details: { destination: moves.find(m => m.path === r.path)?.destination } })
       else log.info('organize', 'Renamed', { path: r.destination ?? r.path, details: { from: r.path } })
     }
-    return { results }
+    for (const f of folders) {
+      if (f.moved.length) log.info('organize', `Moved ${f.moved.length} other files with the album`, { path: f.destination, details: { from: f.folder, files: f.moved } })
+      if (f.left.length) log.warn('organize', `Left ${f.left.length} other files in the old folder`, { path: f.folder, details: { files: f.left } })
+      if (f.removed) log.info('organize', 'Removed the emptied folder', { path: f.folder })
+    }
+    return { results, folders }
   })
 
   // Compare the database snapshot with the tags on disk; repair is explicit.

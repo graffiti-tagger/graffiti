@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, TagValue, FileInfo } from './ITagDriver.js'
-import { id3Entries, id3Spec, isKnownKey, joinPeople, mp4Entries, mp4Spec, peoplePairs } from './standardTags.js'
+import { id3Entries, id3Spec, isKnownKey, joinPeople, mp4Entries, mp4Spec, oldVorbisNames, peoplePairs, vorbisEntries, vorbisNames } from './standardTags.js'
 import { SUPPORTED_AUDIO_EXTS } from '../audioFormats.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS, TAG_TOOL_PER_FILE_MS } from '../runTool.js'
 import { log } from '../eventLog.js'
@@ -57,6 +57,44 @@ const VORBIS_ESCAPES: Record<string, string> = { '\\': '\\', n: '\n', r: '\r', '
 const escapeVorbis = (s: string) =>
   s.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\0/g, '\\0')
 const unescapeVorbis = (s: string) => s.replace(/\\([\\nr0])/g, (_, c: string) => VORBIS_ESCAPES[c])
+
+// Vorbis comment names as Graffiti's keys are listed in standardTags.ts
+const PICARD_VORBIS_NAMES = new Set(vorbisEntries.flatMap(([, names]) => names.map(n => n.toLowerCase())))
+
+/**
+ * A file's Vorbis comments (names in lower case) keyed by Graffiti's keys.
+ * Each key is read from Picard's name for it. Other names of known keys
+ * (MUSICBRAINZ_RECORDINGID, REMIXEDBY...) are not read. Custom tags keep
+ * their name.
+ */
+function fromVorbis(raw: TagMap): TagMap {
+  const tags: TagMap = {}
+  for (const [key, names] of vorbisEntries) {
+    const name = names.map(n => n.toLowerCase()).find(n => raw[n] !== undefined)
+    if (name) tags[key] = raw[name]
+  }
+  for (const [name, value] of Object.entries(raw)) {
+    if (PICARD_VORBIS_NAMES.has(name) || vorbisNames(name)) continue
+    tags[name] = value
+  }
+  return tags
+}
+
+/**
+ * Vorbis comments to set for a write keyed by Graffiti's keys, and the names
+ * to clear first: Picard's names for each key written, and the names older
+ * Graffiti versions used for it, so the file doesn't keep two values.
+ */
+function toVorbis(tags: TagMap): { set: TagMap; remove: string[] } {
+  const set: TagMap = {}
+  const remove = new Set<string>()
+  for (const [key, value] of Object.entries(tags)) {
+    const names = vorbisNames(key) ?? [key.toUpperCase()]
+    set[names[0]] = value
+    for (const name of [...names, ...oldVorbisNames(key)]) remove.add(name)
+  }
+  return { set, remove: [...remove] }
+}
 
 function formatDuration(secs: number): string {
   const m = Math.floor(secs / 60)
@@ -161,7 +199,7 @@ export class CliTagDriver extends BaseTagDriver {
           const fallback = await Promise.all(files.map(f => this.readTagsOrWarn(f)))
           files.forEach((f, i) => { if (fallback[i]) result.set(f, fallback[i]) })
         } else {
-          files.forEach((f, i) => result.set(f, tagMaps[i]))
+          files.forEach((f, i) => result.set(f, fromVorbis(tagMaps[i])))
         }
       }
     }
@@ -242,21 +280,22 @@ export class CliTagDriver extends BaseTagDriver {
 
   private async readFlac(filePath: string): Promise<TagMap> {
     const tags = this.parseFlacCommentList(await this.listFlacComments([filePath], TAG_TOOL_TIMEOUT_MS, filePath), [filePath])
-    if (tags) return tags[0]
+    if (tags) return fromVorbis(tags[0])
     // Not expected; keep the old line-based read rather than fail the file.
     log.warn('tags', 'metaflac --list output not understood; multi-line values may be cut', { path: filePath })
     const { stdout } = await runTool(
       this.bins.metaflac, ['--export-tags-to=-', filePath],
       { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: filePath }
     )
-    return this.parseVorbisComments(stdout)
+    return fromVorbis(this.parseVorbisComments(stdout))
   }
 
   private async writeFlac(filePath: string, tags: TagMap): Promise<void> {
-    const removeArgs = Object.keys(tags).map(k => `--remove-tag=${k.toUpperCase()}`)
+    const { set, remove } = toVorbis(tags)
+    const removeArgs = remove.map(name => `--remove-tag=${name}`)
     // Write tags via stdin (--import-tags-from=-) so non-ASCII values are sent as
     // UTF-8 bytes directly, avoiding locale-dependent command-line argument encoding.
-    const { tagLines, multiline } = this.splitFlacTags(tags)
+    const { tagLines, multiline } = this.splitFlacTags(set)
     const dir = multiline.length > 0 ? await mkdtemp(path.join(tmpdir(), 'gt-tags-')) : null
     try {
       const fileArgs = dir ? await this.setTagFromFileArgs(multiline, dir) : []
@@ -293,21 +332,31 @@ export class CliTagDriver extends BaseTagDriver {
     }))
   }
 
-  private async removeFlac(filePath: string, names: string[]): Promise<void> {
+  // Removes the tags under Picard's names. Old names stay, as they aren't read.
+  private vorbisRemoveNames(keys: string[]): string[] {
+    return [...new Set(keys.flatMap(k => vorbisNames(k) ?? [k.toUpperCase()]))]
+  }
+
+  private async removeFlac(filePath: string, keys: string[]): Promise<void> {
     // metaflac matches field names case-insensitively
-    await runTool(this.bins.metaflac, [...names.map(k => `--remove-tag=${k.toUpperCase()}`), filePath],
+    await runTool(this.bins.metaflac, [...this.vorbisRemoveNames(keys).map(k => `--remove-tag=${k}`), filePath],
       { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, env: METAFLAC_ENV, file: filePath })
   }
 
   // --- OGG (vorbiscomment) ---
 
-  private async removeOgg(filePath: string, names: string[]): Promise<void> {
+  private async removeOgg(filePath: string, keys: string[]): Promise<void> {
     // -e -R as for writes, so the comments that stay keep line breaks and UTF-8
-    await runTool(this.bins.vorbiscomment, ['-e', '-R', ...names.flatMap(k => ['-d', k.toUpperCase()]), filePath],
+    await runTool(this.bins.vorbiscomment, ['-e', '-R', ...this.vorbisRemoveNames(keys).flatMap(k => ['-d', k]), filePath],
       { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, file: filePath })
   }
 
   private async readOgg(filePath: string): Promise<TagMap> {
+    return fromVorbis(await this.readOggComments(filePath))
+  }
+
+  /** The file's comments under their own names, in lower case. */
+  private async readOggComments(filePath: string): Promise<TagMap> {
     // -e escapes line breaks and backslashes so each comment is one line.
     const { stdout } = await runTool(this.bins.vorbiscomment, ['-l', '-e', '-R', filePath], { timeoutMs: TAG_TOOL_TIMEOUT_MS, maxBuffer: MAX_BUFFER, file: filePath })
     const tags: TagMap = {}
@@ -318,8 +367,11 @@ export class CliTagDriver extends BaseTagDriver {
   private async writeOgg(filePath: string, tags: TagMap): Promise<void> {
     // vorbiscomment -w replaces ALL tags — read existing first and merge so we
     // don't wipe fields the caller didn't include.
-    const existing = await this.readOgg(filePath).catch(() => ({}) as TagMap)
-    const merged: TagMap = { ...existing, ...tags }
+    const existing = await this.readOggComments(filePath).catch(() => ({}) as TagMap)
+    const { set, remove } = toVorbis(tags)
+    const cleared = new Set(remove.map(name => name.toLowerCase()))
+    const merged: TagMap = Object.fromEntries(Object.entries(existing).filter(([name]) => !cleared.has(name)))
+    Object.assign(merged, set)
     const tagArgs = Object.entries(merged).flatMap(([k, v]) =>
       (Array.isArray(v) ? v : [v]).flatMap(val => ['-t', `${k.toUpperCase()}=${escapeVorbis(val)}`])
     )

@@ -68,7 +68,10 @@ export default function PathReviewDialog({ onClose, onComplete }) {
       const failures = data.results.filter(item => item.error)
       setResults(previous => previous.filter(item => !completed.some(done => done.path === item.path))
         .map(item => failures.find(failed => failed.path === item.path) ?? item))
-      setMessage(`${completed.length} moved; ${failures.length} failed. Refresh to review current paths.`)
+      const leftBehind = (data.folders ?? []).reduce((n, f) => n + f.left.length, 0)
+      setMessage(`${completed.length} moved; ${failures.length} failed.` +
+        (leftBehind ? ` ${leftBehind} other files (cover art, .cue...) stayed in their old folders; see the event log.` : '') +
+        ' Refresh to review current paths.')
       setSelected({})
       onComplete?.()
     } catch (e) { setError(e.message) } finally { setRunning(false) }

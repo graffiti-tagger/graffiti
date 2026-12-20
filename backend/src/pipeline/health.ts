@@ -9,8 +9,8 @@ export function computeHealth(
   hasCoverArt: boolean | null,
   tagSettings: Record<string, 'mandatory' | 'optional' | 'ignored'>
 ): number {
-  // Policies use logical keys (rg_track_gain, musicbrainz_releasetrackid, key...);
-  // tags_json holds the names in the file (replaygain_track_gain, REMIXER...).
+  // Policies use logical keys (rg_track_gain...); tags_json holds the driver
+  // keys (replaygain_track_gain...).
   const tags = toLogicalTags(JSON.parse(tagsJson || '{}'))
 
   const mandatory = Object.entries(tagSettings)
