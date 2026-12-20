@@ -680,8 +680,10 @@ export async function processFiles(
             .map(k => [k, norm(tags[k])])
         )
         // The release the file is tagged with, so review can show and preselect it
-        const releaseId = fileValues(tags, 'musicbrainz_releaseid')[0]
-        if (releaseId) result.existingTags.musicbrainz_releaseid = releaseId
+        // and its release group, so review can rank releases in that group next
+        const ownIds = fileIdentifiers(tags)
+        if (ownIds.releaseIds[0]) result.existingTags.musicbrainz_releaseid = ownIds.releaseIds[0]
+        if (ownIds.releaseGroupIds[0]) result.existingTags.musicbrainz_releasegroupid = ownIds.releaseGroupIds[0]
         const missing = REQUIRED_TAGS.filter(k => !String(tags[k] ?? '').trim())
         result.tagIssues = missing
         emit({

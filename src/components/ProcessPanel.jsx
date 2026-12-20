@@ -1,8 +1,8 @@
 import React from 'react'
-import { pressable } from '../lib/a11y.js'
 import { toast } from './Toast.jsx'
 import TagName from './TagName.jsx'
-import { fingerprintReleases, rankReleaseCandidates } from './releaseCandidates.js'
+import { fingerprintReleases } from './releaseCandidates.js'
+import ReleasePicker from './ReleasePicker.jsx'
 import { promoteOutcome } from './promoteOutcome.js'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import {
@@ -181,21 +181,21 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
 
 // ─── AlbumReviewDialog ────────────────────────────────────────────────────────
 
-const COUNTRY_NAMES = { GB: 'UK', US: 'US', DE: 'DE', FR: 'FR', JP: 'JP', AU: 'AU', CA: 'CA', XW: 'Worldwide', XE: 'Europe', XU: 'Universal' }
 // Shown under each tag's display name (Settings → Tags)
 const SHARED_FIELDS = ['albumartist', 'album', 'date']
-// Artist is per track: a release often credits tracks differently from the album.
-const TRACK_FIELDS = ['title', 'artist', 'tracknumber', 'discnumber']
 
 const leadingNumber = v => { const m = /^\s*(\d+)/.exec(String(v ?? '')); return m ? Number(m[1]) : Infinity }
 
+// The release picker for one inbox album. Without a release (nothing chosen
+// yet, or no match), the album and track fields can be typed in instead.
 // applyTagsFn: async (path, tags) => void — defaults to POST /api/inbox/apply-tags
-// persistPrefsFn: async (prefsToSet, prefsToClear) => void — optional, for persisting keep/accept decisions to DB
+// persistPrefsFn: async (prefsToSet, prefsToClear) => void — optional, saves which tags the user unticked
 export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, applyTagsFn, persistPrefsFn }) => {
   const firstWithResult = group.paths.find(p => fileStatuses[p]?.result?.bestMatch)
   const masterResult = firstWithResult ? fileStatuses[firstWithResult]?.result : null
   const firstExistingTags = fileStatuses[group.paths[0]]?.result?.existingTags ?? {}
 
+  // Typed in when no release is selected
   const [sharedTags, setSharedTags] = React.useState(() => ({
     albumartist: firstExistingTags.albumartist ?? '',
     album:       firstExistingTags.album ?? '',
@@ -205,133 +205,29 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
     const e = fileStatuses[p]?.result?.existingTags ?? {}
     return [p, { title: e.title ?? '', artist: e.artist ?? '', tracknumber: e.tracknumber ?? '', discnumber: e.discnumber ?? '' }]
   })))
-  const [unmatchedPaths, setUnmatchedPaths] = React.useState(new Set())
-  const [saving, setSaving] = React.useState(false)
-  const [error, setError] = React.useState(null)
-  const [ignoredKeys, setIgnoredKeys] = React.useState(new Set())
-  const [hasProposedRelease, setHasProposedRelease] = React.useState(false)
-  const [selectedId, setSelectedId] = React.useState(null)
-  const [userPicked, setUserPicked] = React.useState(false)
+  const [selected, setSelected] = React.useState(null)
 
-  const toggleIgnore = (k) => setIgnoredKeys(prev => {
-    const s = new Set(prev); s.has(k) ? s.delete(k) : s.add(k); return s
-  })
-
-  const [searchArtist, setSearchArtist] = React.useState(firstExistingTags.albumartist || firstExistingTags.artist || '')
-  const [searchAlbum, setSearchAlbum] = React.useState(firstExistingTags.album ?? '')
-  const [searchResults, setSearchResults] = React.useState(() => {
-    for (const p of group.paths) {
-      const c = fileStatuses[p]?.result?.mbSearchCandidates
-      if (c?.length > 0) return c
-    }
-    return null
-  })
-  const [searchLoading, setSearchLoading] = React.useState(false)
-  const [searchError, setSearchError] = React.useState(null)
-  const [tracklistLoading, setTracklistLoading] = React.useState(false)
-
-  const runSearch = React.useCallback(async (artist, album) => {
-    if (!artist && !album) return
-    setSearchLoading(true)
-    setSearchError(null)
-    try {
-      const data = await sendJSON('/api/library/musicbrainz/search', 'POST', { artist, album })
-      setSearchResults(Array.isArray(data?.releases) ? data.releases : [])
-    } catch (e) {
-      // Keep any earlier results; say the search failed rather than "no releases"
-      setSearchError(errorMessage(e))
-    } finally { setSearchLoading(false) }
-  }, [])
-
-  // No cached album search (e.g. it failed during processing): search once on open.
-  React.useEffect(() => {
-    if (searchResults === null && (searchArtist || searchAlbum)) runSearch(searchArtist, searchAlbum)
-    else if (searchResults === null) setSearchResults([])
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  // Fingerprint releases across ALL files in the album, merged with the album
-  // search and ranked by fit (title, track count, artist, fingerprint support).
-  const candidates = React.useMemo(() => rankReleaseCandidates({
-    fingerprint: fingerprintReleases(group.paths.map(p => ({ path: p, result: fileStatuses[p]?.result }))),
-    search: searchResults ?? [],
+  const results = React.useMemo(() => group.paths.map(p => ({ path: p, result: fileStatuses[p]?.result })), [group.paths, fileStatuses])
+  const rankInput = React.useMemo(() => ({
+    fingerprint: fingerprintReleases(results.map(({ path, result }) => ({ path, releases: result?.bestMatch?.releases }))),
     album: firstExistingTags.album ?? '',
     albumArtist: firstExistingTags.albumartist || firstExistingTags.artist || '',
-    fileCount: group.paths.length,
-    fileReleaseIds: group.paths.map(p => fileStatuses[p]?.result?.existingTags?.musicbrainz_releaseid).filter(Boolean),
+    fileReleaseIds: results.map(r => r.result?.existingTags?.musicbrainz_releaseid).filter(Boolean),
+    fileReleaseGroupIds: results.map(r => r.result?.existingTags?.musicbrainz_releasegroupid).filter(Boolean),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [group.paths, fileStatuses, searchResults])
-
-  // Apply a release: fetch its tracklist and let the backend match each file to
-  // its track by recording, disc/track number or title (never by list order).
-  const selectRelease = React.useCallback(async (rel) => {
-    setSelectedId(rel.id)
-    setTracklistLoading(true)
-    setIgnoredKeys(new Set())
-    try {
-      const files = group.paths.map(p => {
-        const r = fileStatuses[p]?.result
-        const e = r?.existingTags ?? {}
-        return { path: p, tracknumber: e.tracknumber, discnumber: e.discnumber, title: e.title, recordingId: r?.bestMatch?.id }
-      })
-      const data = await sendJSON('/api/library/musicbrainz/release-tracklist', 'POST', { releaseId: rel.id, files })
-      if (!data || typeof data !== 'object') throw new Error('Unexpected response from release-tracklist')
-      setError(null)
-      setSharedTags({
-        albumartist:                data.artist || firstExistingTags.albumartist || '',
-        album:                      data.title  || firstExistingTags.album || '',
-        date:                       data.date?.slice(0, 4) || firstExistingTags.date || '',
-        musicbrainz_releaseid:      data.id || rel.id,
-        musicbrainz_artistid:       data.artistId ?? '',
-        musicbrainz_releasegroupid: data.releaseGroupId ?? '',
-      })
-      const perTrack = {}
-      const unmatched = new Set()
-      for (const p of group.paths) {
-        const r = fileStatuses[p]?.result
-        const existing = r?.existingTags ?? {}
-        const index = data.assignments?.[p]
-        const track = index == null ? null : data.tracks[index]
-        if (!track) {
-          // Unmatched: keep the file's own track-level tags rather than guess.
-          unmatched.add(p)
-          perTrack[p] = {
-            title: existing.title ?? '', artist: existing.artist ?? '',
-            tracknumber: existing.tracknumber ?? '', discnumber: existing.discnumber ?? '',
-          }
-          continue
-        }
-        perTrack[p] = {
-          title:                      track.title || existing.title || '',
-          artist:                     track.artist || existing.artist || '',
-          tracknumber:                track.number || existing.tracknumber || '',
-          discnumber:                 track.discCount > 1 ? String(track.discNumber) : (existing.discnumber || ''),
-          musicbrainz_recordingid:    track.recordingId ?? '',
-          musicbrainz_releasetrackid: track.trackId ?? '',
-          acoustid_id:                r?.acoustidMatches?.[0]?.acoustidId ?? '',
-        }
-      }
-      setTrackTags(perTrack)
-      setUnmatchedPaths(unmatched)
-      setHasProposedRelease(true)
-    } catch (e) {
-      setError(`Could not load the release tracklist: ${errorMessage(e)}`)
-    } finally { setTracklistLoading(false) }
+  }), [results])
+  const matches = React.useMemo(() => results.map(({ path, result }) => ({
+    path, recordingId: result?.bestMatch?.id ?? null, acoustidId: result?.acoustidMatches?.[0]?.acoustidId ?? null,
+  })), [results])
+  const initialSearch = React.useMemo(() => ({
+    artist: firstExistingTags.albumartist || firstExistingTags.artist || '', album: firstExistingTags.album ?? '',
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [group.paths, fileStatuses])
+  }), [])
+  const [cachedSearch] = React.useState(() => {
+    for (const { result } of results) if (result?.mbSearchCandidates?.length > 0) return result.mbSearchCandidates
+    return null
+  })
 
-  // Propose the best-ranked release until the user picks one themselves. Waits
-  // for the album search, so a fingerprint match can't jump ahead of it.
-  const topId = candidates[0]?.id
-  React.useEffect(() => {
-    if (userPicked || searchResults === null || !topId || topId === selectedId) return
-    selectRelease(candidates[0])
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [topId, searchResults, userPicked])
-
-  const pickRelease = (rel) => { setUserPicked(true); selectRelease(rel) }
-
-  // Show tracks in disc/track order of what will be written.
   const orderedPaths = React.useMemo(() => [...group.paths].sort((a, b) => {
     const ta = trackTags[a] ?? {}, tb = trackTags[b] ?? {}
     return (leadingNumber(ta.discnumber || 1) - leadingNumber(tb.discnumber || 1))
@@ -348,42 +244,87 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
       throw new Error(`${p.split('/').pop()}: ${e.error ?? `HTTP ${res.status}`}`)
     }
   }
+  const applyFn = applyTagsFn ?? defaultApplyTags
 
-  const accept = async () => {
-    setSaving(true); setError(null)
-    const applyFn = applyTagsFn ?? defaultApplyTags
-    try {
-      for (const p of group.paths) {
-        const shared = Object.fromEntries(
-          Object.entries(sharedTags).filter(([k]) => !ignoredKeys.has(k))
-        )
-        const perTrack = Object.fromEntries(
-          Object.entries(trackTags[p] ?? {}).filter(([k]) => !ignoredKeys.has(`${p}:${k}`))
-        )
-        const tags = { ...shared, ...perTrack }
-        await applyFn(p, tags)
-      }
-      if (persistPrefsFn) {
-        const prefsToSet = [], prefsToClear = []
-        for (const p of group.paths) {
-          for (const { key } of SHARED_FIELDS) {
-            ;(ignoredKeys.has(key) ? prefsToSet : prefsToClear).push({ path: p, tagKey: key })
-          }
-          for (const { key } of TRACK_FIELDS) {
-            const k = `${p}:${key}`
-            ;(ignoredKeys.has(k) ? prefsToSet : prefsToClear).push({ path: p, tagKey: key })
-          }
-        }
-        await persistPrefsFn(prefsToSet, prefsToClear)
-      }
-      onAccepted(group.paths)
-    } catch (e) { setError(e.message) } finally { setSaving(false) }
+  // A release: write the ticked changes
+  const acceptRelease = async ({ writes, prefsToSet, prefsToClear }) => {
+    for (const { path: p, tags } of writes) await applyFn(p, tags)
+    if (persistPrefsFn) await persistPrefsFn(prefsToSet, prefsToClear)
+    onAccepted(group.paths)
+  }
+
+  // No release: write the typed-in fields
+  const acceptTyped = async () => {
+    for (const p of group.paths) await applyFn(p, { ...sharedTags, ...trackTags[p] })
+    onAccepted(group.paths)
   }
 
   // Fingerprint confidence only describes the selected release if fingerprints point at it.
-  const selectedCandidate = candidates.find(c => c.id === selectedId)
-  const pct = masterResult?.confidence != null && (!selectedCandidate || selectedCandidate.support > 0)
+  const pct = masterResult?.confidence != null && (!selected || selected.support > 0)
     ? Math.round(masterResult.confidence * 100) : null
+  const n = group.paths.length
+
+  const typedFields = (
+    <>
+      <div className="label" style={{ marginBottom: 10 }}>Album fields</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
+        {SHARED_FIELDS.map(key => {
+          const existing = firstExistingTags[key] ?? ''
+          const showDiff = !!existing && (sharedTags[key] ?? '') !== existing
+          return (
+            <div key={key} style={{ display: 'grid', gridTemplateColumns: '110px minmax(0, 1fr)', alignItems: 'start', gap: 10 }}>
+              <span className="label" style={{ margin: 0, paddingTop: 6 }}><TagName tagKey={key} /></span>
+              <div>
+                <input className="field" value={sharedTags[key] ?? ''}
+                  onChange={e => setSharedTags(t => ({ ...t, [key]: e.target.value }))}
+                  style={{ fontSize: 12, padding: '4px 8px', width: '100%',
+                    borderColor: showDiff ? 'var(--cyan)' : undefined }} />
+                {showDiff && (
+                  <div style={{ fontSize: 10, color: 'var(--ink-4)', marginTop: 2, fontFamily: 'var(--f-mono)' }}>
+                    file: {existing}
+                  </div>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      <div className="label" style={{ marginBottom: 10 }}>Tracks</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {orderedPaths.map(p => {
+          const filename = p.split('/').pop()
+          const tt = trackTags[p] ?? {}
+          const existingTitle = fileStatuses[p]?.result?.existingTags?.title ?? ''
+          const mbTitle = fileStatuses[p]?.result?.bestMatch?.title ?? ''
+          const showDiff = mbTitle && existingTitle && mbTitle !== existingTitle
+          return (
+            <div key={p} style={{ display: 'grid', gridTemplateColumns: '28px minmax(0, 1fr) 70px 44px', gap: 8, alignItems: 'start' }}>
+              <span style={{ fontSize: 10, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)', textAlign: 'right', paddingTop: 5 }}>{tt.tracknumber || '?'}</span>
+              <div>
+                <input className="field" value={tt.title ?? ''}
+                  onChange={e => setTrackTags(t => ({ ...t, [p]: { ...t[p], title: e.target.value } }))}
+                  placeholder={filename}
+                  style={{ fontSize: 12, padding: '3px 7px', width: '100%',
+                    borderColor: showDiff ? 'var(--cyan)' : undefined }} />
+                {showDiff && (
+                  <div style={{ fontSize: 10, color: 'var(--ink-4)', marginTop: 2, fontFamily: 'var(--f-mono)',
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    file: {existingTitle}
+                  </div>
+                )}
+              </div>
+              <input className="field" value={tt.tracknumber ?? ''}
+                onChange={e => setTrackTags(t => ({ ...t, [p]: { ...t[p], tracknumber: e.target.value } }))}
+                placeholder="Track #" style={{ fontSize: 12, padding: '3px 7px' }} />
+              <input className="field" value={tt.discnumber ?? ''}
+                onChange={e => setTrackTags(t => ({ ...t, [p]: { ...t[p], discnumber: e.target.value } }))}
+                placeholder="Disc" style={{ fontSize: 12, padding: '3px 7px' }} />
+            </div>
+          )
+        })}
+      </div>
+    </>
+  )
 
   return (
     <div
@@ -405,263 +346,24 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
           )}
           <span style={{ flex: 1 }} />
           <span style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 240 }}>{group.name}</span>
-          <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>{group.paths.length} tracks</span>
+          <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>{n} tracks</span>
           <button className="btn ghost" aria-label="Close" onClick={onClose} style={{ padding: '3px 8px', fontSize: 11, flex: '0 0 auto' }}>✕</button>
         </div>
-        <div style={{ overflow: 'auto', flex: 1 }}>
-          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--line-soft)' }}>
-            <div className="label" style={{ marginBottom: 6 }}>
-              Release{candidates.length > 0 ? ` (${candidates.length} found)` : ''}
-            </div>
-            {!masterResult?.bestMatch && (
-              <div style={{ fontSize: 11, color: 'var(--yellow)', marginBottom: 6 }}>
-                No AcoustID match — releases below come from searching MusicBrainz by album.
-              </div>
-            )}
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
-              <input className="field" value={searchArtist} onChange={e => setSearchArtist(e.target.value)}
-                placeholder="Artist" style={{ fontSize: 11, padding: '3px 7px', flex: 1 }}
-                onKeyDown={e => e.key === 'Enter' && runSearch(searchArtist, searchAlbum)} />
-              <input className="field" value={searchAlbum} onChange={e => setSearchAlbum(e.target.value)}
-                placeholder="Album" style={{ fontSize: 11, padding: '3px 7px', flex: 2 }}
-                onKeyDown={e => e.key === 'Enter' && runSearch(searchArtist, searchAlbum)} />
-              <button className="btn primary sm" onClick={() => runSearch(searchArtist, searchAlbum)} disabled={searchLoading || (!searchArtist && !searchAlbum)}>
-                {searchLoading ? '…' : 'Search'}
-              </button>
-            </div>
-            {searchError && !searchLoading && (
-              <div role="alert" style={{ fontSize: 11, color: 'var(--pink)', marginBottom: 6 }}>MusicBrainz search failed: {searchError}</div>
-            )}
-            {candidates.length === 0 && !searchLoading && !searchError && searchResults !== null && (
-              <div style={{ fontSize: 11, color: 'var(--ink-4)' }}>No releases found. Try a different search.</div>
-            )}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 260, overflowY: 'auto' }}>
-              {candidates.map(rel => {
-                const countryLabel = rel.country ? (COUNTRY_NAMES[rel.country] ?? rel.country) : null
-                const selected = rel.id === selectedId
-                return (
-                  <div key={rel.id} {...pressable(() => pickRelease(rel), { disabled: tracklistLoading })} aria-pressed={selected} style={{
-                    padding: '7px 10px', cursor: tracklistLoading ? 'wait' : 'pointer', fontSize: 12,
-                    background: selected ? 'color-mix(in oklch, var(--cyan) 12%, transparent)' : 'var(--bg-2)',
-                    border: `1.5px solid ${selected ? 'var(--cyan)' : 'var(--line)'}`,
-                    display: 'flex', flexWrap: 'wrap', gap: '4px 12px', alignItems: 'center',
-                    opacity: tracklistLoading && !selected ? 0.5 : 1,
-                  }}>
-                    <span style={{ fontWeight: 600, color: 'var(--ink-2)', flex: '1 1 160px' }}>
-                      {rel.artist && <span style={{ color: 'var(--ink-4)', fontWeight: 400 }}>{rel.artist} — </span>}
-                      {rel.title}
-                    </span>
-                    <span style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', flex: '0 0 auto', fontSize: 11, color: 'var(--ink-4)' }}>
-                      {rel.isCurrent && <span style={{ color: 'var(--green)' }} title="The files are already tagged with this release">current</span>}
-                      {rel.date && <span style={{ fontFamily: 'var(--f-mono)' }}>{rel.date.slice(0, 4)}</span>}
-                      {countryLabel && <span>{countryLabel}</span>}
-                      {rel.format && <span style={{ color: 'var(--ink-3)' }}>{rel.format}</span>}
-                      {rel.totalTracks > 0 && (
-                        <span style={{ color: rel.trackCountMatch ? 'var(--green)' : 'var(--yellow)' }}
-                          title={rel.trackCountMatch ? 'Same number of tracks as the files' : `${group.paths.length} files`}>
-                          {rel.totalTracks} tracks
-                        </span>
-                      )}
-                      {rel.support > 0 && (
-                        <span title="Files whose audio fingerprint matched a recording on this release">
-                          fingerprint {rel.support}/{group.paths.length}
-                        </span>
-                      )}
-                      {rel.searchScore != null && <span style={{ color: rel.searchScore >= 80 ? 'var(--green)' : 'var(--yellow)' }}>{rel.searchScore}%</span>}
-                      {rel.status && rel.status !== 'Official' && <span style={{ color: 'var(--yellow)' }}>{rel.status}</span>}
-                      {rel.disambiguation && <span style={{ color: 'var(--cyan)', fontStyle: 'italic' }}>{rel.disambiguation}</span>}
-                      <a href={`https://musicbrainz.org/release/${rel.id}`} target="_blank" rel="noreferrer"
-                        onClick={e => e.stopPropagation()}
-                        style={{ color: 'var(--ink-4)', textDecoration: 'none', fontSize: 10, opacity: 0.7 }}
-                        title="Open on MusicBrainz">MB↗</a>
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-            {hasProposedRelease && unmatchedPaths.size > 0 && (
-              <div style={{ fontSize: 11, color: 'var(--yellow)', marginTop: 8 }}>
-                {unmatchedPaths.size} file{unmatchedPaths.size !== 1 ? 's' : ''} couldn't be matched to a track on this release
-                by disc/track number or title; their track fields keep the file's values.
-              </div>
-            )}
-          </div>
-          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--line-soft)' }}>
-            {hasProposedRelease ? (
-              <>
-                <div style={{ display: 'grid', gridTemplateColumns: '110px 1fr 1fr 44px', gap: '2px 8px', marginBottom: 6 }}>
-                  <span className="label" style={{ margin: 0 }}>Album fields</span>
-                  <span style={{ fontSize: 10, color: 'var(--ink-4)' }}>Current</span>
-                  <span style={{ fontSize: 10, color: 'var(--ink-4)' }}>MusicBrainz</span>
-                  <span style={{ fontSize: 10, color: 'var(--ink-4)', textAlign: 'center' }}>Keep</span>
-                </div>
-                {SHARED_FIELDS.map(key => {
-                  const current  = firstExistingTags[key] ?? ''
-                  const proposed = sharedTags[key] ?? ''
-                  const differs  = proposed !== '' && proposed !== current
-                  const kept     = ignoredKeys.has(key)
-                  return (
-                    <div key={key} style={{
-                      display: 'grid', gridTemplateColumns: '110px 1fr 1fr 44px', gap: '2px 8px', alignItems: 'center',
-                      padding: '5px 0',
-                      background: differs && !kept ? 'color-mix(in oklch, var(--cyan) 8%, transparent)' : undefined,
-                    }}>
-                      <span style={{ fontSize: 11, color: 'var(--ink-4)' }}><TagName tagKey={key} /></span>
-                      <span style={{ fontSize: 12, fontFamily: 'var(--f-mono)', color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {current || <span style={{ opacity: 0.35 }}>—</span>}
-                      </span>
-                      <span style={{ fontSize: 12, fontFamily: 'var(--f-mono)',
-                        color: kept ? 'var(--ink-4)' : (differs ? 'var(--cyan)' : 'var(--ink-2)'),
-                        opacity: kept ? 0.4 : 1,
-                        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {proposed || <span style={{ opacity: 0.35 }}>—</span>}
-                      </span>
-                      <div style={{ display: 'flex', justifyContent: 'center' }}>
-                        <input type="checkbox" checked={kept} disabled={!differs}
-                          style={{ cursor: differs ? 'pointer' : 'default' }}
-                          onChange={() => toggleIgnore(key)} />
-                      </div>
-                    </div>
-                  )
-                })}
-              </>
-            ) : (
-              <>
-                <div className="label" style={{ marginBottom: 10 }}>Album fields</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {SHARED_FIELDS.map(key => {
-                    const existing = firstExistingTags[key] ?? ''
-                    const showDiff = !!existing && (sharedTags[key] ?? '') !== existing
-                    return (
-                      <div key={key} style={{ display: 'grid', gridTemplateColumns: '110px 1fr', alignItems: 'start', gap: 10 }}>
-                        <span className="label" style={{ margin: 0, paddingTop: 6 }}><TagName tagKey={key} /></span>
-                        <div>
-                          <input className="field" value={sharedTags[key] ?? ''}
-                            onChange={e => setSharedTags(t => ({ ...t, [key]: e.target.value }))}
-                            style={{ fontSize: 12, padding: '4px 8px', width: '100%',
-                              borderColor: showDiff ? 'var(--cyan)' : undefined }} />
-                          {showDiff && (
-                            <div style={{ fontSize: 10, color: 'var(--ink-4)', marginTop: 2, fontFamily: 'var(--f-mono)' }}>
-                              file: {existing}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </>
-            )}
-          </div>
-          <div style={{ padding: '12px 16px' }}>
-            {hasProposedRelease ? (
-              <>
-                <div style={{ display: 'grid', gridTemplateColumns: '80px 1fr 1fr 44px', gap: '2px 8px', marginBottom: 4, paddingLeft: 16 }}>
-                  <span className="label" style={{ margin: 0, paddingLeft: 0, gridColumn: '1 / -1' }}>Tracks</span>
-                </div>
-                {orderedPaths.map(p => {
-                  const filename = p.split('/').pop()
-                  const existing = fileStatuses[p]?.result?.existingTags ?? {}
-                  const tt = trackTags[p] ?? {}
-                  const diffs = TRACK_FIELDS.map(key => {
-                    const current  = existing[key] ?? ''
-                    const proposed = tt[key] ?? ''
-                    return { key, current, proposed,
-                      differs: proposed !== '' && proposed !== current,
-                      kept: ignoredKeys.has(`${p}:${key}`),
-                    }
-                  }).filter(d => d.proposed !== '')
-                  const hasDiff = diffs.some(d => d.differs && !d.kept)
-                  return (
-                    <div key={p} style={{ marginBottom: 6 }}>
-                      <div style={{ padding: '3px 0', display: 'flex', gap: 6, alignItems: 'center' }}>
-                        <span style={{ fontSize: 10, fontFamily: 'var(--f-mono)', color: 'var(--ink-4)', minWidth: 20, textAlign: 'right' }}>
-                          {tt.tracknumber || '?'}.
-                        </span>
-                        <span style={{ fontSize: 11, color: hasDiff ? 'var(--ink-2)' : 'var(--ink-4)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {filename}
-                        </span>
-                        {unmatchedPaths.has(p) ? (
-                          <span style={{ fontSize: 10, color: 'var(--yellow)' }}>· not matched to a track — keeping file values</span>
-                        ) : !diffs.some(d => d.differs) && (
-                          <span style={{ fontSize: 10, color: 'var(--ink-4)', opacity: 0.6 }}>· no changes</span>
-                        )}
-                      </div>
-                      {diffs.map(d => (
-                        <div key={d.key} style={{
-                          display: 'grid', gridTemplateColumns: '80px 1fr 1fr 44px', gap: '2px 8px', alignItems: 'center',
-                          paddingLeft: 28, padding: '3px 0 3px 28px',
-                          background: d.differs && !d.kept ? 'color-mix(in oklch, var(--cyan) 8%, transparent)' : undefined,
-                        }}>
-                          <span style={{ fontSize: 10, color: 'var(--ink-4)' }}><TagName tagKey={d.key} /></span>
-                          <span style={{ fontSize: 11, fontFamily: 'var(--f-mono)', color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {d.current || <span style={{ opacity: 0.35 }}>—</span>}
-                          </span>
-                          <span style={{ fontSize: 11, fontFamily: 'var(--f-mono)',
-                            color: d.kept ? 'var(--ink-4)' : (d.differs ? 'var(--cyan)' : 'var(--ink-2)'),
-                            opacity: d.kept ? 0.4 : 1,
-                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {d.proposed || <span style={{ opacity: 0.35 }}>—</span>}
-                          </span>
-                          <div style={{ display: 'flex', justifyContent: 'center' }}>
-                            <input type="checkbox" checked={d.kept} disabled={!d.differs}
-                              style={{ cursor: d.differs ? 'pointer' : 'default' }}
-                              onChange={() => toggleIgnore(`${p}:${d.key}`)} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )
-                })}
-              </>
-            ) : (
-              <>
-                <div className="label" style={{ marginBottom: 10 }}>Tracks</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {orderedPaths.map(p => {
-                    const filename = p.split('/').pop()
-                    const tt = trackTags[p] ?? {}
-                    const existingTitle = fileStatuses[p]?.result?.existingTags?.title ?? ''
-                    const mbTitle = fileStatuses[p]?.result?.bestMatch?.title ?? ''
-                    const showDiff = mbTitle && existingTitle && mbTitle !== existingTitle
-                    return (
-                      <div key={p} style={{ display: 'grid', gridTemplateColumns: '28px 1fr 70px 44px', gap: 8, alignItems: 'start' }}>
-                        <span style={{ fontSize: 10, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)', textAlign: 'right', paddingTop: 5 }}>{tt.tracknumber || '?'}</span>
-                        <div>
-                          <input className="field" value={tt.title ?? ''}
-                            onChange={e => setTrackTags(t => ({ ...t, [p]: { ...t[p], title: e.target.value } }))}
-                            placeholder={filename}
-                            style={{ fontSize: 12, padding: '3px 7px', width: '100%',
-                              borderColor: showDiff ? 'var(--cyan)' : undefined }} />
-                          {showDiff && (
-                            <div style={{ fontSize: 10, color: 'var(--ink-4)', marginTop: 2, fontFamily: 'var(--f-mono)',
-                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              file: {existingTitle}
-                            </div>
-                          )}
-                        </div>
-                        <input className="field" value={tt.tracknumber ?? ''}
-                          onChange={e => setTrackTags(t => ({ ...t, [p]: { ...t[p], tracknumber: e.target.value } }))}
-                          placeholder="Track #" style={{ fontSize: 12, padding: '3px 7px' }} />
-                        <input className="field" value={tt.discnumber ?? ''}
-                          onChange={e => setTrackTags(t => ({ ...t, [p]: { ...t[p], discnumber: e.target.value } }))}
-                          placeholder="Disc" style={{ fontSize: 12, padding: '3px 7px' }} />
-                      </div>
-                    )
-                  })}
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-        <div className="dialog-bar wrap" style={{ padding: '12px 16px', borderTop: '1.5px solid var(--line)', gap: 8 }}>
-          {error && <span style={{ fontSize: 11, color: 'var(--pink)', flex: 1, marginRight: 8 }}>{error}</span>}
-          {!error && <span style={{ flex: 1 }} />}
-          <button className="btn ghost sm" onClick={onClose}>Cancel</button>
-          <button className="btn primary sm" onClick={accept} disabled={saving}>
-            {saving ? '…' : `✓ Tag ${group.paths.length} track${group.paths.length !== 1 ? 's' : ''}`}
-          </button>
-        </div>
+        <ReleasePicker
+          paths={group.paths}
+          rankInput={rankInput}
+          initialSearch={initialSearch}
+          initialSearchResults={cachedSearch}
+          matches={matches}
+          note={!masterResult?.bestMatch ? 'No AcoustID match — releases below come from searching MusicBrainz by album.' : null}
+          onSelectionChange={setSelected}
+          onApply={acceptRelease}
+          onCancel={onClose}
+          applyLabel={count => `✓ Tag ${n} track${n !== 1 ? 's' : ''} (${count} change${count !== 1 ? 's' : ''})`}
+          noRelease={typedFields}
+          onApplyNoRelease={acceptTyped}
+          noReleaseApplyLabel={`✓ Tag ${n} track${n !== 1 ? 's' : ''}`}
+        />
       </div>
     </div>
   )

@@ -1,13 +1,19 @@
-// Ranking of MusicBrainz release candidates for an album in the review dialog.
+// Ranking of MusicBrainz release candidates for an album. The one ranking used
+// by every release picker (library refetch, inbox review, batch refetch).
 //
-// Candidates come from two places:
-//  - fingerprint matches: every release containing a file's fingerprinted
-//    recording, with how many of the album's files point at it;
-//  - the album search by the files' album artist and album tags.
-// They are merged and ranked by how well they fit the files, so one track's
-// fingerprint can't override an album whose tags clearly name another release.
-// A release the files are already tagged with (its MusicBrainz release ID)
-// ranks first, so it is the one proposed; the user can still pick another.
+// Candidates come from:
+//  - fingerprint matches: the releases of each file's fingerprinted recording,
+//    with how many of the album's files point at each. A recording lookup lists
+//    only the medium the recording is on, so their track counts are partial;
+//  - the album search by artist and album name (full track counts);
+//  - full release lookups (`details`), e.g. the album's own release or one the
+//    user has selected, which replace partial counts.
+//
+// Order: the album's own release (its MusicBrainz release ID, labelled
+// "current"), then a release in the album's release group, then the same track
+// count as the files, then the same title, then the same artist. Fingerprint
+// support and search score only order releases that are equal on those; they
+// never break a tie. A tie at the top is never proposed: the user picks.
 
 export function normalizeText(value) {
   return String(value ?? '')
@@ -15,11 +21,11 @@ export function normalizeText(value) {
     .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 }
 
-// fileResults: [{ path, result }] where result is the pipeline's FileResult.
-export function fingerprintReleases(fileResults) {
+// perFile: [{ path, releases }] where releases are a recording lookup's releases.
+export function fingerprintReleases(perFile) {
   const byId = new Map()
-  for (const { path, result } of fileResults) {
-    for (const rel of result?.bestMatch?.releases ?? []) {
+  for (const { path, releases } of perFile) {
+    for (const rel of releases ?? []) {
       let entry = byId.get(rel.id)
       if (!entry) {
         entry = { release: rel, paths: new Set() }
@@ -31,7 +37,18 @@ export function fingerprintReleases(fileResults) {
   return [...byId.values()]
 }
 
-export function rankReleaseCandidates({ fingerprint = [], search = [], album = '', albumArtist = '', fileCount = 0, fileReleaseIds = [] }) {
+const TIER = ['isCurrent', 'sameGroup', 'trackCountMatch', 'titleMatch', 'artistMatch']
+
+function compareTier(a, b) {
+  for (const k of TIER) if (a[k] !== b[k]) return a[k] ? -1 : 1
+  return 0
+}
+
+export function rankReleaseCandidates({
+  fingerprint = [], search = [], details = [],
+  album = '', albumArtist = '', fileCount = 0,
+  fileReleaseIds = [], fileReleaseGroupIds = [],
+}) {
   const byId = new Map()
   const get = (id, base) => {
     if (!byId.has(id)) {
@@ -43,8 +60,11 @@ export function rankReleaseCandidates({ fingerprint = [], search = [], album = '
         country: base.country ?? null,
         format: base.format ?? null,
         totalTracks: base.totalTracks ?? 0,
+        discCount: null,
+        partial: true,
         status: base.status ?? '',
         disambiguation: base.disambiguation ?? null,
+        releaseGroupId: base.releaseGroupId || null,
         support: 0,
         searchScore: null,
       })
@@ -57,25 +77,46 @@ export function rankReleaseCandidates({ fingerprint = [], search = [], album = '
   for (const rel of search) {
     const c = get(rel.id, rel)
     c.searchScore = rel.score ?? null
-    if (!c.artist) c.artist = rel.artist ?? ''
+    c.totalTracks = rel.totalTracks ?? c.totalTracks
+    c.partial = false
+    if (rel.format) c.format = rel.format
+    if (rel.artist) c.artist = rel.artist
+    if (!c.releaseGroupId && rel.releaseGroupId) c.releaseGroupId = rel.releaseGroupId
+  }
+  for (const rel of details) {
+    const c = get(rel.id, rel)
+    c.totalTracks = rel.totalTracks ?? c.totalTracks
+    c.discCount = rel.discCount ?? null
+    c.partial = false
+    if (rel.artist) c.artist = rel.artist
+    if (rel.releaseGroupId) c.releaseGroupId = rel.releaseGroupId
   }
 
   const nAlbum = normalizeText(album)
   const nArtist = normalizeText(albumArtist)
-  const ranked = [...byId.values()].map(c => {
-    const titleMatch = !!nAlbum && normalizeText(c.title) === nAlbum
-    const trackCountMatch = fileCount > 0 && c.totalTracks === fileCount
-    const artistMatch = !!nArtist && normalizeText(c.artist) === nArtist
-    const isCurrent = fileReleaseIds.includes(c.id)
-    const rank =
-      (isCurrent ? 20 : 0) +
-      (titleMatch ? 4 : 0) +
-      (trackCountMatch ? 3 : 0) +
-      (artistMatch ? 1 : 0) +
-      (fileCount > 0 ? 2 * Math.min(c.support / fileCount, 1) : 0) +
-      (c.searchScore != null ? c.searchScore / 100 : 0)
-    return { ...c, titleMatch, trackCountMatch, artistMatch, isCurrent, rank }
-  })
-  ranked.sort((a, b) => b.rank - a.rank)
-  return ranked
+  const ranked = [...byId.values()].map(c => ({
+    ...c,
+    isCurrent: fileReleaseIds.includes(c.id),
+    sameGroup: !!c.releaseGroupId && fileReleaseGroupIds.includes(c.releaseGroupId),
+    trackCountMatch: !c.partial && fileCount > 0 && c.totalTracks === fileCount,
+    titleMatch: !!nAlbum && normalizeText(c.title) === nAlbum,
+    artistMatch: !!nArtist && normalizeText(c.artist) === nArtist,
+  }))
+  ranked.sort((a, b) => compareTier(a, b)
+    || b.support - a.support
+    || (b.searchScore ?? -1) - (a.searchScore ?? -1))
+  const top = ranked[0]
+  const tiedCount = top ? ranked.filter(c => compareTier(c, top) === 0).length : 0
+  return ranked.map(c => ({ ...c, tiedTop: tiedCount > 1 && compareTier(c, top) === 0 }))
+}
+
+/**
+ * The release to select before the user picks one: the top-ranked release when
+ * something about the files points at it and no other release is as good.
+ * Otherwise null.
+ */
+export function proposedRelease(ranked) {
+  const top = ranked[0]
+  if (!top || top.tiedTop) return null
+  return TIER.some(k => top[k]) ? top : null
 }

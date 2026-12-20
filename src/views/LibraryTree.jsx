@@ -11,12 +11,12 @@ import FixDialog from '../components/FixDialog.jsx'
 import { albumsBelowFullHealth, avgHealth } from './libraryHealth.js'
 import { buildSearchIndex, searchLibrary, SEARCH_LIMIT } from './librarySearch.js'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
+import LibraryReleaseDialog from '../components/LibraryReleaseDialog.jsx'
 import TagAuditDialog from '../components/TagAuditDialog.jsx'
 import PathReviewDialog from '../components/PathReviewDialog.jsx'
 import { findSelectedTrack, isMultiDisc, trackLabel } from '../components/libraryTracks.js'
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
 import { deleteOutcome } from './deleteOutcome.js'
-import { toast } from '../components/Toast.jsx'
 import CancelJobButton from '../components/CancelJobButton.jsx'
 import { findRunningJob, cancelledText } from '../components/jobs.js'
 import { pressable, treeKeyAction } from '../lib/a11y.js'
@@ -576,9 +576,8 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
   const [artOpen, setArtOpen] = React.useState(false)
   const [artHover, setArtHover] = React.useState(false)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
-  const [mbState,       setMbState]       = React.useState({ running: false, error: null })
-  const [mbLookupResults,   setMbLookupResults]   = React.useState(null)
-  const [mbDiffData,        setMbDiffData]         = React.useState(null)
+  // The release picker for "Refetch from MusicBrainz", open while set
+  const [mbOpen,        setMbOpen]        = React.useState(false)
   const [tagsRevision,   setTagsRevision]   = React.useState(0)
   const [libraryPath,    setLibraryPath]    = React.useState('')
   const [tagSettings,    setTagSettings]    = React.useState({})
@@ -597,9 +596,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
   React.useEffect(() => {
     setArtOpen(false)
     setMoreOpen(false)
-    setMbState({ running: false, error: null })
-    setMbLookupResults(null)
-    setMbDiffData(null)
+    setMbOpen(false)
   }, [sel.kind, sel.artist, sel.album, sel.n, sel.path])
 
   const [extraKeys, setExtraKeys] = React.useState(() => {
@@ -761,24 +758,6 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
 
   const revert = () => setVals({ ...origVals })
 
-  const refetchMusicBrainz = async () => {
-    if (affectedPaths.length === 0) return
-    setMbState({ running: true, error: null })
-    try {
-      const res = await fetch('/api/library/musicbrainz/lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: affectedPaths }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
-      setMbState({ running: false, error: null })
-      setMbLookupResults(data)
-    } catch (e) {
-      setMbState({ running: false, error: e.message })
-    }
-  }
-
   const selHealth = React.useMemo(() => {
     if (sel.kind === 'track') {
       const t = findSelectedTrack(albumObj?.tracks, sel)
@@ -789,82 +768,6 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
       : (artistObj?.albums.flatMap(al => al.tracks) ?? [])
     return avgHealth(allTracks)
   }, [sel, artistObj, albumObj])
-
-  const openDiff = async (releaseId) => {
-    setMbState({ running: true, error: null })
-    try {
-      const assignments = (mbLookupResults?.perPath ?? [])
-        .filter(r => r.recordingId && r.acoustidId)
-        .map(r => ({ path: r.path, acoustidId: r.acoustidId, recordingId: r.recordingId, artistId: r.artistId }))
-      const res = await fetch('/api/library/musicbrainz/enrich', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: affectedPaths, releaseId, assignments }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
-      setMbState({ running: false, error: null })
-      setMbDiffData({ ...data, releaseId })
-    } catch (e) {
-      setMbState({ running: false, error: e.message })
-    }
-  }
-
-  const applyDiffTags = async (keeps) => {
-    const writes = []
-    const prefsToSet = []
-    const prefsToClear = []
-
-    const allPaths = new Set([
-      ...(mbDiffData?.tracks ?? []).map(t => t.path),
-      ...(mbDiffData?.identifiers ?? []).map(i => i.path),
-    ])
-    for (const filePath of allPaths) {
-      const track = (mbDiffData?.tracks ?? []).find(t => t.path === filePath)
-      const ident = (mbDiffData?.identifiers ?? []).find(i => i.path === filePath)
-      const tagWrites = {}
-      for (const diff of track?.diffs ?? []) {
-        const keepKey = `${filePath}:${diff.key}`
-        if (keeps[keepKey]) {
-          prefsToSet.push({ path: filePath, tagKey: diff.key })
-        } else {
-          tagWrites[diff.key] = diff.proposed
-          prefsToClear.push({ path: filePath, tagKey: diff.key })
-        }
-      }
-      if (ident) Object.assign(tagWrites, ident.tags)
-      if (Object.keys(tagWrites).length > 0) writes.push({ path: filePath, tags: tagWrites })
-    }
-
-    setMbState({ running: true, error: null })
-    setMbDiffData(null)
-    setMbLookupResults(null)
-    try {
-      const res = await fetch('/api/library/musicbrainz/apply-tags', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ writes, prefsToSet, prefsToClear }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
-      setMbState({ running: false, error: null })
-      onRefreshTree()
-      setTagsRevision(r => r + 1)
-      // Backfill AcoustID in the background: submit fingerprints with recording IDs.
-      // The server queues the submissions and writes acoustid_id tags once AcoustID imports them.
-      const recordingIds = {}
-      for (const w of writes) {
-        if (w.tags?.musicbrainz_recordingid && !w.tags?.acoustid_id) recordingIds[w.path] = w.tags.musicbrainz_recordingid
-      }
-      const submitPaths = Object.keys(recordingIds)
-      if (submitPaths.length > 0) {
-        sendJSON('/api/library/acoustid-submit', 'POST', { paths: submitPaths, recordingIds })
-          .catch(e => toast(`Tags saved, but the AcoustID submit failed: ${errorMessage(e)}`, { tone: 'warn', timeout: 8000 }))
-      }
-    } catch (e) {
-      setMbState({ running: false, error: e.message })
-    }
-  }
 
   const total = artistObj?.albums.reduce((s, a) => s + a.tracks.length, 0) ?? 0
   const scopeNote = sel.kind === "artist"
@@ -1055,8 +958,8 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
         >
           Delete…
         </button>
-        <button className="btn" onClick={refetchMusicBrainz} disabled={mbState.running || affectedPaths.length === 0} title="Look up this selection on MusicBrainz and re-apply tags">
-          {mbState.running ? "Fetching…" : "Refetch from MusicBrainz"}
+        <button className="btn" onClick={() => setMbOpen(true)} disabled={mbOpen || affectedPaths.length === 0} title="Look up this selection on MusicBrainz and choose the tags to write">
+          Refetch from MusicBrainz
         </button>
         <button className="btn" onClick={revert} disabled={!dirty || saving}>Revert</button>
         <button className="btn primary" onClick={save} disabled={!dirty || saving}>
@@ -1067,27 +970,13 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
       {artOpen && albumObj && (
         <ArtDialog albumObj={albumObj} onClose={() => setArtOpen(false)} />
       )}
-      {mbLookupResults && !mbDiffData && (
-        <MBPickerDialog
-          results={mbLookupResults}
+      {mbOpen && (
+        <LibraryReleaseDialog
+          paths={affectedPaths}
           artist={sel.artist}
           album={sel.album}
-          onReviewTags={openDiff}
-          onClose={() => setMbLookupResults(null)}
-        />
-      )}
-      {mbDiffData && (
-        <MBDiffDialog
-          data={mbDiffData}
-          onClose={() => { setMbDiffData(null); setMbLookupResults(null) }}
-          onChangePicker={() => setMbDiffData(null)}
-          onApply={applyDiffTags}
-        />
-      )}
-      {mbState.error && (
-        <ScanErrorDialog
-          error={mbState.error}
-          onClose={() => setMbState(s => ({ ...s, error: null }))}
+          onClose={() => setMbOpen(false)}
+          onApplied={() => { onRefreshTree(); setTagsRevision(r => r + 1) }}
         />
       )}
       {fixState && (
@@ -1208,367 +1097,6 @@ const DeleteConfirmDialog = ({ sel, paths, onDeleted, onPartlyDeleted, onClose }
           >
             {deleting ? 'Deleting…' : `Delete ${paths.length} file${paths.length !== 1 ? 's' : ''}`}
           </button>}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-const ScanErrorDialog = ({ error, onClose }) => (
-  <div
-    style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-    onClick={onClose}
-  >
-    <div
-      onClick={e => e.stopPropagation()}
-      style={{ background: 'var(--bg-1)', border: '2px solid var(--pink)', width: 'min(92vw, 480px)', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 16 }}
-    >
-      <div style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em', color: 'var(--pink)' }}>SCAN ERROR</div>
-      <div style={{ fontSize: 13, color: 'var(--ink)', lineHeight: 1.5 }}>{error}</div>
-      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <button className="btn ghost" onClick={onClose}>Close</button>
-      </div>
-    </div>
-  </div>
-)
-
-const mbMatchScore = (rel, totalPaths) => {
-  if (!totalPaths) return 0
-  const diff = Math.abs((rel.totalTracks ?? 0) - totalPaths)
-  const trackScore = Math.max(0, 1 - diff / Math.max(rel.totalTracks ?? 0, totalPaths))
-  const fpScore = (rel.matchCount ?? 0) / totalPaths
-  return Math.round((trackScore * 0.7 + fpScore * 0.3) * 100)
-}
-
-const MBReleaseTable = ({ releases, selectedId, onSelect, totalPaths }) => (
-  <div style={{ overflowY: 'auto', flex: 1 }}>
-    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-      <thead>
-        <tr style={{ borderBottom: '1px solid var(--line)', color: 'var(--ink-4)', fontSize: 11 }}>
-          <th style={{ textAlign: 'left', width: 24 }} />
-          <th style={{ textAlign: 'left' }}>Title</th>
-          <th style={{ textAlign: 'left', whiteSpace: 'nowrap' }}>Date</th>
-          <th style={{ textAlign: 'left' }}>Country</th>
-          <th style={{ textAlign: 'left' }}>Format</th>
-          <th style={{ textAlign: 'left' }}>Status</th>
-          <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Tracks</th>
-          <th title="Based on track count and fingerprint matches, not the MusicBrainz search score used by automatic refetch" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Track / fingerprint</th>
-        </tr>
-      </thead>
-      <tbody>
-        {releases.map(rel => {
-          const isSelected = rel.id === selectedId
-          const relTracks = rel.totalTracks ?? 0
-          const diff = relTracks - totalPaths
-          const trackColor = diff === 0 ? 'var(--green)' : Math.abs(diff) <= 2 ? 'var(--yellow, #e6a817)' : 'var(--ink-3)'
-          const score = mbMatchScore(rel, totalPaths)
-          const scoreColor = score >= 80 ? 'var(--green)' : score >= 50 ? 'var(--yellow, #e6a817)' : 'var(--ink-3)'
-          return (
-            <tr
-              key={rel.id}
-              onClick={() => onSelect(rel.id)}
-              style={{ borderBottom: '1px solid var(--line)', cursor: 'pointer', background: isSelected ? 'oklch(0.82 0.18 210 / 0.12)' : 'transparent' }}
-            >
-              <td>
-                <input type="radio" name="release" checked={isSelected} onChange={() => onSelect(rel.id)} onClick={e => e.stopPropagation()} aria-label={rel.title} style={{ accentColor: 'var(--cyan)', cursor: 'pointer' }} />
-              </td>
-              <td style={{ color: 'var(--ink)' }}>
-                <span style={{ fontWeight: isSelected ? 600 : 400 }}>{rel.title}</span>
-                {rel.disambiguation && <span style={{ color: 'var(--ink-4)', marginLeft: 6 }}>({rel.disambiguation})</span>}
-              </td>
-              <td style={{ color: 'var(--ink-3)', fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>{rel.date?.slice(0, 4) || '—'}</td>
-              <td style={{ color: 'var(--ink-3)', fontFamily: 'var(--f-mono)' }}>{rel.country || '—'}</td>
-              <td style={{ color: 'var(--ink-3)' }}>{rel.format || '—'}</td>
-              <td style={{ color: rel.status === 'Official' ? 'var(--green)' : 'var(--ink-3)' }}>{rel.status || '—'}</td>
-              <td style={{ textAlign: 'right', color: trackColor, fontFamily: 'var(--f-mono)', whiteSpace: 'nowrap' }}>
-                {relTracks || '—'}
-                {relTracks > 0 && diff !== 0 && <span style={{ fontSize: 10, marginLeft: 3 }}>{diff > 0 ? `+${diff}` : diff}</span>}
-              </td>
-              <td style={{ textAlign: 'right', color: scoreColor, fontFamily: 'var(--f-mono)', fontWeight: 600 }}>
-                {score}%
-              </td>
-            </tr>
-          )
-        })}
-      </tbody>
-    </table>
-  </div>
-)
-
-const MBDiffDialog = ({ data, onClose, onChangePicker, onApply }) => {
-  const allDiffKeys = (data.tracks ?? []).flatMap(t =>
-    (t.diffs ?? []).map(d => `${t.path}:${d.key}`)
-  )
-  const [keeps, setKeeps] = React.useState(() => {
-    const init = {}
-    ;(data.tracks ?? []).forEach(t =>
-      (t.diffs ?? []).forEach(d => { if (d.preferLocal) init[`${t.path}:${d.key}`] = true })
-    )
-    return init
-  })
-
-  const applyCount = allDiffKeys.filter(k => !keeps[k]).length
-
-  const toggleKeep = (path, key) => {
-    const k = `${path}:${key}`
-    setKeeps(prev => ({ ...prev, [k]: !prev[k] }))
-  }
-
-  return (
-    <div
-      style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-      onClick={onClose}
-    >
-      <div
-        onClick={e => e.stopPropagation()}
-        style={{ background: 'var(--bg-1)', border: '2px solid var(--cyan)', width: 'min(96vw, 780px)', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}
-      >
-        {/* Header */}
-        <div style={{ padding: '18px 24px 14px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
-          <div>
-            <div style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em', color: 'var(--cyan)', marginBottom: 8 }}>MUSICBRAINZ TAG REVIEW</div>
-            <div style={{ fontSize: 13, color: 'var(--ink)', fontWeight: 600 }}>
-              <span style={{ color: 'var(--cyan)' }}>◆</span>{' '}
-              {data.releaseTitle}
-              {data.releaseArtist && <span style={{ color: 'var(--ink-3)', fontWeight: 400 }}> · {data.releaseArtist}</span>}
-              {data.releaseLabel  && <span style={{ color: 'var(--ink-3)', fontWeight: 400 }}> · {data.releaseLabel}</span>}
-              {data.releaseDate   && <span style={{ color: 'var(--ink-3)', fontWeight: 400 }}> · {data.releaseDate}</span>}
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', flexShrink: 0 }}>
-            <button className="btn ghost" style={{ fontSize: 11, whiteSpace: 'nowrap' }} onClick={onChangePicker}>Change…</button>
-            <button className="btn ghost" aria-label="Close" style={{ fontSize: 13, padding: '2px 8px' }} onClick={onClose}>✕</button>
-          </div>
-        </div>
-
-        {/* Column headers */}
-        <div style={{ display: 'grid', gridTemplateColumns: '130px 1fr 1fr 54px', padding: '7px 24px', borderBottom: '1px solid var(--line)', fontSize: 11, color: 'var(--ink-4)', gap: 8, flexShrink: 0 }}>
-          <div>Field</div>
-          <div>Current</div>
-          <div>MusicBrainz</div>
-          <div style={{ textAlign: 'center' }}>Keep?</div>
-        </div>
-
-        {/* Scrollable track list */}
-        <div style={{ flex: 1, overflowY: 'auto' }}>
-          {(data.tracks ?? []).every(t => (t.diffs ?? []).length === 0) && (
-            <div style={{ padding: '24px', fontSize: 13, color: 'var(--ink-3)' }}>
-              All tags are already in sync with MusicBrainz. Identifier tags will be updated on apply.
-            </div>
-          )}
-          {(data.tracks ?? []).filter(t => (t.diffs ?? []).length > 0).map(track => (
-            <div key={track.path}>
-              <div style={{ padding: '9px 24px 7px', fontSize: 12, fontWeight: 600, color: 'var(--ink-3)', background: 'var(--bg-2)', borderBottom: '1px solid var(--line)' }}>
-                {track.filename}
-              </div>
-              {(track.diffs ?? []).map(diff => {
-                const keepKey = `${track.path}:${diff.key}`
-                const kept = !!keeps[keepKey]
-                return (
-                  <div
-                    key={diff.key}
-                    style={{ display: 'grid', gridTemplateColumns: '130px 1fr 1fr 54px', padding: '9px 24px', borderBottom: '1px solid var(--line)', gap: 8, alignItems: 'center', opacity: kept ? 0.4 : 1 }}
-                  >
-                    <div style={{ fontSize: 12, color: 'var(--ink-4)' }}>{diff.label}</div>
-                    <div style={{ fontFamily: 'var(--f-mono)', fontSize: 12, color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {diff.current || '—'}
-                    </div>
-                    <div style={{ fontFamily: 'var(--f-mono)', fontSize: 12, color: kept ? 'var(--ink-3)' : 'var(--cyan)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {diff.proposed}
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'center' }}>
-                      <input
-                        type="checkbox"
-                        checked={kept}
-                        onChange={() => toggleKeep(track.path, diff.key)}
-                        aria-label={`Keep current ${diff.label} for ${track.filename}`}
-                        style={{ accentColor: 'var(--cyan)', cursor: 'pointer' }}
-                      />
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          ))}
-          <div style={{ padding: '12px 24px', fontSize: 11, color: 'var(--ink-4)', fontStyle: 'italic' }}>
-            Only rows where values differ are shown. Identifier tags (MusicBrainz IDs, AcoustID) are always written.
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div style={{ padding: '14px 24px', borderTop: '1px solid var(--line)', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <button className="btn ghost" style={{ fontSize: 11 }} onClick={() => setKeeps(Object.fromEntries(allDiffKeys.map(k => [k, true])))}>
-            Keep all mine
-          </button>
-          <button className="btn ghost" style={{ fontSize: 11 }} onClick={() => setKeeps({})}>
-            Accept all MB
-          </button>
-          <span style={{ flex: 1 }} />
-          <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={() => onApply(keeps)}>
-            Apply {applyCount}▶
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-const MBPickerDialog = ({ results, artist, album, onReviewTags, onClose }) => {
-  const { perPath, releases: fpReleases, totalPaths } = results
-  const matched = perPath.filter(r => r.recordingId).length
-  const firstMatch = perPath.find(r => r.recordingTitle)
-  const noFpResults = fpReleases.length === 0
-
-  const [searchMode, setSearchMode] = React.useState(noFpResults)
-  const [searchArtist, setSearchArtist] = React.useState(artist ?? '')
-  const [searchAlbum, setSearchAlbum] = React.useState(album ?? '')
-  const [searchResults, setSearchResults] = React.useState(null)
-  const [searching, setSearching] = React.useState(false)
-  const [searchError, setSearchError] = React.useState(null)
-
-  const activeReleases = searchMode && searchResults ? searchResults : fpReleases
-  const [selectedId, setSelectedId] = React.useState(() => fpReleases[0]?.id ?? null)
-
-  React.useEffect(() => {
-    setSelectedId(activeReleases[0]?.id ?? null)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchMode, searchResults])
-
-  React.useEffect(() => {
-    if (noFpResults && (searchArtist || searchAlbum)) doSearch()
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  const doSearch = async () => {
-    setSearching(true)
-    setSearchError(null)
-    try {
-      const res = await fetch('/api/library/musicbrainz/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ artist: searchArtist, album: searchAlbum }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
-      setSearchResults(data.releases)
-    } catch (e) {
-      setSearchError(e.message)
-    } finally {
-      setSearching(false)
-    }
-  }
-
-  const handleApply = () => {
-    if (!selectedId) return
-    onReviewTags(selectedId)
-  }
-
-  return (
-    <div
-      style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-      onClick={onClose}
-    >
-      <div
-        onClick={e => e.stopPropagation()}
-        style={{ background: 'var(--bg-1)', border: '2px solid var(--line)', width: 'min(96vw, 720px)', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }}
-      >
-        {/* Header */}
-        <div style={{ padding: '18px 24px 14px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em', color: 'var(--cyan)', marginBottom: 8 }}>MUSICBRAINZ — SELECT RELEASE</div>
-            {!searchMode && firstMatch && (
-              <div style={{ fontSize: 14, color: 'var(--ink)', fontWeight: 600 }}>{firstMatch.recordingTitle}</div>
-            )}
-            {!searchMode && firstMatch?.recordingArtist && (
-              <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>{firstMatch.recordingArtist}</div>
-            )}
-            <div style={{ fontSize: 11, color: 'var(--ink-4)', marginTop: 6 }}>
-              {searchMode
-                ? 'Searching MusicBrainz by artist and album name'
-                : `Fingerprint matched ${matched} of ${totalPaths} track${totalPaths !== 1 ? 's' : ''}`
-              }
-            </div>
-          </div>
-          {!noFpResults && (
-            <button
-              className="btn ghost"
-              style={{ fontSize: 11, whiteSpace: 'nowrap' }}
-              onClick={() => { setSearchMode(m => !m); setSearchResults(null) }}
-            >
-              {searchMode ? '← Fingerprint results' : 'Search manually →'}
-            </button>
-          )}
-        </div>
-
-        {/* Search form (search mode only) */}
-        {searchMode && (
-          <div style={{ padding: '14px 24px', borderBottom: '1px solid var(--line)', display: 'flex', gap: 8, alignItems: 'flex-end' }}>
-            <div style={{ flex: 1 }}>
-              <div className="label" style={{ marginBottom: 4 }}>Artist</div>
-              <input
-                className="field"
-                value={searchArtist}
-                onChange={e => setSearchArtist(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && doSearch()}
-                placeholder="Album artist…"
-                aria-label="Album artist"
-              />
-            </div>
-            <div style={{ flex: 1 }}>
-              <div className="label" style={{ marginBottom: 4 }}>Album</div>
-              <input
-                className="field"
-                value={searchAlbum}
-                onChange={e => setSearchAlbum(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && doSearch()}
-                placeholder="Album title…"
-                aria-label="Album title"
-              />
-            </div>
-            <button className="btn ghost" onClick={doSearch} disabled={searching || (!searchArtist && !searchAlbum)}>
-              {searching ? 'Searching…' : 'Search'}
-            </button>
-          </div>
-        )}
-
-        {/* Results */}
-        {searchMode ? (
-          searchError ? (
-            <div style={{ padding: '20px 24px', fontSize: 13, color: 'var(--pink)' }}>{searchError}</div>
-          ) : searching ? (
-            <div style={{ padding: '20px 24px', fontSize: 13, color: 'var(--ink-3)' }}>Searching…</div>
-          ) : searchResults === null ? (
-            <div style={{ padding: '20px 24px', fontSize: 13, color: 'var(--ink-3)' }}>Enter an artist and album name above to search.</div>
-          ) : searchResults.length === 0 ? (
-            <div style={{ padding: '20px 24px', fontSize: 13, color: 'var(--ink-3)' }}>No results found.</div>
-          ) : (
-            <MBReleaseTable releases={searchResults} selectedId={selectedId} onSelect={setSelectedId} totalPaths={totalPaths} />
-          )
-        ) : fpReleases.length === 0 ? (
-          <div style={{ padding: '20px 24px', fontSize: 13, color: 'var(--ink-3)' }}>
-            No fingerprint matches found — the audio may not be in the AcoustID database.
-          </div>
-        ) : (
-          <MBReleaseTable releases={fpReleases} selectedId={selectedId} onSelect={setSelectedId} totalPaths={totalPaths} />
-        )}
-
-        {/* Footer */}
-        <div style={{ padding: '14px 24px', borderTop: '1px solid var(--line)', display: 'flex', alignItems: 'center', gap: 8 }}>
-          {searchMode && (
-            <div style={{ fontSize: 11, color: 'var(--ink-4)', flex: 1 }}>
-              Track positions are matched by order — ensure files are in track-number order.
-            </div>
-          )}
-          {!searchMode && <span style={{ flex: 1 }} />}
-          <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button
-            className="btn primary"
-            onClick={handleApply}
-            disabled={!selectedId || activeReleases.length === 0}
-          >
-            Review Tags →
-          </button>
         </div>
       </div>
     </div>

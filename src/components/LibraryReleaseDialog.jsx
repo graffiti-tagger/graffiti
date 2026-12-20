@@ -1,0 +1,91 @@
+import React from 'react'
+import ReleasePicker from './ReleasePicker.jsx'
+import { fingerprintReleases } from './releaseCandidates.js'
+import { sendJSON, errorMessage } from '../lib/api.js'
+import { toast } from './Toast.jsx'
+
+// "Refetch from MusicBrainz" for library files: fingerprints the files, looks
+// up their recordings and the album's own release, then the shared release
+// picker. Used by the library editor and by batch refetch for one album.
+export default function LibraryReleaseDialog({ paths, artist, album, onClose, onApplied }) {
+  const [lookup, setLookup] = React.useState(null)
+  const [error, setError] = React.useState(null)
+
+  React.useEffect(() => {
+    let live = true
+    sendJSON('/api/library/musicbrainz/lookup', 'POST', { paths })
+      .then(data => { if (live) setLookup(data) })
+      .catch(e => { if (live) setError(errorMessage(e)) })
+    return () => { live = false }
+  }, [paths])
+
+  const rankInput = React.useMemo(() => lookup && ({
+    fingerprint: fingerprintReleases(lookup.perPath ?? []),
+    details: lookup.albumReleases ?? [],
+    album: album ?? '',
+    albumArtist: artist ?? '',
+    fileReleaseIds: lookup.fileReleaseIds ?? [],
+    fileReleaseGroupIds: lookup.fileReleaseGroupIds ?? [],
+  }), [lookup, album, artist])
+  const matches = React.useMemo(() => (lookup?.perPath ?? []).map(p => ({ path: p.path, recordingId: p.recordingId, acoustidId: p.acoustidId })), [lookup])
+  const initialSearch = React.useMemo(() => ({ artist: artist ?? '', album: album ?? '' }), [artist, album])
+
+  const apply = async ({ writes, prefsToSet, prefsToClear }) => {
+    await sendJSON('/api/library/musicbrainz/apply-tags', 'POST', { writes, prefsToSet, prefsToClear })
+    // Backfill AcoustID in the background: submit fingerprints with recording IDs.
+    // The server queues the submissions and writes acoustid_id tags once AcoustID imports them.
+    const recordingIds = {}
+    for (const w of writes) {
+      if (w.tags.musicbrainz_recordingid && !w.tags.acoustid_id) recordingIds[w.path] = w.tags.musicbrainz_recordingid
+    }
+    const submitPaths = Object.keys(recordingIds)
+    if (submitPaths.length > 0) {
+      sendJSON('/api/library/acoustid-submit', 'POST', { paths: submitPaths, recordingIds })
+        .catch(e => toast(`Tags saved, but the AcoustID submit failed: ${errorMessage(e)}`, { tone: 'warn', timeout: 8000 }))
+    }
+    onApplied?.(writes)
+    onClose()
+  }
+
+  const matched = (lookup?.perPath ?? []).filter(p => p.recordingId).length
+  const fingerprintNote = lookup && `Fingerprint matched ${matched} of ${paths.length} track${paths.length !== 1 ? 's' : ''}.`
+
+  return (
+    <div className="dialog-backdrop" style={{ zIndex: 210 }} onClick={onClose}>
+      <div onClick={e => e.stopPropagation()} className="dialog" role="dialog" aria-label="Select a MusicBrainz release"
+        style={{ border: '2px solid var(--line)', width: 780, maxHeight: '90dvh' }}>
+        <div className="dialog-bar" style={{ padding: '14px 16px', borderBottom: '1px solid var(--line)' }}>
+          <span style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em', color: 'var(--cyan)' }}>MUSICBRAINZ — SELECT RELEASE</span>
+          <span style={{ flex: 1, fontSize: 11, color: 'var(--ink-4)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {[artist, album].filter(Boolean).join(' — ')}
+          </span>
+          <button className="btn ghost" aria-label="Close" onClick={onClose} style={{ padding: '2px 8px', fontSize: 13 }}>✕</button>
+        </div>
+        {error && (
+          <>
+            <div role="alert" style={{ padding: '20px 16px', fontSize: 13, color: 'var(--pink)' }}>MusicBrainz lookup failed: {error}</div>
+            <div className="dialog-bar" style={{ padding: '12px 16px', borderTop: '1.5px solid var(--line)', justifyContent: 'flex-end' }}>
+              <button className="btn" onClick={onClose}>Close</button>
+            </div>
+          </>
+        )}
+        {!error && !lookup && (
+          <div style={{ padding: '20px 16px', fontSize: 13, color: 'var(--ink-3)' }}>
+            Fingerprinting {paths.length} track{paths.length !== 1 ? 's' : ''} and looking them up on MusicBrainz…
+          </div>
+        )}
+        {lookup && (
+          <ReleasePicker
+            paths={paths}
+            rankInput={rankInput}
+            initialSearch={initialSearch}
+            matches={matches}
+            note={fingerprintNote}
+            onApply={apply}
+            onCancel={onClose}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
