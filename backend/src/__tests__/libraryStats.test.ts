@@ -4,7 +4,8 @@
 import { test, describe, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { makeTestDb } from './helpers.js'
-import { upsertTrack, queryTracks, getLibraryStats, getUnhealthyAlbumTracks, getTrackAlbums, type LibraryStats } from '../db.js'
+import { upsertTrack, queryTracks, getLibraryStats, getUnhealthyAlbums, getUnhealthyAlbumTracks, getTrackAlbums, type LibraryStats } from '../db.js'
+import { computeHealth, trackHealth } from '../pipeline/health.js'
 
 type Db = ReturnType<typeof makeTestDb>
 type Track = Parameters<typeof upsertTrack>[1]
@@ -184,6 +185,40 @@ describe('getUnhealthyAlbumTracks', () => {
     const got = getUnhealthyAlbumTracks(db).map(t => t.path)
     assert.ok(expected.length > 0 && expected.length < tracks.length)
     assert.deepEqual([...got].sort(), [...expected].sort())
+  })
+})
+
+describe('album health', () => {
+  // Every album list derives from the stored track scores: an album is below
+  // full health exactly when one of its tracks is missing a mandatory tag.
+  test('the unhealthy album list, the Dashboard and its "Fix all" pick the same albums', () => {
+    const db = makeTestDb()
+    const ts = { title: 'mandatory', date: 'mandatory', cover_art: 'mandatory', rg_track_gain: 'mandatory', genre: 'optional' } as const
+    let seed = 7
+    const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
+    const pick = <T>(xs: T[]): T => xs[Math.floor(rand() * xs.length)]
+    const unhealthy = new Set<string>()
+    for (let n = 1; n <= 300; n++) {
+      const albumartist = pick(['A', 'B', 'C', 'D']), album = pick(['One', 'Two', 'Three'])
+      // "Three" is always complete, so some albums are at full health
+      const complete = album === 'Three'
+      const tags = complete ? { title: 'T', DATE: '2001', replaygain_track_gain: '0 dB' } : Object.fromEntries(Object.entries({
+        title: pick(['T', '', undefined]), DATE: pick(['2001', undefined, undefined]), date: pick(['1999', '']),
+        replaygain_track_gain: pick(['-7 dB', '-7 dB', undefined]),
+      }).filter(([, v]) => v !== undefined))
+      const art = complete ? 1 : pick([0, 1, 1, 1])
+      const tagsJson = JSON.stringify(tags)
+      // Some tracks not scored yet
+      const health = n % 17 === 0 ? null : computeHealth(tagsJson, art === 1, ts)
+      if (health !== null && trackHealth(tags, art === 1, ts).missing.length) unhealthy.add(`${albumartist}\u0000${album}`)
+      upsertTrack(db, track(n, { albumartist, album, tags_json: tagsJson, has_cover_art: art, health_score: health }))
+    }
+    const key = (a: { albumartist: string; album: string }) => `${a.albumartist}\u0000${a.album}`
+    assert.ok(unhealthy.size > 0 && unhealthy.size < 12)
+    assert.deepEqual(new Set(getUnhealthyAlbums(db).map(key)), unhealthy)
+    const stats = getLibraryStats(db, '')
+    assert.equal(stats.unhealthyAlbumCount, unhealthy.size)
+    assert.deepEqual(new Set(getUnhealthyAlbumTracks(db).map(key)), unhealthy)
   })
 })
 

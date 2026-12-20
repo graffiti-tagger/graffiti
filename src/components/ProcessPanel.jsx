@@ -7,6 +7,7 @@ import { promoteOutcome } from './promoteOutcome.js'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import {
   PIPELINE_STEPS, blankFileStatus, applyProcessEvent, cancelFile, failFile, fileOutcome, statusBadge, summarizeOutcomes, stepText,
+  resultHealth, acceptedResult,
 } from './processStatus.js'
 import CancelJobButton from './CancelJobButton.jsx'
 import { getJob, cancelledText } from './jobs.js'
@@ -43,16 +44,6 @@ const STEP_ICON  = { pending: '·', running: '↻', ok: '✓', warn: '!', error:
 const STEP_COLOR = {
   pending: 'var(--ink-4)', running: 'var(--cyan)',
   ok: 'var(--green)', warn: 'var(--yellow)', error: 'var(--pink)', skipped: 'var(--ink-4)',
-}
-
-// Returns 0-100 health based on mandatory tag presence (mirrors backend computeHealth).
-// REQUIRED_TAGS in the pipeline: title, artist, album, albumartist, tracknumber, date (6) + cover art = 7.
-const MANDATORY_COUNT = 7
-function computeTagHealth(result) {
-  if (!result?.tagIssues) return null
-  const missingText = result.tagIssues.length
-  const artOk       = result.artPresent ? 1 : 0
-  return Math.round(((6 - missingText) + artOk) / MANDATORY_COUNT * 100)
 }
 
 // Fallback: 0-100 from pipeline step statuses. null when nothing has started yet.
@@ -105,7 +96,7 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
   const activeSteps = PIPELINE_STEPS.filter(s => fs.steps[s.id].status !== 'pending')
   const stepDetails = activeSteps.map(step => ({ step, ...stepText(fs.steps[step.id]) })).filter(s => s.detail)
   // A health score means nothing for a file that failed
-  const health = outcome === 'failed' ? null : computeTagHealth(fs.result) ?? computePipelineHealth(fs.steps)
+  const health = outcome === 'failed' ? null : resultHealth(fs.result) ?? computePipelineHealth(fs.steps)
   const hColor = health != null ? healthColor(health) : 'var(--ink-4)'
   const isActive = fs.phase !== 'idle' && fs.phase !== 'promoted'
 
@@ -704,7 +695,7 @@ const ProcessPanel = ({
               const prev = fileStatuses[p]
               patchFile(p, {
                 phase: 'tagged',
-                result: prev?.result ? { ...prev.result, tagIssues: [] } : prev?.result,
+                result: acceptedResult(prev?.result),
               })
             }
             setReviewGroup(null)

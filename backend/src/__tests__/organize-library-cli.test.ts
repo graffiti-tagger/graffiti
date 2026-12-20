@@ -53,7 +53,7 @@ test('CLI reviews large libraries read-only and applies moves without overwritin
 
   await assert.rejects(run('--apply'), (error: Error & { stdout: string; stderr: string }) => {
     assert.match(error.stdout, /Scanned: 503; unchanged: 501; moved: 1; errors: 1/)
-    assert.match(error.stderr, /EEXIST/)
+    assert.match(error.stderr, /A file already exists at/)
     return true
   })
   assert.equal(await readFile(join(root, 'renamed.flac'), 'utf8'), 'source')

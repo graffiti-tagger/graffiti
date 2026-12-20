@@ -114,7 +114,7 @@ test('promote moves none of the files that would share a path, and says why', as
 
 test('moving across filesystems never replaces an existing file', async t => {
   const { stat } = await import('node:fs/promises')
-  const { moveWithoutOverwrite } = await import('../promote.js')
+  const { moveFile } = await import('../../fileMove.js')
   const otherFs = '/dev/shm'
   const here = await mkdtemp(join(tmpdir(), 'gt-move-'))
   t.after(() => rm(here, { recursive: true, force: true }))
@@ -130,11 +130,11 @@ test('moving across filesystems never replaces an existing file', async t => {
   await writeFile(source, 'incoming')
   await writeFile(taken, 'the library copy')
 
-  await assert.rejects(moveWithoutOverwrite(source, taken), /already exists/)
+  await assert.rejects(moveFile(source, taken), /already exists/)
   assert.equal(await readFile(taken, 'utf8'), 'the library copy')
   assert.ok(await exists(source))
 
-  await moveWithoutOverwrite(source, free)
+  await moveFile(source, free)
   assert.equal(await readFile(free, 'utf8'), 'incoming')
   assert.ok(!(await exists(source)))
 })
@@ -159,7 +159,7 @@ test('promote keeps per-file tag preferences and pending AcoustID submissions', 
 
 test('a move whose original cannot be removed still puts the file in the library, and says so', async t => {
   const fsp = (await import('node:fs/promises')).default
-  const { moveWithoutOverwrite } = await import('../promote.js')
+  const { moveFile } = await import('../../fileMove.js')
   const here = await mkdtemp(join(tmpdir(), 'gt-move-'))
   t.after(() => rm(here, { recursive: true, force: true }))
   const source = join(here, 'incoming.flac')
@@ -169,7 +169,7 @@ test('a move whose original cannot be removed still puts the file in the library
   // made, removing the original is refused
   t.mock.method(fsp, 'unlink', async () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }) })
 
-  const result = await moveWithoutOverwrite(source, destination)
+  const result = await moveFile(source, destination)
   t.mock.restoreAll()
   assert.equal(await readFile(destination, 'utf8'), 'incoming', 'the file is in the library')
   assert.ok(await exists(source), 'the original is still in the inbox')
@@ -178,20 +178,20 @@ test('a move whose original cannot be removed still puts the file in the library
 
 test('a copy leaves the original in place as a separate file', async t => {
   const { stat } = await import('node:fs/promises')
-  const { moveWithoutOverwrite } = await import('../promote.js')
+  const { moveFile } = await import('../../fileMove.js')
   const here = await mkdtemp(join(tmpdir(), 'gt-copy-'))
   t.after(() => rm(here, { recursive: true, force: true }))
   const source = join(here, 'incoming.flac')
   const destination = join(here, 'library.flac')
   await writeFile(source, 'incoming')
 
-  const result = await moveWithoutOverwrite(source, destination, { copy: true })
+  const result = await moveFile(source, destination, { copy: true })
   assert.equal(result.sourceNotRemoved, undefined)
   assert.equal(await readFile(source, 'utf8'), 'incoming')
   assert.equal(await readFile(destination, 'utf8'), 'incoming')
   // Not a hard link: editing tags in the library must not change the original
   assert.notEqual((await stat(source)).ino, (await stat(destination)).ino)
-  await assert.rejects(moveWithoutOverwrite(source, destination, { copy: true }), /already exists/)
+  await assert.rejects(moveFile(source, destination, { copy: true }), /already exists/)
 })
 
 test('promote indexes a file whose original could not be removed, with a warning', async t => {

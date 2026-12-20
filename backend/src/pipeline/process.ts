@@ -16,6 +16,7 @@ import { logicalTagKey } from '../tagKeys.js'
 import { otherNameKey } from '../drivers/standardTags.js'
 import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
 import { currentSignal, isCancelled, throwIfCancelled } from '../cancel.js'
+import { COVER_ART, scoreOnceTagged, trackHealth } from './health.js'
 
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
 // 'cancelled': the job was cancelled before this file finished. Tags written
@@ -35,8 +36,13 @@ export interface FileResult {
   acoustidMatches: AcoustIDMatch[]
   bestMatch: MBRecording | null
   confidence: number
+  /** The mandatory tags (config.tagSettings) the file lacks; cover art is in artPresent. */
   tagIssues: string[]
   artPresent: boolean
+  /** The file's health score (pipeline/health.ts); absent when its tags could not be read. */
+  health?: number
+  /** Its score once a release's tags are written (scoreOnceTagged). */
+  healthOnceTagged?: number
   isDuplicate: boolean
   duplicatePath: string | null
   existingTags: Record<string, string>
@@ -377,8 +383,6 @@ export function logProcessEvent(event: ProcessEvent, threshold: number): void {
   }
 }
 
-const REQUIRED_TAGS = ['title', 'artist', 'album', 'albumartist', 'tracknumber', 'date']
-
 export const CONCURRENCY = 5
 
 export async function hasEmbeddedArt(filePath: string): Promise<boolean> {
@@ -667,6 +671,8 @@ export async function processFiles(
 
       checkpoint()
       // ── 7. Tag quality ──────────────────────────────────────────────
+      // The tags as they are now, after any writes above
+      let tagsNow: Record<string, unknown> | undefined
       emit({ path: filePath, step: 'tags', status: 'running' })
       try {
         const driver = driverFor(filePath)
@@ -684,7 +690,8 @@ export async function processFiles(
         const ownIds = fileIdentifiers(tags)
         if (ownIds.releaseIds[0]) result.existingTags.musicbrainz_releaseid = ownIds.releaseIds[0]
         if (ownIds.releaseGroupIds[0]) result.existingTags.musicbrainz_releasegroupid = ownIds.releaseGroupIds[0]
-        const missing = REQUIRED_TAGS.filter(k => !String(tags[k] ?? '').trim())
+        tagsNow = tags
+        const missing = trackHealth(tags, null, ts).missing.filter(k => k !== COVER_ART)
         result.tagIssues = missing
         emit({
           path: filePath, step: 'tags',
@@ -721,6 +728,12 @@ export async function processFiles(
         })
       } catch (e: unknown) {
         emit({ path: filePath, step: 'art', status: 'warn', ...describeFailure('Could not check the cover art', e) })
+      }
+
+      if (tagsNow) {
+        const health = trackHealth(tagsNow, result.artPresent, ts)
+        result.health = health.score
+        result.healthOnceTagged = scoreOnceTagged(health)
       }
 
       checkpoint()

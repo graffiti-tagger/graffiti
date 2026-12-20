@@ -7,7 +7,7 @@ import { getAllTracks, getLibraryTree, getUnhealthyAlbums, getTrackByPath, query
 import { deleteLibraryFiles } from '../libraryDelete.js'
 import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
-import { computeHealth } from '../pipeline/health.js'
+import { healthIssues, storedTrackHealth } from '../pipeline/health.js'
 import { latestJob, getJob } from '../jobs.js'
 import type { startScan } from '../jobKinds.js'
 import type { CoreDeps } from './types.js'
@@ -215,13 +215,8 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     const rows = getAllTracks(db)
     const stmt = db.prepare('UPDATE tracks SET health_score = ? WHERE path = ?')
     const update = db.transaction(() => {
-      let updated = 0
-      for (const row of rows) {
-        const score = computeHealth(row.tags_json, row.has_cover_art === 1, ts)
-        stmt.run(score, row.path)
-        updated++
-      }
-      return updated
+      for (const row of rows) stmt.run(storedTrackHealth(row, ts).score, row.path)
+      return rows.length
     })
     const updated = update()
     deps.log.info('library', `Health recomputed for ${updated} track(s)`)
@@ -233,41 +228,10 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   app.post<{ Body: { paths: string[] } }>('/api/library/health-issues', {
     schema: { body: object({ paths: optionalPathList }, ['paths']) },
   }, async req => {
-    const { paths } = req.body
     const config = await deps.config()
-    const ts = config.tagSettings ?? {}
-    const mandatory = Object.entries(ts)
-      .filter(([, v]) => v === 'mandatory')
-      .map(([k]) => k)
-    if (mandatory.length === 0) return { issues: [], total: 0 }
-
     const db = deps.db()
-    const counts: Record<string, { missing: number; total: number }> = {}
-    for (const key of mandatory) counts[key] = { missing: 0, total: 0 }
-
-    let processed = 0
-    for (const filePath of paths) {
-      const row = getTrackByPath(db, filePath)
-      if (!row) continue
-      processed++
-      const tags: Record<string, unknown> = JSON.parse(row.tags_json || '{}')
-      for (const key of mandatory) {
-        counts[key].total++
-        if (key === 'cover_art') {
-          if (row.has_cover_art !== 1) counts[key].missing++
-        } else {
-          const val = tags[key] ?? tags[key.toUpperCase()]
-          if (!val || val === '') counts[key].missing++
-        }
-      }
-    }
-
-    const issues = Object.entries(counts)
-      .filter(([, v]) => v.missing > 0)
-      .map(([key, v]) => ({ key, missing: v.missing, total: v.total }))
-      .sort((a, b) => b.missing - a.missing)
-
-    return { issues, total: processed }
+    const rows = req.body.paths.flatMap(p => getTrackByPath(db, p) ?? [])
+    return healthIssues(rows, config.tagSettings ?? {})
   })
 
   // Only files inside the library are deleted; deleteLibraryFiles refuses the rest

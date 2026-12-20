@@ -1,5 +1,4 @@
 import fs from 'fs/promises'
-import { constants } from 'fs'
 import path from 'path'
 import type { Config } from '../config.js'
 import { driverFor } from '../drivers/index.js'
@@ -9,6 +8,7 @@ import { fixOwnership } from '../privileges.js'
 import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
 import { errorDetails, log } from '../eventLog.js'
 import { currentSignal, uncancellable } from '../cancel.js'
+import { moveFile } from '../fileMove.js'
 
 const tagText = (tags: Record<string, string | string[]>, k: string): string => {
   const v = tags[k]
@@ -91,54 +91,6 @@ export function libraryDestination(filePath: string, tags: Record<string, string
   ))
 }
 
-const HARD_LINK_UNSUPPORTED = new Set(['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOSYS'])
-
-/**
- * Move a file to a destination that must not exist yet. Never replaces an
- * existing file: a hard link (same filesystem) or an exclusive copy (across
- * filesystems, e.g. separate inbox and library mounts) is created first, and
- * the source is removed only once the destination is complete.
- */
-export async function moveWithoutOverwrite(
-  source: string,
-  destination: string,
-  opts: { copy?: boolean } = {},
-): Promise<{ sourceNotRemoved?: string }> {
-  const taken = () => new Error(`A file already exists at ${destination}`)
-  const exclusiveCopy = async () => {
-    try {
-      await fs.copyFile(source, destination, constants.COPYFILE_EXCL)
-    } catch (copyErr: unknown) {
-      if ((copyErr as NodeJS.ErrnoException).code === 'EEXIST') throw taken()
-      // COPYFILE_EXCL means any file at destination is our partial copy.
-      await fs.rm(destination, { force: true })
-      throw copyErr
-    }
-  }
-  // A copy must be a file of its own: a hard link would let tag edits in the
-  // library change the original too.
-  if (opts.copy) {
-    await exclusiveCopy()
-    return {}
-  }
-  try {
-    await fs.link(source, destination)
-  } catch (err: unknown) {
-    const code = (err as NodeJS.ErrnoException).code
-    if (code === 'EEXIST') throw taken()
-    if (!code || !HARD_LINK_UNSUPPORTED.has(code)) throw err
-    await exclusiveCopy()
-  }
-  // The file is in the library now. Not being able to remove the original
-  // (a folder the app can't write to, a read-only mount) doesn't undo that.
-  try {
-    await fs.unlink(source)
-  } catch (err: unknown) {
-    return { sourceNotRemoved: (err as Error).message }
-  }
-  return {}
-}
-
 export interface PromoteResult {
   /** Library paths of the files now in the library. */
   promoted: string[]
@@ -200,7 +152,7 @@ export async function promoteFiles(
     try {
       await uncancellable(async () => {
         const createdRoot = await fs.mkdir(path.dirname(destPath), { recursive: true })
-        const { sourceNotRemoved } = await moveWithoutOverwrite(filePath, destPath, { copy: copy.has(filePath) })
+        const { sourceNotRemoved } = await moveFile(filePath, destPath, { copy: copy.has(filePath) })
         if (sourceNotRemoved) {
           const warning = `Moved to ${destPath}, but the original could not be removed from the inbox: ${sourceNotRemoved}`
           warnings.push({ path: filePath, warning })

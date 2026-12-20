@@ -252,6 +252,33 @@ describe('processFiles — result shape', () => {
   })
 })
 
+describe('processFiles — health follows the tag settings', () => {
+  test('missing tags and the score come from the mandatory tags', async () => {
+    if (!(await hasBin(BINS.ffmpeg)) || !(await hasBin(BINS.ffprobe)) || !(await hasBin(BINS.fpcalc))) return
+    const dir = mkdtempSync(join(tmpdir(), 'gt-proc-health-'))
+    const f = join(dir, 'untagged.flac')
+    try {
+      await makeSilentFlac(f)
+      const events: ProcessEvent[] = []
+      const tagSettings = { genre: 'mandatory', title: 'mandatory', cover_art: 'mandatory', date: 'optional' } as const
+      await processFiles([f], { ...testConfig, tagSettings }, e => events.push(e))
+      const phaseEv = events.find(e => 'phase' in e && e.path === f && e.phase !== 'running' && e.result) as
+        { result: FileResult } | undefined
+      assert.ok(phaseEv, 'Should have a final phase event with a result')
+      const r = phaseEv.result
+      // Before: the six fixed tags (title, artist, album, albumartist, tracknumber, date)
+      assert.deepEqual(r.tagIssues, ['genre', 'title'])
+      assert.equal(r.artPresent, false)
+      assert.equal(r.health, 0)
+      assert.equal(r.healthOnceTagged, 67)
+      const tagStep = events.find(e => 'step' in e && e.path === f && e.step === 'tags' && e.status !== 'running') as { message?: string } | undefined
+      assert.equal(tagStep?.message, 'Missing: genre, title')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('processFiles — confident match keeps identifiers the file already has', () => {
   // A confident AcoustID match whose recording is on "Revolver". fpcalc is
   // replaced by a script so the match does not depend on a real fingerprint.

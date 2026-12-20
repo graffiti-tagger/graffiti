@@ -109,3 +109,17 @@ export function stepText(step) {
   const short = firstLine.length > MAX_MESSAGE ? `${firstLine.slice(0, MAX_MESSAGE - 1)}…` : firstLine
   return { message: short, detail: message }
 }
+
+/**
+ * A file's tag health score, as the backend worked it out from the mandatory
+ * tags in Settings (backend/src/pipeline/health.ts). null when it has none.
+ */
+export function resultHealth(result) {
+  return typeof result?.health === 'number' ? result.health : null
+}
+
+/** A file's result once a release's tags are written: no tags missing, and its score with them. */
+export function acceptedResult(result) {
+  if (!result) return result
+  return { ...result, tagIssues: [], health: result.healthOnceTagged ?? result.health }
+}

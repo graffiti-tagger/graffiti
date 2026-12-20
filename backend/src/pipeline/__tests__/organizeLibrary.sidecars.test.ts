@@ -100,3 +100,21 @@ test('organize leaves sidecars when some of the folder\'s audio stays behind', a
   assert.deepEqual((await readdir(join(root, 'old'))).sort(), ['2.flac', 'cover.jpg'])
   assert.match(folders[0].left[0].reason, /audio files stay/)
 })
+
+test('work files left by an interrupted write or move are not sidecars', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-organize-work-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const root = join(dir, 'music')
+  await mkdir(join(root, 'old'), { recursive: true })
+  const config = { ...await readConfig(), libraryPath: root, pathTemplate: '%artist%/%title%.%extension%' }
+  const file = join(root, 'old', '01.flac')
+  await writeFile(file, 'audio')
+  db.prepare("INSERT INTO tracks (path, format, tags_json) VALUES (?, 'flac', ?)").run(file, JSON.stringify({ artist: 'Work', title: 'One' }))
+  await writeFile(join(root, 'old', 'cover.jpg'), 'cover')
+  await writeFile(join(root, 'old', '.01.flac.gt-work-abc'), 'tag write')
+  await writeFile(join(root, 'old', '.x.flac.gt-move-def'), 'move')
+  const moves = reviewLibraryPaths(config).filter(r => r.path === file).map(r => ({ path: r.path, destination: r.destination! }))
+  const { folders } = await organizeLibrary(moves, config)
+  assert.deepEqual(folders[0].moved, ['cover.jpg'])
+  assert.deepEqual(await readdir(join(root, 'Work')), ['One.flac', 'cover.jpg'])
+})
