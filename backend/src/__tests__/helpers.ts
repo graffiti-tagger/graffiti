@@ -140,7 +140,8 @@ const SCHEMA_SQL = `
     first_seen       INTEGER,
     dup_number_key   TEXT,
     dup_name_key     TEXT,
-    dup_audio_key    TEXT
+    dup_audio_key    TEXT,
+    release_facts    TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_tracks_albumartist ON tracks (albumartist COLLATE NOCASE);
   CREATE INDEX IF NOT EXISTS idx_tracks_album       ON tracks (album COLLATE NOCASE);

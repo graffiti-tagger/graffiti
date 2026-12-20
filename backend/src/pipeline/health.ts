@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3'
 import { toLogicalTags } from '../tagKeys.js'
 import { HEALTH_INTEGRITY_CHECKS, INTEGRITY_CHECKS, currentProbes, type CheckCost, type Probes, type Severity } from './integrityChecks.js'
 import { DUPLICATE_TRACKS, duplicateSets, normalTitle, withoutCopySuffix, type DuplicateKeys } from './duplicates.js'
+import { MISSING_TRACKS, SURPLUS_TRACKS, releaseCheck, releaseFactsOf } from './releaseTracks.js'
 
 export { durationSeconds, TRACK_LENGTH } from './integrityChecks.js'
 
@@ -99,7 +100,7 @@ export interface TrackFacts {
   tags?: Record<string, unknown>
 }
 export const ALBUM_GAIN_DIFFERS = 'album_gain_differs'
-export { DUPLICATE_TRACKS }
+export { DUPLICATE_TRACKS, MISSING_TRACKS, SURPLUS_TRACKS }
 
 export interface AlbumCheckDefinition extends CheckDefinition {
   cost: CheckCost
@@ -121,6 +122,24 @@ export const ALBUM_CHECKS: AlbumCheckDefinition[] = [
       + 'a file name with a copy suffix such as " (1)" or " - Copy" next to the original, '
       + 'or the same audio fingerprint where the files already hold one. You pick the copy to keep; nothing is removed on its own.',
     cost: { tier: 'fast', text: 'Fast: from the tags and file names already read. No fingerprints are computed for it.' },
+    defaults: { enabled: true },
+    params: [],
+  },
+  {
+    id: MISSING_TRACKS,
+    label: 'Missing tracks',
+    description: 'Flags albums where the release the files agree on has track numbers with no file, by the track and disc totals in the tags. '
+      + 'Shown for information: you may not have, or want, every track.',
+    cost: { tier: 'fast', text: 'Fast: from the tags already read. Nothing is looked up.' },
+    defaults: { enabled: true },
+    params: [],
+  },
+  {
+    id: SURPLUS_TRACKS,
+    label: 'Surplus tracks',
+    description: 'Flags files beyond the release the files agree on: files of another release in the same folder, a track number beyond the total, '
+      + 'more files than the total, or a release track ID twice. You choose: keep them, move them to the holding folder, or retag them.',
+    cost: { tier: 'fast', text: 'Fast: from the tags already read (release IDs, track numbers and totals). Nothing is looked up.' },
     defaults: { enabled: true },
     params: [],
   },
@@ -208,6 +227,12 @@ export interface HealthIssue {
   tracks?: number
   /** The facts of this instance of the issue: an ignore holds while they stay the same. */
   fingerprint?: string
+  /**
+   * Album checks about some files (surplus tracks): each file with what makes
+   * it so. Such an issue is ignored per file (a track ignore with the file's
+   * fingerprint); it counts while a file is not ignored.
+   */
+  files?: Array<{ path: string; detail: string; fingerprint: string }>
 }
 
 /** Ignored issue instances of one track or album: check key to fingerprint. */
@@ -390,7 +415,7 @@ export const ALBUM_ARTIST_SQL = `COALESCE(albumartist, artist, 'Unknown Artist')
 export const ALBUM_TITLE_SQL = `COALESCE(album, 'Unknown Album')`
 
 /** What album checks read of each track. */
-export type AlbumTrack = { album?: string | null; album_gain?: string | null; path?: string; title?: string | null; tracknumber?: string | null; discnumber?: string | null } & Partial<DuplicateKeys>
+export type AlbumTrack = { album?: string | null; album_gain?: string | null; path?: string; title?: string | null; tracknumber?: string | null; discnumber?: string | null; release_facts?: string | null } & Partial<DuplicateKeys>
 
 const shortHash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 16)
 
@@ -399,7 +424,9 @@ const shortHash = (s: string) => createHash('sha1').update(s).digest('hex').slic
  * and those ignored. Album checks need the album tag on every track: loose
  * tracks listed under "Unknown Album" are not one album.
  */
-export function albumHealth(tracks: AlbumTrack[], policy: HealthPolicy | TagSettings, ignored?: IgnoredIssues): { issues: HealthIssue[]; ignored: HealthIssue[] } {
+export function albumHealth(
+  tracks: AlbumTrack[], policy: HealthPolicy | TagSettings, ignored?: IgnoredIssues, trackIgnores?: ReadonlyMap<string, IgnoredIssues>,
+): { issues: HealthIssue[]; ignored: HealthIssue[] } {
   const p = asPolicy(policy)
   const failing: HealthIssue[] = []
   if (tracks.length === 0 || tracks.some(t => !t.album)) return { issues: [], ignored: [] }
@@ -425,13 +452,41 @@ export function albumHealth(tracks: AlbumTrack[], policy: HealthPolicy | TagSett
       failing.push({ kind: DUPLICATE_TRACKS, key: DUPLICATE_TRACKS, tracks: copies, detail: `${copies} tracks in ${sets.length} set${sets.length !== 1 ? 's' : ''} of copies`, fingerprint: shortHash(facts) })
     }
   }
-  return splitIgnored(failing, ignored)
+  const kept: HealthIssue[] = []
+  const wantMissing = albumCheckOn(p, MISSING_TRACKS)
+  const wantSurplus = albumCheckOn(p, SURPLUS_TRACKS)
+  if ((wantMissing || wantSurplus) && tracks.every(t => t.path !== undefined)) {
+    const check = releaseCheck(tracks as Array<AlbumTrack & { path: string }>)
+    if (wantMissing && check.missing) {
+      failing.push({ kind: MISSING_TRACKS, key: MISSING_TRACKS, detail: check.missing.detail, fingerprint: check.missing.fingerprint })
+    }
+    if (wantSurplus && check.surplus.length) {
+      // Ignored per file: a file kept stays kept until its facts change
+      const isKept = (f: { path: string; fingerprint: string }) => trackIgnores?.get(f.path)?.get(SURPLUS_TRACKS) === f.fingerprint
+      const issue = (files: typeof check.surplus): HealthIssue => ({
+        kind: SURPLUS_TRACKS, key: SURPLUS_TRACKS, tracks: files.length,
+        detail: check.mix ?? `${files.length} file${files.length !== 1 ? 's' : ''} beyond what the tags say the release has`,
+        fingerprint: shortHash(files.map(f => f.fingerprint).sort().join('|')),
+        files: files.map(({ path, detail, fingerprint }) => ({ path, detail, fingerprint })),
+      })
+      const counted = check.surplus.filter(f => !isKept(f))
+      if (counted.length) failing.push(issue(counted))
+      if (counted.length < check.surplus.length) kept.push(issue(check.surplus.filter(isKept)))
+    }
+  }
+  const split = splitIgnored(failing, ignored)
+  return { issues: split.issues, ignored: [...split.ignored, ...kept] }
 }
 
 /** The album issues that count (albumHealth). */
-export function albumIssues(tracks: AlbumTrack[], policy: HealthPolicy | TagSettings, ignored?: IgnoredIssues): HealthIssue[] {
-  return albumHealth(tracks, policy, ignored).issues
+export function albumIssues(tracks: AlbumTrack[], policy: HealthPolicy | TagSettings, ignored?: IgnoredIssues, trackIgnores?: ReadonlyMap<string, IgnoredIssues>): HealthIssue[] {
+  return albumHealth(tracks, policy, ignored, trackIgnores).issues
 }
+
+const isAlbumCheckKey = (key: string) => key === MISSING_TRACKS || key === SURPLUS_TRACKS
+
+/** Album checks ignored per file (HealthIssue.files). */
+export const PER_FILE_ALBUM_CHECKS: readonly string[] = [SURPLUS_TRACKS]
 
 // --- Album checks in SQL -------------------------------------------------------
 //
@@ -442,7 +497,7 @@ export function albumIssues(tracks: AlbumTrack[], policy: HealthPolicy | TagSett
 // SQL, and gives ',check,check,' for the checks that fail, or ''.
 
 /** The track columns albumHealth reads, in the order the aggregate takes them. */
-export const ALBUM_CHECK_COLUMNS = ['path', 'album', 'album_gain', 'dup_number_key', 'dup_name_key', 'dup_audio_key', 'title', 'tracknumber', 'discnumber'] as const
+export const ALBUM_CHECK_COLUMNS = ['path', 'album', 'album_gain', 'dup_number_key', 'dup_name_key', 'dup_audio_key', 'title', 'tracknumber', 'discnumber', 'release_facts'] as const
 export type AlbumCheckColumn = (typeof ALBUM_CHECK_COLUMNS)[number]
 
 /** SQL for the columns albumHealth reads, and the album's identity (albumIdentity), where they differ from the tracks table's. */
@@ -454,15 +509,20 @@ export interface HealthContext {
   policy: HealthPolicy
   /** Album ignores by albumIdentity. */
   albumIgnores: ReadonlyMap<string, IgnoredIssues>
+  /** Track ignores of the album checks ignored per file (PER_FILE_ALBUM_CHECKS), by path. */
+  fileIgnores: ReadonlyMap<string, IgnoredIssues>
 }
 
 const contexts = new Map<string, HealthContext>()
 const MAX_CONTEXTS = 32
 
 /** A health context for album SQL: the policy and the album ignores. */
-export function healthContext(policy: HealthPolicy, albumIgnores: ReadonlyMap<string, IgnoredIssues> = new Map()): HealthContext {
-  const id = shortHash(JSON.stringify([policy, [...albumIgnores].map(([k, m]) => [k, [...m]])]))
-  const ctx = contexts.get(id) ?? { id, policy, albumIgnores }
+export function healthContext(
+  policy: HealthPolicy, albumIgnores: ReadonlyMap<string, IgnoredIssues> = new Map(), fileIgnores: ReadonlyMap<string, IgnoredIssues> = new Map(),
+): HealthContext {
+  const flat = (m: ReadonlyMap<string, IgnoredIssues>) => [...m].map(([k, v]) => [k, [...v]])
+  const id = shortHash(JSON.stringify([policy, flat(albumIgnores), flat(fileIgnores)]))
+  const ctx = contexts.get(id) ?? { id, policy, albumIgnores, fileIgnores }
   // Most recent last; the oldest go
   contexts.delete(id)
   contexts.set(id, ctx)
@@ -494,7 +554,7 @@ export function registerHealthSql(db: Database.Database): void {
         if (state.ctx !== null) throw new Error('Health context expired; run the query again')
         return ''
       }
-      const issues = albumIssues(state.rows, ctx.policy, ctx.albumIgnores.get(`${state.artist}\u0000${state.album}`))
+      const issues = albumIssues(state.rows, ctx.policy, ctx.albumIgnores.get(`${state.artist}\u0000${state.album}`), ctx.fileIgnores)
       return issues.length ? `,${issues.map(i => i.key).join(',')},` : ''
     },
   })
@@ -537,6 +597,8 @@ export interface IssueCount {
   missing: number
   /** Tracks checked. */
   total: number
+  /** Album checks: what is wrong (of the first album with it). */
+  detail?: string
 }
 
 export interface HealthIssues {
@@ -550,7 +612,7 @@ export interface HealthIssues {
 
 /** How many of these tracks fail each check, album checks included. */
 export function healthIssues(
-  tracks: Array<HealthRow & { path?: string; title?: string | null; tracknumber?: string | null; discnumber?: string | null; albumartist?: string | null; artist?: string | null; album?: string | null; album_gain?: string | null } & Partial<DuplicateKeys>>,
+  tracks: Array<HealthRow & { path?: string; title?: string | null; tracknumber?: string | null; discnumber?: string | null; albumartist?: string | null; artist?: string | null; album?: string | null; album_gain?: string | null; release_facts?: string | null } & Partial<DuplicateKeys>>,
   policyOrTags: HealthPolicy | TagSettings,
   ignores: HealthIgnores = NO_IGNORES,
 ): HealthIssues {
@@ -577,10 +639,18 @@ export function healthIssues(
   for (const t of tracks) albums.set(albumIdentity(t), [...(albums.get(albumIdentity(t)) ?? []), t])
   for (const [identity, albumTracks] of albums) {
     if (albumTracks.every(t => t.album) && Object.values(policy.checks.album).some(c => c.enabled)) checked = true
-    const withGain = albumTracks.map(t => ({ ...t, album_gain: t.album_gain !== undefined ? t.album_gain : albumGainOf(JSON.parse(t.tags_json || '{}')) }))
-    const album = albumHealth(withGain, policy, ignores.albums.get(identity))
+    const withGain = albumTracks.map(t => ({
+      ...t,
+      album_gain: t.album_gain !== undefined ? t.album_gain : albumGainOf(JSON.parse(t.tags_json || '{}')),
+      release_facts: t.release_facts !== undefined ? t.release_facts : releaseFactsOf(t),
+    }))
+    const album = albumHealth(withGain, policy, ignores.albums.get(identity), ignores.tracks)
     for (const issue of album.issues) add(issue, issue.tracks ?? albumTracks.length)
     for (const issue of album.ignored) addIgnored(issue, issue.tracks ?? albumTracks.length)
+    for (const issue of [...album.issues, ...album.ignored]) {
+      const c = (album.issues.includes(issue) ? counts : ignoredCounts).get(issue.key)!
+      if (issue.detail && c.detail === undefined && isAlbumCheckKey(issue.key)) c.detail = issue.detail
+    }
   }
   if (!checked) return { issues: [], ignored: [], total: 0 }
   const sorted = (m: Map<string, IssueCount>) => [...m.values()].filter(c => c.missing > 0).sort((a, b) => b.missing - a.missing)
