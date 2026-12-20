@@ -223,5 +223,50 @@ for (const fmt of FORMATS) {
       assert.ok(has(await fmt.comments(f), 'MY_TAG=x'))
       assert.equal((await driver.readTags(f)).my_tag, 'x')
     })
+
+    // Numbers and totals are separate comments, so each one is kept or
+    // removed on its own
+    test('track and disc totals are kept apart from their numbers', async t => {
+      const NUMBERS = ['TRACKNUMBER', 'TRACKTOTAL', 'DISCNUMBER', 'DISCTOTAL']
+      const fresh = async (tags: Record<string, string>) => {
+        const f = await newFile(t)
+        if (f && Object.keys(tags).length) await driver.writeTags(f, tags)
+        return f
+      }
+      const numbers = async (f: string) => (await fmt.comments(f)).filter(c => NUMBERS.includes(c.slice(0, c.indexOf('=')))).sort()
+      const full = { tracknumber: '3', tracktotal: '12', discnumber: '1', disctotal: '2' }
+
+      // Writing only a total keeps the number already in the file
+      let f = await fresh({ tracknumber: '3', discnumber: '1' })
+      if (!f) return
+      await driver.writeTags(f, { tracktotal: '12', disctotal: '2' })
+      assert.deepEqual(await numbers(f), ['DISCNUMBER=1', 'DISCTOTAL=2', 'TRACKNUMBER=3', 'TRACKTOTAL=12'])
+
+      // Writing only a total to a file with no number writes the total alone
+      f = (await fresh({}))!
+      await driver.writeTags(f, { tracktotal: '12', disctotal: '2' })
+      assert.deepEqual(await numbers(f), ['DISCTOTAL=2', 'TRACKTOTAL=12'])
+
+      // Removing the number keeps the total
+      f = (await fresh(full))!
+      await driver.removeTags(f, ['tracknumber', 'discnumber'])
+      assert.deepEqual(await numbers(f), ['DISCTOTAL=2', 'TRACKTOTAL=12'])
+
+      // Writing an empty number keeps the total
+      f = (await fresh(full))!
+      await driver.writeTags(f, { tracknumber: '', discnumber: '' })
+      assert.ok((await numbers(f)).includes('TRACKTOTAL=12'))
+      assert.ok((await numbers(f)).includes('DISCTOTAL=2'))
+
+      // Removing the total keeps the number
+      f = (await fresh(full))!
+      await driver.removeTags(f, ['tracktotal', 'disctotal'])
+      assert.deepEqual(await numbers(f), ['DISCNUMBER=1', 'TRACKNUMBER=3'])
+
+      // Removing both removes both
+      f = (await fresh(full))!
+      await driver.removeTags(f, ['tracknumber', 'tracktotal', 'discnumber', 'disctotal'])
+      assert.deepEqual(await numbers(f), [])
+    })
   })
 }

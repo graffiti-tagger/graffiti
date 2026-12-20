@@ -417,7 +417,12 @@ export class CliTagDriver extends BaseTagDriver {
     for (const [key, spec] of id3Entries) {
       switch (spec.kind) {
         case 'text': add(key, raw[spec.id]); break
-        case 'number': add(key, String(raw[spec.id] ?? '').split('/')[spec.part]?.trim()); break
+        case 'number': {
+          // 0 means none: a total with no number is stored as 0/N
+          const part = String(raw[spec.id] ?? '').split('/')[spec.part]?.trim()
+          if (part && Number(part) !== 0) add(key, part)
+          break
+        }
         case 'date': add(key, raw.TDRC ?? raw.TYER); break
         case 'comment': add(key, (raw.COMM as { text?: string } | undefined)?.text); break
         case 'lyrics': add(key, (raw.USLT as { text?: string } | undefined)?.text); break
@@ -488,8 +493,11 @@ export class CliTagDriver extends BaseTagDriver {
       parts[0] = num
       if (total && !explicitTotal.has(spec.id)) parts[1] = total
     }
+    // ID3 has no form for a total alone, so that is written as 0/N, as M4A
+    // stores it. Both empty removes the frame.
+    const isSet = (v: string | undefined) => !!v && Number(v) !== 0
     for (const [id, [num, total]] of Object.entries(numbers)) {
-      setText(id, num ? (total ? `${num}/${total}` : num) : undefined)
+      setText(id, isSet(total) ? `${isSet(num) ? num : '0'}/${total}` : isSet(num) ? num : undefined)
     }
 
     const people: Partial<Record<'TIPL' | 'TMCL', Array<[string, string]>>> = {}
