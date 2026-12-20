@@ -1,6 +1,5 @@
 // Duplicate tracks within an album: an album check (health.ts) and its fix.
-// Signals, each stored per track as a key (db.ts upsertTrack), so the album
-// rollups stay in SQL:
+// Signals, each stored per track as a key (db.ts upsertTrack):
 // - number: the same folder, disc and track number and the same title
 //   (normalised). Two editions in separate folders with the same album
 //   artist and title are one album to Health, but not copies of each other.
@@ -134,6 +133,3 @@ export function duplicateSets<T extends { path: string } & Partial<DuplicateKeys
     }))
 }
 
-/** For SQL over tracks grouped into albums: true when two tracks share a number or audio key. */
-export const duplicatesSql = (): string =>
-  `(${STRONG_KEYS.map(([c]) => `COUNT(${c}) > COUNT(DISTINCT ${c})`).join(' OR ')})`

@@ -9,6 +9,7 @@ import type Database from 'better-sqlite3'
 import { foldText, type TrackRow } from './db.js'
 import { toLogicalTags } from './tagKeys.js'
 import { albumHasIssuesSql, healthPolicy, type HealthPolicy } from './pipeline/health.js'
+import { albumSqlContext } from './healthIgnores.js'
 
 export const SEARCH_LIMIT = 200
 
@@ -103,7 +104,7 @@ function albumGroups(db: Database.Database, policy: HealthPolicy, where = '', pa
       COUNT(*) AS n,
       COUNT(health_score) AS scored,
       COALESCE(SUM(health_score), 0) AS healthSum,
-      COALESCE(${albumHasIssuesSql(policy, "NULLIF(album, '')")}, 0) AS unhealthy,
+      COALESCE(${albumHasIssuesSql(albumSqlContext(db, policy), { album: "NULLIF(album, '')" })}, 0) AS unhealthy,
       MIN(CASE WHEN lower(format) IN ('flac', 'mp3') THEN path END) AS artPath
     FROM tracks ${where}
     GROUP BY who, album
