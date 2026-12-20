@@ -106,13 +106,13 @@ function ArtImg({ path, album, size, style = {} }) {
   )
 }
 
-function StatBlock({ label, value, accent }) {
+function StatBlock({ label, value, accent, compact = false }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
       <div style={{ fontFamily: 'var(--f-mono)', fontSize: 10, color: 'var(--ink-4)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>{label}</div>
       <div style={{
-        fontFamily: 'var(--f-display)', fontSize: 30, lineHeight: 1, color: accent || 'var(--ink)',
-        letterSpacing: '-0.01em',
+        fontFamily: 'var(--f-display)', fontSize: compact ? 24 : 30, lineHeight: 1, color: accent || 'var(--ink)',
+        letterSpacing: '-0.01em', overflowWrap: 'anywhere',
       }}>{value}</div>
     </div>
   )
@@ -244,21 +244,27 @@ export default function DashboardView({ onAddMusic }) {
           {/* Hero content */}
           <div style={{ position: 'relative', zIndex: 1, padding: isMobile ? '16px 14px' : '24px 28px 20px' }}>
             {/* Stats strip */}
-            {stats && (
-              <div style={{ display: 'flex', gap: isMobile ? 16 : 32, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                <StatBlock label="Artists" value={stats.artists} accent="var(--ink)" />
-                <div style={{ width: 1, height: 40, background: 'var(--line)', alignSelf: 'center' }} />
-                <StatBlock label="Albums" value={stats.albums} accent="var(--ink)" />
-                <div style={{ width: 1, height: 40, background: 'var(--line)', alignSelf: 'center' }} />
-                <StatBlock label="Tracks" value={tracks.length} accent="var(--ink)" />
-                <div style={{ width: 1, height: 40, background: 'var(--line)', alignSelf: 'center' }} />
-                <StatBlock label="Total Runtime" value={fmtDur(stats.totalSecs)} accent="var(--yellow)" />
-                {stats.totalBytes > 0 && <>
-                  <div style={{ width: 1, height: 40, background: 'var(--line)', alignSelf: 'center' }} />
-                  <StatBlock label="On Disk" value={fmtBytes(stats.totalBytes)} accent="var(--pink)" />
-                </>}
-              </div>
-            )}
+            {stats && (() => {
+              // Phones: a 3-column grid (3 + 2) so no stat ends up alone on a row; no dividers
+              const divider = !isMobile && <div style={{ width: 1, height: 40, background: 'var(--line)', alignSelf: 'center' }} />
+              return (
+                <div style={isMobile
+                  ? { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '14px 16px', alignItems: 'end' }
+                  : { display: 'flex', gap: 32, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                  <StatBlock label="Artists" value={stats.artists} accent="var(--ink)" compact={isMobile} />
+                  {divider}
+                  <StatBlock label="Albums" value={stats.albums} accent="var(--ink)" compact={isMobile} />
+                  {divider}
+                  <StatBlock label="Tracks" value={tracks.length} accent="var(--ink)" compact={isMobile} />
+                  {divider}
+                  <StatBlock label="Total Runtime" value={fmtDur(stats.totalSecs)} accent="var(--yellow)" compact={isMobile} />
+                  {stats.totalBytes > 0 && <>
+                    {divider}
+                    <StatBlock label="On Disk" value={fmtBytes(stats.totalBytes)} accent="var(--pink)" compact={isMobile} />
+                  </>}
+                </div>
+              )
+            })()}
             {loading && (
               <div style={{ fontFamily: 'var(--f-mono)', fontSize: 12, color: 'var(--ink-4)' }}>Loading library…</div>
             )}

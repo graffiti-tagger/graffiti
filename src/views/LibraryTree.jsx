@@ -1588,14 +1588,16 @@ const ArtCard = ({ url, label, sublabel, actions, onExpand }) => {
 
 const Lightbox = ({ url, label, sublabel, actions, onClose }) => (
   <div
-    style={{ position: 'fixed', inset: 0, zIndex: 101, background: 'oklch(0 0 0 / 0.92)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+    className="dialog-backdrop"
+    style={{ zIndex: 101, '--backdrop': 'oklch(0 0 0 / 0.92)' }}
     onClick={e => { e.stopPropagation(); onClose() }}
   >
     <div
       onClick={e => e.stopPropagation()}
-      style={{ display: 'flex', flexDirection: 'column', background: 'var(--bg-1)', border: '2px solid var(--line)', maxWidth: 'min(88vw, 960px)' }}
+      className="dialog"
+      style={{ maxWidth: 'min(100%, 960px)' }}
     >
-      <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', gap: 12, flex: '0 0 auto' }}>
+      <div className="dialog-bar" style={{ padding: '10px 14px', borderBottom: '1px solid var(--line)', columnGap: 12 }}>
         <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink)' }}>{label}</span>
         {sublabel && <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>{sublabel}</span>}
         <span style={{ flex: 1 }} />
@@ -1603,11 +1605,11 @@ const Lightbox = ({ url, label, sublabel, actions, onClose }) => (
       </div>
       <img
         src={url}
-        style={{ display: 'block', maxWidth: 'min(88vw, 960px)', maxHeight: '72vh', objectFit: 'contain', background: 'var(--bg-0)' }}
+        style={{ display: 'block', maxWidth: '100%', maxHeight: '72dvh', minHeight: 0, objectFit: 'contain', background: 'var(--bg-0)' }}
         alt={label}
       />
       {actions.length > 0 && (
-        <div style={{ padding: '10px 14px', borderTop: '1px solid var(--line)', display: 'flex', gap: 8, flex: '0 0 auto' }}>
+        <div className="dialog-bar wrap" style={{ padding: '10px 14px', borderTop: '1px solid var(--line)', gap: 8 }}>
           {actions.map((a, i) => (
             <button
               key={i}
@@ -1759,16 +1761,17 @@ const ArtDialog = ({ albumObj, onClose }) => {
 
   return (
     <div
-      style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'oklch(0 0 0 / 0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+      className="dialog-backdrop"
+      style={{ zIndex: 100 }}
       onClick={onClose}
     >
-      <div onClick={e => e.stopPropagation()} style={{ width: 680, maxHeight: '82vh', background: 'var(--bg-1)', border: '2px solid var(--line)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div onClick={e => e.stopPropagation()} className="dialog" style={{ width: 680, maxHeight: '82dvh' }}>
         {/* Header */}
-        <div style={{ padding: '14px 20px', borderBottom: '1.5px solid var(--line)', display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div className="dialog-bar" style={{ padding: '14px 20px', borderBottom: '1.5px solid var(--line)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.06em' }}>
             ART MANAGER — {albumObj?.name?.toUpperCase() ?? ''}
           </span>
-          <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>{trackPaths.length} tracks</span>
+          <span style={{ fontSize: 11, color: 'var(--ink-3)', whiteSpace: 'nowrap', flexShrink: 0 }}>{trackPaths.length} tracks</span>
           <span style={{ flex: 1 }} />
           <button className="btn ghost" aria-label="Close" onClick={onClose} style={{ padding: '4px 10px', fontSize: 12 }}>✕</button>
         </div>
@@ -1872,7 +1875,7 @@ const ArtDialog = ({ albumObj, onClose }) => {
         </div>
 
         {/* Footer */}
-        <div style={{ padding: '10px 20px', borderTop: '1.5px solid var(--line)', background: 'var(--bg-2)', display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 auto' }}>
+        <div className="dialog-bar wrap" style={{ padding: '10px 20px', borderTop: '1.5px solid var(--line)', background: 'var(--bg-2)' }}>
           {error && <span role="alert" style={{ fontSize: 11, color: 'var(--pink)' }}>{error}</span>}
           <span style={{ flex: 1 }} />
           <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileSelect} />

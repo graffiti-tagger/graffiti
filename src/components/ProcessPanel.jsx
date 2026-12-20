@@ -392,14 +392,16 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
 
   return (
     <div
-      style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'oklch(0 0 0 / 0.75)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+      className="dialog-backdrop"
+      style={{ zIndex: 200, '--backdrop': 'oklch(0 0 0 / 0.75)' }}
       onClick={onClose}
     >
       <div
         onClick={e => e.stopPropagation()}
-        style={{ background: 'var(--bg-1)', border: '2px solid var(--line)', boxShadow: '4px 4px 0 var(--cyan)', width: 'min(96vw, 1200px)', maxHeight: '92vh', display: 'flex', flexDirection: 'column' }}
+        className="dialog"
+        style={{ boxShadow: '4px 4px 0 var(--cyan)', width: 1200, maxHeight: '92dvh' }}
       >
-        <div style={{ padding: '12px 16px', borderBottom: '1.5px solid var(--line)', display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 auto' }}>
+        <div className="dialog-bar" style={{ padding: '12px 16px', borderBottom: '1.5px solid var(--line)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em' }}>
             {masterResult?.bestMatch ? 'REVIEW ALBUM' : 'TAG ALBUM'}
           </span>
@@ -657,7 +659,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
             )}
           </div>
         </div>
-        <div style={{ padding: '12px 16px', borderTop: '1.5px solid var(--line)', display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' }}>
+        <div className="dialog-bar wrap" style={{ padding: '12px 16px', borderTop: '1.5px solid var(--line)', gap: 8 }}>
           {error && <span style={{ fontSize: 11, color: 'var(--pink)', flex: 1, marginRight: 8 }}>{error}</span>}
           {!error && <span style={{ flex: 1 }} />}
           <button className="btn ghost sm" onClick={onClose}>Cancel</button>

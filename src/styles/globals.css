@@ -152,6 +152,49 @@ td > input[type="checkbox"], th > input[type="checkbox"], td > input[type="radio
 }
 
 /* ============================================================
+   Dialogs — always fit the viewport; content scrolls inside
+   ============================================================ */
+/* While a dialog is open the page behind it does not scroll */
+html:has(.dialog-backdrop) { overflow: hidden; }
+/* A page wider than a phone screen widens the layout viewport. The backdrop is
+   sized to the screen (100vw x 100dvh) so the dialog stays on it; the dimmed
+   layer (::before) still covers the whole layout viewport. Set --backdrop to
+   change the dim colour. */
+.dialog-backdrop {
+  position: fixed; top: 0; left: 0;
+  width: 100vw; height: 100vh; height: 100dvh;
+  display: flex; align-items: center; justify-content: center;
+  padding: 8px;
+}
+.dialog-backdrop::before {
+  content: ""; position: fixed; inset: 0; z-index: -1;
+  background: var(--backdrop, oklch(0 0 0 / 0.72));
+}
+.dialog {
+  display: flex; flex-direction: column;
+  max-width: 100%; max-height: 100%;
+  min-width: 0; min-height: 0;
+  overflow: hidden;
+  background: var(--bg-1);
+  border: 2px solid var(--line);
+}
+/* Header/footer rows: text shrinks and wraps, buttons keep their size.
+   .wrap (footers) moves buttons to a new line when they do not fit. */
+.dialog-bar { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.dialog-bar > * { min-width: 0; overflow-wrap: anywhere; }
+.dialog-bar > .btn, .dialog-bar > label { flex-shrink: 0; }
+.dialog-bar.wrap { flex-wrap: wrap; }
+/* Two panes side by side; stacked on phones */
+.dialog-split { flex: 1; display: flex; min-height: 0; }
+.dialog-split > * { min-width: 0; }
+.dialog-side { width: 260px; flex: 0 0 auto; border-right: 1.5px solid var(--line); }
+
+@media (max-width: 767px) {
+  .dialog-split { flex-direction: column; }
+  .dialog-side { width: auto; max-height: 40%; border-right: 0; border-bottom: 1.5px solid var(--line); }
+}
+
+/* ============================================================
    Inputs — readable
    ============================================================ */
 .field {
