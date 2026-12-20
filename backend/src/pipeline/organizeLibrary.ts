@@ -4,7 +4,7 @@ import type Database from 'better-sqlite3'
 import type { Config } from '../config.js'
 import { getAllTracks, getDb, getTrackByPath, moveTrackSideRows } from '../db.js'
 import { libraryDestination } from './promote.js'
-import { moveFile, MoveRollbackError } from '../fileMove.js'
+import { moveFile, MoveRollbackError, MOVE_WORK_MARK } from '../fileMove.js'
 import { isSupportedAudio, isUnsupportedAudio } from '../audioFormats.js'
 
 export interface PathReview {
@@ -127,6 +127,9 @@ export async function organizeLibrary(moves: Array<{ path: string; destination: 
 }
 
 const isAudio = (name: string) => isSupportedAudio(name) || isUnsupportedAudio(name)
+// Work files of a tag write (workFile.ts) or a move (fileMove.ts), in use or
+// left by a crash: not an album's files
+const isWorkFile = (name: string) => name.startsWith('.') && (name.includes('.gt-work-') || name.includes(MOVE_WORK_MARK))
 
 async function tidySourceFolders(root: string, results: PathReview[]): Promise<FolderReport[]> {
   // Source folder -> the folders its moved audio went to
@@ -145,7 +148,7 @@ async function tidySourceFolders(root: string, results: PathReview[]): Promise<F
     const report: FolderReport = { folder, moved: [], left: [], removed: false }
     let entries: import('fs').Dirent[]
     try { entries = await fs.readdir(folder, { withFileTypes: true }) } catch { continue }
-    const sidecars = entries.filter(e => e.isFile() && !isAudio(e.name)).map(e => e.name).sort()
+    const sidecars = entries.filter(e => e.isFile() && !isAudio(e.name) && !isWorkFile(e.name)).map(e => e.name).sort()
     const audioLeft = entries.some(e => e.isFile() && isAudio(e.name))
     const leaveAll = (reason: string) => { report.left = sidecars.map(name => ({ name, reason })) }
     if (audioLeft) leaveAll('Some audio files stay in this folder')
