@@ -107,19 +107,19 @@ async function run(job: BatchJob, handle: JobHandle, paths: string[], config: Co
     if (signal.aborted) toPromote = []
     else if (opts.replaygain && ready.length) {
       job.stage = 'replaygain'
-      // Scan per album folder so album gain is computed over the whole album
-      // Album gain over each whole album folder; only this job's ready files
-      // are promoted afterwards (others may still be under review).
-      const byDir = await albumGainGroups(ready)
+      // Album gain over each whole album (its tracks in the folder); only
+      // this job's ready files are promoted afterwards (others may still be
+      // under review). Other albums in the same folder are not touched.
+      const groups = await albumGainGroups(ready)
       const readySet = new Set(ready)
       const roots = configRoots(config)
       toPromote = []
-      for (const group of byDir.values()) {
+      for (const group of groups) {
         // Cancelled: stop before the next album; files already done stay in the inbox
         if (signal.aborted) { toPromote = []; break }
         const mineInGroup = group.filter(p => readySet.has(p))
-        // rsgain writes to every file of the album folder, including ones not
-        // in this job, so not to a folder holding symlinks to files elsewhere
+        // rsgain writes to every file of the album, including ones not
+        // in this job, so not to an album holding symlinks to files elsewhere
         const linked = []
         for (const p of group) if (await isSymlinkedOut(p, roots)) linked.push(p)
         if (linked.length) {

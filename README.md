@@ -193,7 +193,7 @@ Every endpoint takes audio file paths, not folders. Only `process` streams progr
 |---|---|
 | `POST /api/inbox/process` `{paths}` | Run the processing pipeline (SSE) |
 | `POST /api/inbox/apply-tags` `{path, tags}` | Write tags to an inbox file |
-| `POST /api/inbox/replaygain` `{paths}` | Compute ReplayGain |
+| `POST /api/inbox/replaygain` `{paths}` | Compute ReplayGain, one album gain per album (folder plus album artist and album tags) |
 | `POST /api/inbox/promote` `{paths, copy?}` | Move files into the library (`copy`: files to copy instead, leaving the original in the inbox) |
 
 ### Use case 3: Keep the library index and quality up to date

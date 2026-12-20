@@ -79,15 +79,15 @@ export interface LibraryReplayGainState { failed: number; errors: string[] }
 /**
  * ReplayGain for the whole library, or the folders with a track missing it.
  * Returns null when there is nothing to do. rsgain isn't killed on cancel
- * (it writes the files): the run stops before the next folder.
+ * (it writes the files): the run stops before the next album.
  */
 export function startLibraryReplayGain(scope: 'missing' | 'all', config: Config): (Started & { total: number }) | null {
   const rows = getDb().prepare('SELECT path, tags_json FROM tracks').all() as { path: string; tags_json: string }[]
-  const byDir = libraryReplayGainGroups(rows, scope)
-  const total = [...byDir.values()].reduce((n, g) => n + g.length, 0)
+  const groups = libraryReplayGainGroups(rows, scope)
+  const total = groups.reduce((n, g) => n + g.length, 0)
   if (total === 0) return null
-  // rsgain writes every file of each folder
-  const folders = [...byDir.values()].map(g => path.dirname(g[0]))
+  // rsgain writes every file of each album
+  const folders = [...new Set(groups.map(g => path.dirname(g[0])))]
   const started = startJob({
     kind: 'replaygain', label: `Library ReplayGain (${scope})`, paths: folders, group: 'library-replaygain', unit: 'files',
   }, async job => {
@@ -96,7 +96,7 @@ export function startLibraryReplayGain(scope: 'missing' | 'all', config: Config)
     job.progress(0, total)
     log.info('replaygain', `Library ReplayGain started (${scope}): ${total} files`)
     let done = 0
-    for (const group of byDir.values()) {
+    for (const group of groups) {
       if (job.signal.aborted) break
       try {
         await runReplayGain(group, config.bins.rsgain, config.replaygainStandard)
