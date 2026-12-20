@@ -103,3 +103,7 @@ This is a major feature and needs design before code. Today you fix albums one a
 ### Submit unmatched fingerprints to AcoustID automatically
 
 Settings had a "Submit unmatched fingerprints" toggle, but nothing read it. A finished version would, for a track AcoustID doesn't know, submit its fingerprint with the MusicBrainz recording ID once a release is confirmed, so the next lookup finds it. It needs the user's AcoustID key, must be opt-in and off by default, and should log what it submitted.
+
+### Import from symlinked files in the inbox
+
+A file in the inbox that is a symlink to somewhere outside the library and inbox (a music folder on another drive, say) is refused for every operation: the inbox list and the folder watcher leave it out and note it once in the event log, and the API answers "Symlinks that point outside the library and inbox are not supported". A finished version would import such a file by copying only: read the link target, copy it into the inbox or straight into the library as a real file, and tag and run ReplayGain on the copy. It would never write tags or ReplayGain to the link target, move it, or delete it, and would show these files in the inbox list as copy-only.

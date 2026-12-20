@@ -12,7 +12,7 @@ import { getDb, getAllTracks } from '../db.js'
 import type { Config } from '../config.js'
 import { errorDetails, log } from '../eventLog.js'
 import { logicalTagKey } from '../tagKeys.js'
-import { configRoots, isSymlinkedOut, SYMLINK_COPY_ONLY } from '../pathGuard.js'
+import { configRoots, isSymlinkedOut, SYMLINK_OUTSIDE } from '../pathGuard.js'
 
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error'
 export type FilePhase = 'running' | 'needs-review' | 'done' | 'error'
@@ -267,10 +267,10 @@ export async function processFiles(
   const roots = configRoots(config)
 
   async function processOne(filePath: string): Promise<void> {
-    // Processing writes tags and cover art. A symlink in the inbox points at a
-    // file Graffiti must not change, so it is refused whole, not half-processed.
+    // Callers other than the API (the folder watcher) reach here unchecked.
+    // Refuse a symlink to elsewhere whole, before any step writes through it.
     if (await isSymlinkedOut(filePath, roots)) {
-      emit({ path: filePath, phase: 'error', error: `Not processed: processing writes tags to the file, and ${SYMLINK_COPY_ONLY}. Promote it with Copy instead.` })
+      emit({ path: filePath, phase: 'error', error: `Not processed: ${SYMLINK_OUTSIDE}` })
       return
     }
     const result: FileResult = {

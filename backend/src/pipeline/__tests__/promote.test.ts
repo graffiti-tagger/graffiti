@@ -260,7 +260,7 @@ test('promote records each file it moved or left behind in the event log', async
   assert.ok(events.some(e => e.level === 'warn' && /1 of 2 files promoted/.test(e.message)), 'a summary when some files failed')
 })
 
-// ── Symlinked inbox files: copy only ─────────────────────────────────────────
+// ── Symlinked inbox files: refused ───────────────────────────────────────────
 
 async function symlinkedInboxFlac(t: import('node:test').TestContext, fixture: Awaited<ReturnType<typeof promoteFixture>>) {
   const outside = await mkdtemp(join(tmpdir(), 'gt-outside-'))
@@ -273,35 +273,23 @@ async function symlinkedInboxFlac(t: import('node:test').TestContext, fixture: A
   return { target, linked }
 }
 
-test('a symlinked inbox file can be promoted with copy', async t => {
-  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
-  const fixture = await promoteFixture(t)
-  const { target, linked } = await symlinkedInboxFlac(t, fixture)
+for (const mode of ['move', 'copy'] as const) {
+  test(`a symlinked inbox file is not promoted (${mode})`, async t => {
+    if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
+    const fixture = await promoteFixture(t)
+    const { target, linked } = await symlinkedInboxFlac(t, fixture)
+    const before = await readFile(target)
 
-  const result = await promoteFiles([linked], fixture.config, { copy: [linked] })
+    const result = await promoteFiles([linked], fixture.config, mode === 'copy' ? { copy: [linked] } : {})
 
-  const dest = join(fixture.library, 'Artist', 'Linked.flac')
-  assert.deepEqual(result.errors, [])
-  assert.deepEqual(result.promoted, [dest])
-  assert.equal((await lstat(dest)).isSymbolicLink(), false, 'the library gets a real file, not a link')
-  assert.ok(await exists(linked), 'the link stays in the inbox')
-  assert.ok(await exists(target), 'the original is untouched')
-})
-
-test('a symlinked inbox file is not moved', async t => {
-  if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
-  const fixture = await promoteFixture(t)
-  const { target, linked } = await symlinkedInboxFlac(t, fixture)
-
-  const result = await promoteFiles([linked], fixture.config)
-
-  assert.deepEqual(result.promoted, [])
-  assert.equal(result.errors.length, 1)
-  assert.match(result.errors[0].error, /only be imported with Copy/)
-  assert.ok(!(await exists(join(fixture.library, 'Artist', 'Linked.flac'))))
-  assert.ok((await lstat(linked)).isSymbolicLink(), 'the link stays in the inbox')
-  assert.ok(await exists(target))
-})
+    assert.deepEqual(result.promoted, [])
+    assert.equal(result.errors.length, 1)
+    assert.match(result.errors[0].error, /Symlinks that point outside the library and inbox are not supported/)
+    assert.ok(!(await exists(join(fixture.library, 'Artist', 'Linked.flac'))))
+    assert.ok((await lstat(linked)).isSymbolicLink(), 'the link stays in the inbox')
+    assert.deepEqual(await readFile(target), before, 'the original is unchanged')
+  })
+}
 
 test('processing refuses a symlinked inbox file instead of writing tags to it', async t => {
   if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
@@ -315,7 +303,7 @@ test('processing refuses a symlinked inbox file instead of writing tags to it', 
 
   const last = events.at(-1)
   assert.ok(last && 'phase' in last && last.phase === 'error', JSON.stringify(events))
-  assert.match(String((last as { error?: string }).error), /only be imported with Copy/)
+  assert.match(String((last as { error?: string }).error), /Symlinks that point outside the library and inbox are not supported/)
   assert.ok(!events.some(e => 'step' in e), 'no pipeline step ran')
   assert.deepEqual(await readFile(target), before, 'the original is unchanged')
 })

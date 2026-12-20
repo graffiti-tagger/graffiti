@@ -154,3 +154,31 @@ test('reports when watching starts and stops', async () => {
   expect(onWatching.mock.calls).toEqual([[true, dir], [false, dir], [true, dir], [false, dir]])
   await fs.rm(dir, { recursive: true })
 })
+
+test('a symlink pointing outside the library and inbox is not handed over, and is reported once', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-inbox-'))
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-outside-'))
+  const target = path.join(outside, 't.flac')
+  await fs.writeFile(target, 'x')
+  const linked = path.join(dir, 'linked.flac')
+  await fs.symlink(target, linked)
+  const real = path.join(dir, 'real.flac')
+  await fs.writeFile(real, 'x')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const proc = vi.fn(async () => {})
+  const symlinked = vi.fn()
+  const cfg = { watchFolders: true, inboxPath: dir, libraryPath: '', watchIntervalSec: 10 } as never
+  const stop = startInboxWatcher(async () => cfg, proc, () => {}, () => {}, () => {}, () => {}, symlinked)
+  for (const ms of [0, 10_000, 10_000, 10_000]) {
+    await vi.advanceTimersByTimeAsync(ms)
+    await settle()
+  }
+  stop()
+  vi.useRealTimers()
+  expect(proc).toHaveBeenCalledTimes(1)
+  expect((proc.mock.calls[0] as unknown[])[0]).toEqual([real])
+  expect(symlinked).toHaveBeenCalledTimes(1)
+  expect(symlinked).toHaveBeenCalledWith([linked])
+  await fs.rm(dir, { recursive: true })
+  await fs.rm(outside, { recursive: true })
+})
