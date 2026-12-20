@@ -80,7 +80,7 @@ const BatchJobs = ({ onFinished }) => {
                 {STAGE_LABEL[j.stage]} · {j.total} file{j.total !== 1 ? 's' : ''}
               </span>
               {!active && (
-                <button className="btn ghost" onClick={() => dismiss(j.id)} style={{ padding: '1px 7px', fontSize: 10 }}>✕</button>
+                <button className="btn ghost" aria-label="Dismiss" onClick={() => dismiss(j.id)} style={{ padding: '1px 7px', fontSize: 10 }}>✕</button>
               )}
             </div>
             <div style={{ height: 3, background: 'var(--bg-3)', position: 'relative', overflow: 'hidden', marginBottom: 5 }}>

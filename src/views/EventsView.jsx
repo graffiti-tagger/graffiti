@@ -6,6 +6,7 @@ import {
   LOG_LEVELS, LEVEL_LABEL, LEVEL_COLOR, eventsUrl, formatEventTime, mergeEvents, markEventsSeen, shortPath,
 } from '../data/events.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
+import { pressable } from '../lib/a11y.js'
 
 const REFRESH_MS = 5000
 
@@ -35,7 +36,7 @@ const EventRow = ({ event, open, onToggle }) => {
   return (
     <div style={{ borderBottom: '1px solid var(--line-soft)', borderLeft: `3px solid ${LEVEL_COLOR[event.level]}`, background: open ? 'var(--bg-2)' : 'transparent' }}>
       <div
-        onClick={hasMore ? onToggle : undefined}
+        {...(hasMore ? { ...pressable(onToggle), 'aria-expanded': open } : {})}
         style={{ display: 'grid', gridTemplateColumns: '78px 110px 92px 1fr', gap: 12, alignItems: 'baseline', padding: '7px 16px 7px 13px', cursor: hasMore ? 'pointer' : 'default' }}
       >
         <LevelBadge level={event.level} />
@@ -62,7 +63,7 @@ const EventCard = ({ event, open, onToggle }) => {
   const hasMore = event.path || event.details
   return (
     <div
-      onClick={hasMore ? onToggle : undefined}
+      {...(hasMore ? { ...pressable(onToggle), 'aria-expanded': open } : {})}
       style={{
         margin: '8px 10px', background: open ? 'var(--bg-2)' : 'var(--bg-1)',
         border: '1.5px solid var(--line)', borderLeft: `4px solid ${LEVEL_COLOR[event.level]}`,
@@ -186,16 +187,16 @@ const EventsView = ({ onAddMusic }) => {
       <div style={{ padding: isMobile ? '12px 12px 10px' : '16px 20px', borderBottom: '1.5px solid var(--line)', background: 'var(--bg-1)', flex: '0 0 auto' }}>
         <h1 style={{ margin: isMobile ? '0 0 10px' : '0 0 12px', fontFamily: 'var(--f-display)', fontSize: isMobile ? 22 : 26 }}>EVENTS</h1>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: isMobile ? 8 : 10, alignItems: 'center' }}>
-          <select className="field" value={level} onChange={e => setLevel(e.target.value)} title="Lowest level shown"
+          <select className="field" aria-label="Lowest level shown" value={level} onChange={e => setLevel(e.target.value)} title="Lowest level shown"
             style={isMobile ? { flex: '1 1 0', minWidth: 0, width: 'auto' } : { width: 'auto', flex: '0 0 auto' }}>
             {LOG_LEVELS.map(l => <option key={l} value={l}>{LEVEL_LABEL[l]}{l === 'error' ? '' : isMobile ? '+' : ' and above'}</option>)}
           </select>
-          <select className="field" value={source} onChange={e => setSource(e.target.value)}
+          <select className="field" aria-label="Source" value={source} onChange={e => setSource(e.target.value)}
             style={isMobile ? { flex: '1 1 0', minWidth: 0, width: 'auto' } : { width: 'auto', flex: '0 0 auto' }}>
             <option value="">All sources</option>
             {sources.map(s => <option key={s} value={s}>{s}</option>)}
           </select>
-          <input className="field" value={search} onChange={e => setSearch(e.target.value)} placeholder={isMobile ? 'Search…' : 'Search messages and paths…'}
+          <input className="field" aria-label="Search events" value={search} onChange={e => setSearch(e.target.value)} placeholder={isMobile ? 'Search…' : 'Search messages and paths…'}
             style={isMobile ? { flex: '1 1 100%', minWidth: 0 } : { flex: '1 1 220px', minWidth: 160 }} />
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginLeft: isMobile ? 0 : undefined, flex: isMobile ? '1 1 100%' : '0 0 auto' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer' }}>

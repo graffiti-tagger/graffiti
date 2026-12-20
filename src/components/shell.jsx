@@ -1,16 +1,20 @@
 import React from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import { useAppVersion } from '../hooks/useAppVersion.js'
 import { useEventMarker } from '../hooks/useEventMarker.js'
 import { navItems } from './navItems.js'
 
 export const Marker = ({ tone }) => tone ? (
-  <span title={tone === 'error' ? 'New errors in the event log' : 'New warnings in the event log'} style={{
+  <span role="img" aria-label={markerLabel(tone)} title={markerLabel(tone)} style={{
     display: 'inline-block', width: 7, height: 7, borderRadius: '50%', marginLeft: 6, verticalAlign: 'middle',
     background: tone === 'error' ? 'var(--pink)' : 'var(--yellow)',
   }} />
 ) : null
+
+function markerLabel(tone) {
+  return tone === 'error' ? 'New errors in the event log' : 'New warnings in the event log'
+}
 
 export const Wordmark = ({ size = 22, tilt = -2 }) => (
   <span className="wordmark" style={{ fontSize: size, transform: `rotate(${tilt}deg)`, lineHeight: 1 }}>
@@ -19,7 +23,7 @@ export const Wordmark = ({ size = 22, tilt = -2 }) => (
 )
 
 export const SprayCan = ({ size = 22 }) => (
-  <svg width={size} height={size} viewBox="0 0 32 32" fill="none">
+  <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
     <rect x="9" y="11" width="14" height="18" rx="1" fill="var(--bg-3)" stroke="var(--ink)" strokeWidth="1.5"/>
     <rect x="11" y="6" width="10" height="4" fill="var(--ink-2)" stroke="var(--ink)" strokeWidth="1.5"/>
     <rect x="13" y="3" width="6" height="3" fill="var(--pink)" stroke="var(--ink)" strokeWidth="1.5"/>
@@ -37,7 +41,15 @@ const DrawerVersion = () => {
   )
 }
 
-const NavDrawer = ({ items, onClose, pendingCount, onCommit, onAddMusic, navigate }) => (
+const NavDrawer = ({ items, onClose, pendingCount, onCommit, onAddMusic }) => {
+  const closeRef = React.useRef(null)
+  React.useEffect(() => {
+    closeRef.current?.focus()
+    const onKey = e => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  return (
   <>
     {/* Backdrop */}
     <div
@@ -48,7 +60,7 @@ const NavDrawer = ({ items, onClose, pendingCount, onCommit, onAddMusic, navigat
       }}
     />
     {/* Drawer panel */}
-    <div style={{
+    <div role="dialog" aria-modal="true" aria-label="Menu" style={{
       position: 'fixed', top: 0, left: 0, bottom: 0, width: 260, zIndex: 201,
       background: 'var(--bg-1)', borderRight: '2px solid var(--line)',
       display: 'flex', flexDirection: 'column',
@@ -63,18 +75,25 @@ const NavDrawer = ({ items, onClose, pendingCount, onCommit, onAddMusic, navigat
         <Wordmark size={18} />
         <span style={{ flex: 1 }} />
         <button
+          ref={closeRef}
+          className="icon-btn"
+          aria-label="Close menu"
           onClick={onClose}
-          style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ink-3)', fontSize: 16, padding: '4px 6px' }}
+          style={{ color: 'var(--ink-3)', fontSize: 16, padding: '4px 6px' }}
         >✕</button>
       </div>
 
       {/* Nav links */}
-      <div style={{ flex: 1, padding: '8px 0', overflowY: 'auto' }}>
+      <nav aria-label="Main" style={{ flex: 1, padding: '8px 0', overflowY: 'auto' }}>
         {items.map(it => (
-          <div
+          <Link
             key={it.id}
-            onClick={() => { navigate(it.path); onClose() }}
+            to={it.path}
+            className="plain"
+            aria-current={it.active ? 'page' : undefined}
+            onClick={onClose}
             style={{
+              display: 'block',
               padding: '12px 20px',
               fontSize: 13, fontWeight: it.active ? 700 : 500,
               background: it.active ? 'var(--green)' : 'transparent',
@@ -83,9 +102,9 @@ const NavDrawer = ({ items, onClose, pendingCount, onCommit, onAddMusic, navigat
               cursor: 'pointer',
               userSelect: 'none',
             }}
-          >{it.label}<Marker tone={it.marker} /></div>
+          >{it.label}<Marker tone={it.marker} /></Link>
         ))}
-      </div>
+      </nav>
 
       {/* Footer actions */}
       <div style={{ padding: '12px 16px', borderTop: '1.5px solid var(--line)', display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -101,12 +120,17 @@ const NavDrawer = ({ items, onClose, pendingCount, onCommit, onAddMusic, navigat
       </div>
     </div>
   </>
-)
+  )
+}
 
 export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
-  const navigate = useNavigate()
   const isMobile = useIsMobile()
   const [drawerOpen, setDrawerOpen] = React.useState(false)
+  const menuButtonRef = React.useRef(null)
+  const closeDrawer = React.useCallback(() => {
+    setDrawerOpen(false)
+    menuButtonRef.current?.focus()
+  }, [])
   const eventMarker = useEventMarker()
 
   const items = navItems(active, eventMarker)
@@ -123,15 +147,17 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
         }}>
           {/* Hamburger */}
           <button
+            ref={menuButtonRef}
+            className="icon-btn"
+            aria-label={pendingCount > 0 ? `Menu, ${pendingCount} pending changes` : 'Menu'}
+            aria-expanded={drawerOpen}
             onClick={() => setDrawerOpen(true)}
             style={{
               position: 'relative',
-              background: 'none', border: 'none', cursor: 'pointer',
               color: 'var(--ink)', fontSize: 20, padding: '4px 6px',
-              lineHeight: 1,
             }}
           >
-            ☰
+            <span aria-hidden="true">☰</span>
             {pendingCount > 0 && (
               <span style={{
                 position: 'absolute', top: 2, right: 0,
@@ -143,16 +169,15 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
           <SprayCan size={20} />
           <Wordmark size={17} />
           <span style={{ flex: 1 }} />
-          <button className="btn primary sm" onClick={onAddMusic} style={{ fontSize: 12, padding: '4px 12px' }}>
+          <button className="btn primary sm" onClick={onAddMusic} aria-label="Add music" style={{ fontSize: 12, padding: '4px 12px' }}>
             + Add
           </button>
         </div>
         {drawerOpen && (
           <NavDrawer
             items={items}
-            onClose={() => setDrawerOpen(false)}
+            onClose={closeDrawer}
             pendingCount={pendingCount} onCommit={onCommit} onAddMusic={onAddMusic}
-            navigate={navigate}
           />
         )}
       </>
@@ -172,9 +197,10 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
         <Wordmark size={22} tilt={-2} />
       </div>
       <div style={{ width: 1, height: 24, background: "var(--line)" }} />
-      <div style={{ display: "flex", gap: 2 }}>
+      <nav aria-label="Main" style={{ display: "flex", gap: 2 }}>
         {items.map(it => (
-          <span key={it.id} onClick={() => navigate(it.path)} style={{
+          <Link key={it.id} to={it.path} className="plain" aria-current={it.active ? 'page' : undefined} style={{
+            display: "inline-flex", alignItems: "center", minHeight: 24,
             padding: "6px 12px",
             fontSize: 12, fontWeight: it.active ? 700 : 500,
             background: it.active ? "var(--green)" : "transparent",
@@ -182,9 +208,9 @@ export const TopNav = ({ active, pendingCount = 0, onCommit, onAddMusic }) => {
             border: it.active ? "1.5px solid var(--ink)" : "1.5px solid transparent",
             boxShadow: it.active ? "2px 2px 0 var(--pink)" : "none",
             cursor: "pointer",
-          }}>{it.label}<Marker tone={it.marker} /></span>
+          }}>{it.label}<Marker tone={it.marker} /></Link>
         ))}
-      </div>
+      </nav>
       <div style={{ flex: 1 }} />
       <button className="btn primary sm" onClick={onAddMusic} style={{ fontSize: 11, padding: '4px 12px' }}>
         + Add Music

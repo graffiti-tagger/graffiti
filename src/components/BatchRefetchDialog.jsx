@@ -136,7 +136,7 @@ export default function BatchRefetchDialog({ paths, onClose, onComplete, automat
             <input type="checkbox" checked={dryRun} disabled={started} onChange={e => setDryRun(e.target.checked)} style={{ accentColor: 'var(--green)' }} />
             Dry run
           </label>
-          <button className="btn ghost" disabled={running} onClick={onClose} style={{ padding: '3px 10px', fontSize: 11 }}>✕</button>
+          <button className="btn ghost" aria-label="Close" disabled={running} onClick={onClose} style={{ padding: '3px 10px', fontSize: 11 }}>✕</button>
         </div>
         <div style={{ flex: 1, overflow: 'auto', padding: '16px 20px' }}>
           {!started && <p style={{ fontSize: 12, color: 'var(--ink-3)' }}>Ready to refetch metadata and cover art for {paths.length} tracks. Albums are processed sequentially with MusicBrainz rate limiting.</p>}

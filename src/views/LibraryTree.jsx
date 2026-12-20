@@ -15,6 +15,7 @@ import { findSelectedTrack, isMultiDisc, trackLabel } from '../components/librar
 import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
 import { deleteOutcome } from './deleteOutcome.js'
 import { toast } from '../components/Toast.jsx'
+import { pressable, treeKeyAction } from '../lib/a11y.js'
 
 const MIN_PANEL = 220
 const MAX_PANEL = 600
@@ -41,6 +42,9 @@ const LibraryTree = ({ onAddMusic }) => {
 
   const [open, setOpen] = React.useState({})
   const [sel, setSel] = React.useState(null)
+  // Row that holds the tree's single tab stop (roving tabindex)
+  const [focusKey, setFocusKey] = React.useState(null)
+  const treeRef = React.useRef(null)
   const [panelWidth, setPanelWidth] = React.useState(() => {
     const saved = parseInt(localStorage.getItem(LS_PANEL_KEY) ?? '')
     return isNaN(saved) ? 320 : Math.max(MIN_PANEL, Math.min(MAX_PANEL, saved))
@@ -304,6 +308,12 @@ const LibraryTree = ({ onAddMusic }) => {
     return false
   }
 
+  const rowKey = r => r.kind === "artist" ? r.artist : r.kind === "album" ? `${r.artist}/${r.album}` : r.path
+  // The tree has one tab stop: the last focused row if still shown, else the selected row, else the first.
+  const tabStopKey = (rows.some(r => rowKey(r) === focusKey) && focusKey)
+    || (rows.find(isSelected) && rowKey(rows.find(isSelected)))
+    || (rows[0] && rowKey(rows[0]))
+
   const artistObj = sel ? library.find(a => a.artist === sel.artist) : null
   const albumObj  = artistObj && sel?.album ? artistObj.albums.find(al => al.name === sel.album) : null
 
@@ -326,16 +336,24 @@ const LibraryTree = ({ onAddMusic }) => {
           <div style={{ padding: "12px 16px", borderBottom: "1.5px solid var(--line)", display: "flex", alignItems: "center", gap: 10 }}>
             <span title={library.length ? "Your music library" : "No library scanned yet"} style={{ fontFamily: "var(--f-display)", fontSize: 14, letterSpacing: "0.04em", cursor: "default" }}>LIBRARY</span>
             <span style={{ flex: 1 }} />
-            <span
+            <button
+              type="button"
+              className="icon-btn"
               onClick={() => { setFilterOpen(o => !o); setFilterText("") }}
               title="Filter"
-              style={{ cursor: "pointer", fontSize: 30, color: filterOpen ? "var(--green)" : "var(--ink-3)", lineHeight: 1, userSelect: "none" }}
-            >⌕</span>
-            <span
+              aria-label="Filter library"
+              aria-pressed={filterOpen}
+              style={{ fontSize: 30, color: filterOpen ? "var(--green)" : "var(--ink-3)", userSelect: "none" }}
+            ><span aria-hidden="true">⌕</span></button>
+            <button
+              type="button"
+              className="icon-btn"
               onClick={scanning ? undefined : scan}
               title={scanning ? "Scanning…" : "Scan library folder"}
-              style={{ cursor: scanning ? "default" : "pointer", fontSize: 18, color: scanning ? "var(--green)" : "var(--ink-3)", lineHeight: 1, userSelect: "none", animation: scanning ? "spin 1s linear infinite" : "none" }}
-            >↻</span>
+              aria-label={scanning ? "Scanning library folder" : "Scan library folder"}
+              aria-disabled={scanning || undefined}
+              style={{ cursor: scanning ? "default" : "pointer", fontSize: 18, color: scanning ? "var(--green)" : "var(--ink-3)", userSelect: "none" }}
+            ><span aria-hidden="true" style={{ display: "inline-block", animation: scanning ? "spin 1s linear infinite" : "none" }}>↻</span></button>
           </div>
 
           <label style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: "1px solid var(--line-soft)", fontSize: 12, cursor: "pointer" }}>
@@ -365,6 +383,7 @@ const LibraryTree = ({ onAddMusic }) => {
                 autoFocus
                 className="field"
                 placeholder="Filter artists, albums, tracks…"
+                aria-label="Filter artists, albums, tracks"
                 value={filterText}
                 onChange={e => setFilterText(e.target.value)}
                 style={{ fontSize: 13, padding: "6px 10px" }}
@@ -381,7 +400,7 @@ const LibraryTree = ({ onAddMusic }) => {
             </div>
           )}
 
-          <div style={{ flex: 1, overflow: "auto", padding: "6px 0" }}>
+          <div ref={treeRef} role="tree" aria-label="Library" style={{ flex: 1, overflow: "auto", padding: "6px 0" }}>
             {loading && (
               <div style={{ padding: 16, color: "var(--ink-3)", fontSize: 12 }}>Loading…</div>
             )}
@@ -403,15 +422,41 @@ const LibraryTree = ({ onAddMusic }) => {
             )}
             {rows.map((r, i) => {
               const active = isSelected(r)
-              const key = r.kind === "artist" ? r.artist : r.kind === "album" ? `${r.artist}/${r.album}` : r.path
+              const key = rowKey(r)
               const isOpen = r.kind === "track" ? false : isExpanded(key, r.kind)
-              const onClick = () => setSel(
-                r.kind === "track"
-                  ? { kind: "track", artist: r.artist, album: r.album, n: r.n, path: r.path, title: r.title }
-                  : r
-              )
+              const onClick = () => {
+                setFocusKey(key)
+                setSel(
+                  r.kind === "track"
+                    ? { kind: "track", artist: r.artist, album: r.album, n: r.n, path: r.path, title: r.title }
+                    : r
+                )
+              }
+              const onKeyDown = e => {
+                const keyRows = rows.map(x => ({ depth: x.depth, expandable: x.kind !== "track", expanded: x.kind !== "track" && isExpanded(rowKey(x), x.kind) }))
+                const action = treeKeyAction(e.key, keyRows, i)
+                if (!action) return
+                e.preventDefault()
+                if (action.type === "open") onClick()
+                else if (action.type === "expand" || action.type === "collapse") toggle(key, r.kind)
+                else if (action.type === "focus") {
+                  setFocusKey(rowKey(rows[action.index]))
+                  treeRef.current?.querySelector(`[data-tree-index="${action.index}"]`)?.focus()
+                }
+              }
               return (
-                <div key={i} onClick={onClick} style={{
+                <div
+                  key={i}
+                  role="treeitem"
+                  data-tree-index={i}
+                  tabIndex={key === tabStopKey ? 0 : -1}
+                  aria-level={r.depth + 1}
+                  aria-expanded={r.kind === "track" ? undefined : isOpen}
+                  aria-selected={active}
+                  onClick={onClick}
+                  onKeyDown={onKeyDown}
+                  onFocus={() => setFocusKey(key)}
+                  style={{
                   display: "flex", alignItems: "center", gap: 8,
                   padding: `5px 12px 5px ${12 + r.depth * 10}px`,
                   background: active ? "color-mix(in oklch, var(--green) 14%, transparent)" : "transparent",
@@ -422,8 +467,8 @@ const LibraryTree = ({ onAddMusic }) => {
                   fontWeight: r.kind === "artist" ? 700 : r.kind === "album" ? 600 : 400,
                 }}>
                   {r.kind !== "track" ? (
-                    <span onClick={e => { e.stopPropagation(); toggle(key, r.kind) }} style={{ width: 22, color: "var(--ink-3)", fontSize: 20, lineHeight: 1, flexShrink: 0, marginRight: -8 }}>{isOpen ? "▾" : "▸"}</span>
-                  ) : <span style={{ width: 20, color: "var(--ink-3)", fontSize: 13, flexShrink: 0 }}>♪</span>}
+                    <span aria-hidden="true" onClick={e => { e.stopPropagation(); toggle(key, r.kind) }} style={{ width: 22, color: "var(--ink-3)", fontSize: 20, lineHeight: 1, flexShrink: 0, marginRight: -8 }}>{isOpen ? "▾" : "▸"}</span>
+                  ) : <span aria-hidden="true" style={{ width: 20, color: "var(--ink-3)", fontSize: 13, flexShrink: 0 }}>♪</span>}
                   {r.kind === "track" && <span className="mono" style={{ color: "var(--ink-3)", fontSize: 11, minWidth: 18, marginRight: -4 }}>{r.label}</span>}
                   <span style={{ flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                     {r.kind === "artist" ? r.artist : r.kind === "album" ? r.album : r.title}
@@ -777,7 +822,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
         <div className="concrete" style={{ position: "absolute", inset: 0, opacity: 0.25, pointerEvents: "none" }} />
         <div style={{ position: "relative", display: "flex", alignItems: "flex-end", gap: 18 }}>
           <div
-            onClick={() => albumObj && setArtOpen(true)}
+            {...(albumObj ? { ...pressable(() => setArtOpen(true)), 'aria-label': `${sel.album || sel.artist || ''} album art: manage`.trim() } : {})}
             onMouseEnter={() => albumObj && setArtHover(true)}
             onMouseLeave={() => setArtHover(false)}
             title={albumObj ? "Manage album art" : undefined}
@@ -796,13 +841,13 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
             {!artLoaded && (
               <>
                 <div style={{ position: "absolute", inset: 0, background: "repeating-linear-gradient(45deg, transparent 0 8px, oklch(0 0 0 / 0.4) 8px 10px)" }} />
-                <div style={{ position: "absolute", inset: 8, top: "30%", fontFamily: "var(--f-marker)", fontSize: 18, lineHeight: 0.9, color: "var(--green)", textShadow: "1px 1px 0 oklch(0 0 0)", transform: "rotate(-3deg)" }}>
+                <div aria-hidden="true" style={{ position: "absolute", inset: 8, top: "30%", fontFamily: "var(--f-marker)", fontSize: 18, lineHeight: 0.9, color: "var(--green)", textShadow: "1px 1px 0 oklch(0 0 0)", transform: "rotate(-3deg)" }}>
                   {(sel.album || sel.artist || "").toUpperCase()}
                 </div>
               </>
             )}
             {artHover && albumObj && (
-              <div style={{ position: "absolute", inset: 0, background: "oklch(0 0 0 / 0.55)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22, color: "white" }}>✎</div>
+              <div aria-hidden="true" style={{ position: "absolute", inset: 0, background: "oklch(0 0 0 / 0.55)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22, color: "white" }}>✎</div>
             )}
           </div>
           <div style={{ flex: 1 }}>
@@ -817,11 +862,11 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
           <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
             {selHealth !== null ? (
               <div
-                onClick={() => affectedPaths.length > 0 && setFixState({
+                {...pressable(() => setFixState({
                   paths: affectedPaths,
                   scope: sel.kind === 'track' ? 'track' : 'album',
                   albumName: sel.album || sel.artist,
-                })}
+                }), { disabled: affectedPaths.length === 0 })}
                 title="Click to run Fix pipeline"
                 style={{ cursor: affectedPaths.length > 0 ? 'pointer' : 'default', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}
               >
@@ -897,6 +942,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
                 {f.key === 'genre' && isId3
                   ? <select
                       className="field"
+                      aria-label={f.label}
                       value={vals[f.key] ?? ''}
                       onChange={e => setVals(v => ({ ...v, [f.key]: e.target.value }))}
                       disabled={loading}
@@ -907,6 +953,7 @@ const SelectionEditor = ({ sel, artistObj, albumObj, onDeleted, onRefreshTree })
                     </select>
                   : <input
                       className="field"
+                      aria-label={f.label}
                       value={vals[f.key] ?? ''}
                       onChange={e => setVals(v => ({ ...v, [f.key]: e.target.value }))}
                       disabled={loading}
@@ -1067,7 +1114,7 @@ const DeleteConfirmDialog = ({ sel, paths, onDeleted, onPartlyDeleted, onClose }
         <div style={{ padding: '14px 18px', borderBottom: '1.5px solid var(--line)', display: 'flex', alignItems: 'center', gap: 10 }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em', color: 'var(--pink)' }}>DELETE FROM LIBRARY</span>
           <span style={{ flex: 1 }} />
-          <button className="btn ghost" onClick={onClose} style={{ padding: '3px 8px', fontSize: 11 }}>✕</button>
+          <button className="btn ghost" aria-label="Close" onClick={onClose} style={{ padding: '3px 8px', fontSize: 11 }}>✕</button>
         </div>
 
         <div style={{ padding: '20px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -1184,7 +1231,7 @@ const MBReleaseTable = ({ releases, selectedId, onSelect, totalPaths }) => (
               style={{ borderBottom: '1px solid var(--line)', cursor: 'pointer', background: isSelected ? 'oklch(0.82 0.18 210 / 0.12)' : 'transparent' }}
             >
               <td>
-                <input type="radio" readOnly checked={isSelected} style={{ accentColor: 'var(--cyan)', cursor: 'pointer' }} />
+                <input type="radio" name="release" checked={isSelected} onChange={() => onSelect(rel.id)} onClick={e => e.stopPropagation()} aria-label={rel.title} style={{ accentColor: 'var(--cyan)', cursor: 'pointer' }} />
               </td>
               <td style={{ color: 'var(--ink)' }}>
                 <span style={{ fontWeight: isSelected ? 600 : 400 }}>{rel.title}</span>
@@ -1251,7 +1298,7 @@ const MBDiffDialog = ({ data, onClose, onChangePicker, onApply }) => {
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', flexShrink: 0 }}>
             <button className="btn ghost" style={{ fontSize: 11, whiteSpace: 'nowrap' }} onClick={onChangePicker}>Change…</button>
-            <button className="btn ghost" style={{ fontSize: 13, padding: '2px 8px' }} onClick={onClose}>✕</button>
+            <button className="btn ghost" aria-label="Close" style={{ fontSize: 13, padding: '2px 8px' }} onClick={onClose}>✕</button>
           </div>
         </div>
 
@@ -1295,7 +1342,8 @@ const MBDiffDialog = ({ data, onClose, onChangePicker, onApply }) => {
                         type="checkbox"
                         checked={kept}
                         onChange={() => toggleKeep(track.path, diff.key)}
-                        style={{ accentColor: 'var(--cyan)', cursor: 'pointer', width: 14, height: 14 }}
+                        aria-label={`Keep current ${diff.label} for ${track.filename}`}
+                        style={{ accentColor: 'var(--cyan)', cursor: 'pointer' }}
                       />
                     </div>
                   </div>
@@ -1425,6 +1473,7 @@ const MBPickerDialog = ({ results, artist, album, onReviewTags, onClose }) => {
                 onChange={e => setSearchArtist(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && doSearch()}
                 placeholder="Album artist…"
+                aria-label="Album artist"
               />
             </div>
             <div style={{ flex: 1 }}>
@@ -1435,6 +1484,7 @@ const MBPickerDialog = ({ results, artist, album, onReviewTags, onClose }) => {
                 onChange={e => setSearchAlbum(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && doSearch()}
                 placeholder="Album title…"
+                aria-label="Album title"
               />
             </div>
             <button className="btn ghost" onClick={doSearch} disabled={searching || (!searchArtist && !searchAlbum)}>
@@ -1496,7 +1546,7 @@ const ArtCard = ({ url, label, sublabel, actions, onExpand }) => {
         style={{ width: '100%', height: 210, background: 'var(--bg-2)', position: 'relative', cursor: onExpand && loaded ? 'zoom-in' : 'default' }}
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
-        onClick={loaded ? onExpand : undefined}
+        {...(onExpand && loaded ? { ...pressable(onExpand), 'aria-label': `Enlarge ${label}` } : {})}
       >
         {!errored && (
           <img
@@ -1720,7 +1770,7 @@ const ArtDialog = ({ albumObj, onClose }) => {
           </span>
           <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>{trackPaths.length} tracks</span>
           <span style={{ flex: 1 }} />
-          <button className="btn ghost" onClick={onClose} style={{ padding: '4px 10px', fontSize: 12 }}>✕</button>
+          <button className="btn ghost" aria-label="Close" onClick={onClose} style={{ padding: '4px 10px', fontSize: 12 }}>✕</button>
         </div>
 
         {/* Body */}

@@ -378,7 +378,7 @@ const LibraryGrid = ({ onAddMusic }) => {
           } catch (e) { console.error(e); toast(e.message, { tone: 'error' }) }
         }}>↻ Refetch unhealthy</button>}
         {!unhealthyOnly && <div style={{ position: "relative" }}>
-          <button className="btn sm" onClick={() => setColMenu(m => !m)}>
+          <button className="btn sm" aria-expanded={colMenu} onClick={() => setColMenu(m => !m)}>
             ▦ Columns ({cols.length})
           </button>
           {colMenu && (
@@ -386,9 +386,9 @@ const LibraryGrid = ({ onAddMusic }) => {
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
                 <div className="label" style={{ margin: 0 }}>Visible columns</div>
                 <div style={{ display: "flex", gap: 8 }}>
-                  <span onClick={() => setVisible(availableColumns.map(c => c.key))} style={{ fontSize: 11, color: "var(--cyan)", cursor: "pointer" }}>All</span>
-                  <span style={{ color: "var(--ink-4)" }}>·</span>
-                  <span onClick={() => setVisible(defaultGridColumns())} style={{ fontSize: 11, color: "var(--cyan)", cursor: "pointer" }}>Reset</span>
+                  <button type="button" className="text-btn" aria-label="Show all columns" onClick={() => setVisible(availableColumns.map(c => c.key))} style={{ fontSize: 11, color: "var(--cyan)" }}>All</button>
+                  <span aria-hidden="true" style={{ color: "var(--ink-4)", alignSelf: "center" }}>·</span>
+                  <button type="button" className="text-btn" aria-label="Reset columns" onClick={() => setVisible(defaultGridColumns())} style={{ fontSize: 11, color: "var(--cyan)" }}>Reset</button>
                 </div>
               </div>
               <div style={{ maxHeight: 280, overflow: "auto" }}>
@@ -419,29 +419,34 @@ const LibraryGrid = ({ onAddMusic }) => {
           </colgroup>
           <thead>
             <tr style={{ background: "var(--bg-1)", position: "sticky", top: 0, zIndex: 2 }}>
-              <th style={{ width: CHECKBOX_COL_W, borderBottom: "1.5px solid var(--line)", textAlign: "center" }}>
+              <th style={{ width: CHECKBOX_COL_W, borderBottom: "1.5px solid var(--line)", textAlign: "center", padding: 0 }}>
+                <label className="cell-hit">
                 <input
                   type="checkbox"
                   checked={allSelected}
                   ref={el => { if (el) el.indeterminate = someSelected && !allSelected }}
                   onChange={toggleSelectAll}
+                  aria-label="Select all loaded tracks"
                   style={{ accentColor: "var(--green)", cursor: "pointer" }}
                 />
+                </label>
               </th>
               {cols.map(c => (
-                <th key={c.key} onClick={() => onHeaderClick(c.key)} style={{
+                <th key={c.key} aria-sort={sortKey === c.key ? (sortDir === "asc" ? "ascending" : "descending") : "none"} style={{
                   width: colWidths[c.key] ?? c.w,
                   textAlign: c.align || "left",
                   fontSize: 11, letterSpacing: "0.06em", textTransform: "uppercase",
                   color: sortKey === c.key ? "var(--green)" : "var(--ink-3)",
                   fontWeight: 700,
                   borderBottom: "1.5px solid var(--line)",
-                  cursor: "pointer", userSelect: "none",
+                  userSelect: "none",
                   position: "relative",
                   overflow: "visible",
                 }}>
-                  {c.label}
-                  {sortKey === c.key && <span style={{ marginLeft: 6 }}>{sortDir === "asc" ? "▲" : "▼"}</span>}
+                  <button type="button" className="text-btn" onClick={() => onHeaderClick(c.key)} style={{ fontWeight: 700, width: "100%", justifyContent: c.align === "right" ? "flex-end" : c.align === "center" ? "center" : "flex-start" }}>
+                    {c.label}
+                    {sortKey === c.key && <span aria-hidden="true" style={{ marginLeft: 6 }}>{sortDir === "asc" ? "▲" : "▼"}</span>}
+                  </button>
                   {/* Resize handle — header only */}
                   <ResizeHandle onMouseDown={e => onResizeMouseDown(e, c.key)} />
                 </th>
@@ -449,7 +454,7 @@ const LibraryGrid = ({ onAddMusic }) => {
             </tr>
             {selectedCount < 2 && (
               <tr style={{ background: "var(--bg-2)", position: "sticky", top: 33, zIndex: 2 }}>
-                <th style={{ borderBottom: "1.5px solid var(--line)" }} />
+                <td style={{ borderBottom: "1.5px solid var(--line)" }} />
                 {cols.map(c => (
                   <th key={c.key} style={{ borderBottom: "1.5px solid var(--line)", overflow: "visible", position: "relative" }}>
                     {emptyOnly.has(c.key) ? (
@@ -460,24 +465,27 @@ const LibraryGrid = ({ onAddMusic }) => {
                         border: "1px solid var(--yellow)", color: "var(--yellow)",
                       }}>
                         <span style={{ flex: 1 }}>empty only</span>
-                        <span
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Clear the empty-only filter on ${c.label}`}
                           onClick={() => setEmptyOnly(s => { const n = new Set(s); n.delete(c.key); return n })}
-                          style={{ cursor: "pointer", opacity: 0.7, fontSize: 13, lineHeight: 1 }}
-                        >×</span>
+                          style={{ opacity: 0.7, fontSize: 13 }}
+                        >×</button>
                       </div>
                     ) : (
                     <div style={{ position: "relative" }}>
                       <input
                         placeholder="filter…"
+                        aria-label={`Filter ${c.label}`}
                         value={filters[c.key] || ""}
                         onChange={e => setFilters(f => ({ ...f, [c.key]: e.target.value }))}
                         onFocus={() => setFilterFocus(c.key)}
                         onBlur={() => setTimeout(() => setFilterFocus(f => f === c.key ? null : f), 150)}
                         style={{
-                          width: "100%", padding: "3px 6px", fontSize: 12,
+                          width: "100%", minHeight: 24, padding: "3px 6px", fontSize: 12,
                           background: "var(--bg-0)", color: "var(--ink)",
                           border: "1px solid var(--line)", fontFamily: "var(--f-ui)",
-                          outline: "none",
                         }}
                       />
                       {filterFocus === c.key
@@ -514,7 +522,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                 width: "100%", padding: "3px 6px", fontSize: 12,
                 background: "var(--bg-0)",
                 color: "var(--ink)", border: "1px solid var(--line)",
-                fontFamily: "var(--f-ui)", outline: "none",
+                fontFamily: "var(--f-ui)",
               }
               return (
                 <tr style={{ background: "color-mix(in oklch, var(--cyan) 10%, var(--bg-1))", position: "sticky", top: 33, zIndex: 2, outline: "1.5px solid var(--pink)" }}>
@@ -538,6 +546,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                             key={`bulk-${c.key}-${value}`}
                             defaultValue={value}
                             onChange={e => bulkEdit(c.key, e.target.value)}
+                            aria-label={`Set ${c.label} on ${selectedCount} selected tracks`}
                             style={bulkInputStyle}
                           >
                             <option value="">—</option>
@@ -548,6 +557,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                             key={`bulk-${c.key}-${mixed}-${value}`}
                             defaultValue={value}
                             placeholder={mixed ? "(mixed)" : ""}
+                            aria-label={`Set ${c.label} on ${selectedCount} selected tracks`}
                             onKeyDown={e => {
                               if (e.key === "Enter") { bulkEdit(c.key, e.target.value); e.target.blur() }
                               if (e.key === "Escape") e.target.blur()
@@ -568,13 +578,16 @@ const LibraryGrid = ({ onAddMusic }) => {
               const isSelected = selected.has(r.id)
               return (
                 <tr key={r.id} style={{ background: isSelected ? "color-mix(in oklch, var(--cyan) 8%, transparent)" : i % 2 ? "var(--bg-0)" : "transparent" }}>
-                  <td style={{ borderBottom: "1px solid var(--line-soft)", textAlign: "center" }}>
+                  <td style={{ borderBottom: "1px solid var(--line-soft)", textAlign: "center", padding: 0 }}>
+                    <label className="cell-hit">
                     <input
                       type="checkbox"
                       checked={isSelected}
                       onChange={() => toggleRow(r.id)}
+                      aria-label={`Select ${r.title || r.path || 'track'}`}
                       style={{ accentColor: "var(--green)", cursor: "pointer" }}
                     />
+                    </label>
                   </td>
                   {cols.map(c => {
                     const rawV = valueFor(r, c.key)
@@ -627,7 +640,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                       if (score === null) return <td key={c.key} style={cellStyle}><span style={{ color: "var(--ink-4)" }}>—</span></td>
                       const hColor = score >= 90 ? 'var(--green)' : score >= 60 ? 'var(--yellow)' : 'var(--pink)'
                       return (
-                        <td key={c.key} style={{ ...cellStyle, cursor: 'pointer' }} onClick={async () => {
+                        <td key={c.key} style={{ ...cellStyle, paddingTop: 0, paddingBottom: 0 }}><button type="button" className="text-btn" aria-label={`Health ${score}%. Fix ${r.album || 'this album'}`} onClick={async () => {
                           // Fetch the whole album: it may run past the loaded rows or be partly hidden by filters.
                           try {
                             const exact = JSON.stringify({ albumartist: r.albumartist ?? '', album: r.album ?? '' })
@@ -644,7 +657,7 @@ const LibraryGrid = ({ onAddMusic }) => {
                             border: `1px solid ${hColor}`,
                             color: hColor,
                           }}>{score}%</span>
-                        </td>
+                        </button></td>
                       )
                     }
                     if (c.key === "fmt") {

@@ -176,7 +176,7 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
                             cursor: 'pointer', userSelect: 'none',
                           }}
                         >
-                          <input type="checkbox" checked={active} onChange={() => {}} onClick={e => e.stopPropagation()}
+                          <input type="checkbox" checked={active} onChange={() => togglePath(p)} onClick={e => e.stopPropagation()} aria-label={filename}
                             style={{ accentColor: 'var(--cyan)', flex: '0 0 auto', pointerEvents: 'none' }} />
                           <span style={{ fontSize: 11, fontFamily: 'var(--f-mono)', color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {filename}
