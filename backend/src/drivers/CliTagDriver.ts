@@ -1,9 +1,10 @@
-import { writeFile, mkdtemp, rm } from 'fs/promises'
+import { readFile, writeFile, mkdtemp, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
-import NodeID3 from 'node-id3'
 import { BaseTagDriver, TagMap, TagValue, FileInfo } from './ITagDriver.js'
-import { customName, id3Entries, id3Spec, isKnownKey, joinPeople, mp4Entries, mp4Spec, otherNameKey, peoplePairs, vorbisEntries, vorbisNames } from './standardTags.js'
+import { canonicalKey, customName, isKnownKey, MP4_ATOM_FLAGS, mp4Entries, mp4Spec, otherName, otherNameKey, vorbisEntries, vorbisNames } from './standardTags.js'
+import { buildId3File, parseId3 } from './id3Tag.js'
+import { applyId3Tags, readId3Tags, sameValues } from './id3Tags.js'
 import { SUPPORTED_AUDIO_EXTS } from '../audioFormats.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS, TAG_TOOL_PER_FILE_MS } from '../runTool.js'
 import { log } from '../eventLog.js'
@@ -11,15 +12,6 @@ import { log } from '../eventLog.js'
 // One metaflac call over a whole folder gets more time per file
 const batchTimeout = (files: string[]) => TAG_TOOL_TIMEOUT_MS + files.length * TAG_TOOL_PER_FILE_MS
 
-// Frames as node-id3 reads them with { onlyRaw: true }, keyed by frame ID
-type RawId3 = Record<string, unknown> & {
-  TXXX?: TxxxFrame | TxxxFrame[]
-  UFID?: UfidFrame | UfidFrame[]
-}
-interface TxxxFrame { description: string; value: string }
-interface UfidFrame { ownerIdentifier: string; identifier: Buffer | Uint8Array | string }
-
-const asArray = <T>(v: T | T[] | undefined): T[] => v === undefined ? [] : Array.isArray(v) ? v : [v]
 const sameName = (a: string | undefined, b: string | undefined) =>
   a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase()
 
@@ -43,6 +35,38 @@ function m4aNumberArgs(atom: string, flag: string, number: string | undefined, t
 /** NAME of a `----:com.apple.iTunes:NAME` atom */
 const freeformName = (a: M4aAtom) =>
   a.name === '----' ? a.freeform?.match(/^com\.apple\.iTunes;(.+)$/)?.[1] : undefined
+
+type M4aOther =
+  | { kind: 'atom'; name: string; atom?: M4aAtom }
+  | { kind: 'freeform'; domain: string; name: string; atom?: M4aAtom }
+
+/**
+ * The atom a "name:" key stands for in this file (see MP4_ATOM_FLAGS):
+ * an ilst atom, or a freeform atom outside com.apple.iTunes. Undefined for
+ * other keys, which are com.apple.iTunes freeform atoms.
+ */
+function m4aOther(key: string, atoms: M4aAtom[]): M4aOther | undefined {
+  const name = otherName(key.toLowerCase())
+  if (name === undefined) return undefined
+  const ff = name.match(/^----:([^:]+):(.+)$/)
+  if (ff) {
+    const atom = atoms.find(a => a.name === '----' && sameName(a.freeform, `${ff[1]};${ff[2]}`))
+    const [domain, n] = atom ? [atom.freeform!.slice(0, ff[1].length), atom.freeform!.slice(ff[1].length + 1)] : [ff[1], ff[2]]
+    return { kind: 'freeform', domain, name: n, atom }
+  }
+  const atom = atoms.find(a => a.name !== '----' && sameName(a.name, name))
+  if (atom || MP4_ATOM_FLAGS[name] || /^©.{3}$/.test(name)) return { kind: 'atom', name: atom?.name ?? name, atom }
+  return undefined
+}
+
+const m4aRemoveArgs = (o: M4aOther) => o.kind === 'atom'
+  ? ['--manualAtomRemove', `moov.udta.meta.ilst.${o.name}`]
+  : ['--manualAtomRemove', `moov.udta.meta.ilst.----.name:[${o.name}]`]
+
+// Atoms that hold one of Graffiti's keys, or the cover art
+const MAPPED_M4A_ATOMS = new Set([
+  ...mp4Entries.flatMap(([, s]) => s.kind === 'freeform' ? [] : [s.atom]), 'gnre', 'covr',
+])
 
 export interface CliBinaries {
   metaflac?: string
@@ -397,186 +421,43 @@ export class CliTagDriver extends BaseTagDriver {
     await runTool(this.bins.vorbiscomment, ['-w', '-e', '-R', ...tagArgs, filePath], { timeoutMs: await tagWriteTimeout([filePath]), maxBuffer: MAX_BUFFER, file: filePath })
   }
 
-  // --- MP3 (id3v2) ---
+  // --- MP3 (ID3v2) ---
 
-  // node-id3 handles both ID3v2.3 and ID3v2.4; the id3v2 CLI only understands
-  // v2.3 and silently falls back to ID3v1 on v2.4 files, losing all v2 data.
-  // Tags are read from and written to the raw frames, so each key maps to
-  // exactly one frame (see standardTags.ts).
-  private readMp3Raw(filePath: string): RawId3 {
-    return NodeID3.read(filePath, { onlyRaw: true }) as RawId3
-  }
+  // The tag is read and written frame by frame (see id3Tag.ts), so frames
+  // Graffiti doesn't change keep their bytes, and the tag its version.
 
   private async readMp3(filePath: string): Promise<TagMap> {
-    const raw = this.readMp3Raw(filePath)
-    const tags: TagMap = {}
-    const add = (key: string, value: unknown) => {
-      if (typeof value !== 'string' || value === '') return
-      const existing = tags[key]
-      tags[key] = existing === undefined ? value : [...(Array.isArray(existing) ? existing : [existing]), value]
-    }
-    const txxxFrames = asArray(raw.TXXX)
-
-    for (const [key, spec] of id3Entries) {
-      switch (spec.kind) {
-        case 'text': add(key, raw[spec.id]); break
-        case 'number': {
-          // 0 means none: a total with no number is stored as 0/N
-          const part = String(raw[spec.id] ?? '').split('/')[spec.part]?.trim()
-          if (part && Number(part) !== 0) add(key, part)
-          break
-        }
-        case 'date': add(key, raw.TDRC ?? raw.TYER); break
-        case 'comment': add(key, (raw.COMM as { text?: string } | undefined)?.text); break
-        case 'lyrics': add(key, (raw.USLT as { text?: string } | undefined)?.text); break
-        case 'txxx': {
-          const frame = txxxFrames.find(f => sameName(f.description, spec.desc))
-          add(key, frame?.value)
-          break
-        }
-        case 'ufid': {
-          const frame = asArray(raw.UFID).find(f => f.ownerIdentifier === spec.owner)
-          if (frame?.identifier) add(key, Buffer.from(frame.identifier).toString('latin1'))
-          break
-        }
-        case 'people':
-          for (const [role, name] of peoplePairs(raw[spec.id])) {
-            if (spec.role !== undefined) { if (role === spec.role) add(key, name) }
-            // Picard's Vorbis form of a TMCL credit is "Name (instrument)"
-            else add(key, role && role !== 'performer' ? `${name} (${role})` : name)
-          }
-          break
-      }
-    }
-
-    // Other TXXX frames are custom tags. One whose name would read as a
-    // known key (TXXX:LYRICS, as older versions wrote it) is keyed
-    // otherNameKey(name), next to the standard field.
-    const standard = id3Entries.flatMap(([, s]) => s.kind === 'txxx' ? [s.desc] : [])
-    for (const frame of txxxFrames) {
-      if (frame.description == null || frame.value == null) continue
-      if (standard.some(d => sameName(d, frame.description))) continue
-      const name = frame.description.toLowerCase()
-      const key = isKnownKey(name, 'id3') ? otherNameKey(name) : name
-      if (!(key in tags)) tags[key] = frame.value
-    }
-    return tags
+    return readId3Tags(parseId3(await readFile(filePath)).frames)
   }
 
   private async writeMp3(filePath: string, tags: TagMap): Promise<void> {
-    const raw = this.readMp3Raw(filePath)
-    this.applyMp3Tags(raw, tags)
-    const result = NodeID3.write(raw as Parameters<typeof NodeID3.write>[0], filePath)
-    if (result instanceof Error) throw result
-  }
-
-  /** Sets each key's frame in raw; an empty value removes it. */
-  private applyMp3Tags(raw: RawId3, tags: TagMap): void {
-    const first = (value: TagValue | undefined) => Array.isArray(value) ? value[0] : value
-    const setText = (id: string, value: string | undefined) => {
-      if (value) raw[id] = value
-      else delete raw[id]
-    }
-    let txxxFrames = asArray(raw.TXXX)
-    const setTxxx = (desc: string, value: string | undefined) => {
-      // Keep the name's case as found in the file (replaygain_track_gain...)
-      const found = txxxFrames.find(f => sameName(f.description, desc))
-      txxxFrames = txxxFrames.filter(f => !sameName(f.description, desc))
-      if (value) txxxFrames.push({ description: found?.description ?? desc, value })
-    }
-
-    // Number and total share one frame: "n/total". A number given as "n/total"
-    // sets the total too, unless the total is given on its own.
-    const numbers: Partial<Record<'TRCK' | 'TPOS', Array<string | undefined>>> = {}
-    const explicitTotal = new Set<string>()
-    for (const [key, value] of Object.entries(tags)) {
-      const spec = id3Spec(key)
-      if (spec?.kind !== 'number') continue
-      const parts = numbers[spec.id] ??= String(raw[spec.id] ?? '').split('/').slice(0, 2)
-      if (spec.part === 1) { parts[1] = first(value); explicitTotal.add(spec.id); continue }
-      const [num, total] = (first(value) ?? '').split('/')
-      parts[0] = num
-      if (total && !explicitTotal.has(spec.id)) parts[1] = total
-    }
-    // ID3 has no form for a total alone, so that is written as 0/N, as M4A
-    // stores it. Both empty removes the frame.
-    const isSet = (v: string | undefined) => !!v && Number(v) !== 0
-    for (const [id, [num, total]] of Object.entries(numbers)) {
-      setText(id, isSet(total) ? `${isSet(num) ? num : '0'}/${total}` : isSet(num) ? num : undefined)
-    }
-
-    const people: Partial<Record<'TIPL' | 'TMCL', Array<[string, string]>>> = {}
-    for (const [key, value] of Object.entries(tags)) {
-      const values = (Array.isArray(value) ? value : [value]).filter(v => v !== '')
-      const val = values[0]
-      const spec = id3Spec(key)
-      if (!spec) { setTxxx(customName(key), val); continue }
-      switch (spec.kind) {
-        case 'text': setText(spec.id, val); break
-        case 'number': break
-        case 'date':
-          // Reads prefer the recording time (TDRC, written by Picard and ID3v2.4
-          // taggers) over the year (TYER), so write both: otherwise an existing
-          // TDRC hides the new date and the write looks like it failed.
-          setText('TDRC', val)
-          setText('TYER', val ? (val.match(/\d{4}/)?.[0] ?? val) : undefined)
-          if (!val) delete raw.TDAT
-          break
-        case 'comment':
-          if (val) raw.COMM = { language: 'eng', shortText: '', text: val }
-          else delete raw.COMM
-          break
-        case 'lyrics':
-          // Language unknown ("XXX"), no description, as Picard reads it
-          if (val) raw.USLT = { language: 'XXX', shortText: '', text: val }
-          else delete raw.USLT
-          break
-        case 'txxx': setTxxx(spec.desc, val); break
-        case 'ufid': {
-          const others = asArray(raw.UFID).filter(f => f.ownerIdentifier !== spec.owner)
-          const ufids = val ? [...others, { ownerIdentifier: spec.owner, identifier: Buffer.from(val, 'latin1') }] : others
-          if (ufids.length) raw.UFID = ufids
-          else delete raw.UFID
-          break
-        }
-        case 'people': {
-          const pairs = people[spec.id] ??= peoplePairs(raw[spec.id])
-          if (spec.role !== undefined) {
-            const role = spec.role
-            const kept = pairs.filter(([r]) => r !== role)
-            pairs.splice(0, pairs.length, ...kept, ...values.map(v => [role, v] as [string, string]))
-          } else {
-            // "Name (instrument)" back to an instrument credit
-            pairs.splice(0, pairs.length, ...values.map(v => {
-              const m = v.match(/^(.*\S)\s+\(([^()]+)\)$/)
-              return (m ? [m[2], m[1]] : ['performer', v]) as [string, string]
-            }))
-          }
-          break
-        }
-      }
-    }
-    for (const [id, pairs] of Object.entries(people)) setText(id, pairs.length ? joinPeople(pairs) : undefined)
-    if (txxxFrames.length) raw.TXXX = txxxFrames
-    else delete raw.TXXX
+    const file = await readFile(filePath)
+    const tag = parseId3(file)
+    // A key written with the value it has keeps its frame as it is
+    const current = readId3Tags(tag.frames)
+    const changed = Object.fromEntries(Object.entries(tags).filter(([key, value]) => !sameValues(value, current[canonicalKey(key)])))
+    if (Object.keys(changed).length === 0) return
+    applyId3Tags(tag, changed)
+    await writeFile(filePath, buildId3File(file, tag))
   }
 
   private async removeMp3(filePath: string, names: string[]): Promise<void> {
     // An empty value removes the frame (or the role, or the total) that holds the key
-    const raw = this.readMp3Raw(filePath)
-    const before = JSON.stringify(raw)
-    this.applyMp3Tags(raw, Object.fromEntries(names.map(n => [n, ''])))
-    if (JSON.stringify(raw) === before) return
-    const result = NodeID3.write(raw as Parameters<typeof NodeID3.write>[0], filePath)
-    if (result instanceof Error) throw result
+    await this.writeMp3(filePath, Object.fromEntries(names.map(n => [n, ''])))
   }
 
   // --- M4A (AtomicParsley) ---
 
   private async removeM4a(filePath: string, names: string[]): Promise<void> {
     const args: string[] = [filePath]
+    const atoms = await this.listM4aAtoms(filePath)
+    for (const name of names) {
+      const other = m4aOther(name, atoms)
+      if (other?.atom) args.push(...m4aRemoveArgs(other))
+    }
+    names = names.filter(n => !m4aOther(n, atoms))
     const specs = names.map(n => ({ name: n, spec: mp4Spec(n) }))
-    for (const atom of await this.listM4aAtoms(filePath)) {
+    for (const atom of atoms) {
       const freeform = freeformName(atom)
       if (freeform) {
         // A standard freeform name, or the name of a custom tag
@@ -639,6 +520,16 @@ export class CliTagDriver extends BaseTagDriver {
       const lower = name.toLowerCase()
       set(isKnownKey(lower, 'mp4') ? otherNameKey(lower) : lower, atom.value.trim())
     }
+
+    // Every other atom is a tag of its own (see m4aOther)
+    for (const atom of atoms) {
+      if (atom.name === '----') {
+        const ff = atom.freeform?.match(/^([^;]+);(.+)$/)
+        if (ff && ff[1] !== 'com.apple.iTunes') set(otherNameKey(`----:${ff[1]}:${ff[2]}`), atom.value.trim())
+      } else if (!MAPPED_M4A_ATOMS.has(atom.name)) {
+        set(otherNameKey(atom.name), atom.value.trim())
+      }
+    }
     return tags
   }
 
@@ -678,12 +569,29 @@ export class CliTagDriver extends BaseTagDriver {
     // Freeform names already in the file, so a write replaces the atom
     // whatever the case of its name instead of adding a second one
     const hasFreeform = Object.keys(tags).some(k => { const s = mp4Spec(k); return !s || s.kind === 'freeform' })
-    const freeforms = hasFreeform ? (await this.listM4aAtoms(filePath)).map(freeformName).filter((f): f is string => !!f) : []
+    const atoms = hasFreeform ? await this.listM4aAtoms(filePath) : []
+    const freeforms = atoms.map(freeformName).filter((f): f is string => !!f)
     for (const [key, value] of Object.entries(tags)) {
       const spec = mp4Spec(key)
       if (spec?.kind === 'number') continue
       let val = first(value) ?? ''
-      if (spec?.kind === 'atom') {
+      const other = spec ? undefined : m4aOther(key, atoms)
+      if (other) {
+        // A value it already has leaves the atom as it is: some atoms read
+        // back as text AtomicParsley can't write (rtng, stik...)
+        if (val === (other.atom?.value.trim() ?? '')) continue
+        if (val === '') args.push(...m4aRemoveArgs(other))
+        else if (other.kind === 'freeform') {
+          // AtomicParsley replaces only com.apple.iTunes atoms; others it adds to
+          if (other.atom) args.push(...m4aRemoveArgs(other))
+          args.push('--rDNSatom', val, `name=${other.name}`, `domain=${other.domain}`)
+        }
+        else {
+          const flag = MP4_ATOM_FLAGS[other.name.toLowerCase()]
+          if (!flag) throw new Error(`The M4A atom "${other.name}" can be removed but not set`)
+          args.push(...flag, val)
+        }
+      } else if (spec?.kind === 'atom') {
         // tmpo holds a whole number
         if (spec.atom === 'tmpo' && val !== '' && Number.isFinite(Number(val))) val = String(Math.round(Number(val)))
         args.push(spec.flag, val)

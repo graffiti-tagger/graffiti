@@ -2,7 +2,7 @@ import fs from 'fs/promises'
 import path from 'path'
 import os from 'os'
 import { randomUUID } from 'crypto'
-import NodeID3 from 'node-id3'
+import { buildId3File, parseId3 } from './drivers/id3Tag.js'
 import { runTool, tagWriteTimeout } from './runTool.js'
 import { errorDetails, log } from './eventLog.js'
 
@@ -260,11 +260,12 @@ export async function removeEmbeddedArt(
       await runTool(bins.metaflac, ['--remove', '--block-type=PICTURE', '--dont-use-padding', work], { timeoutMs: await tagWriteTimeout([work]), file: filePath })
     })
   } else if (ext === '.mp3') {
+    // Only the APIC frames go; every other frame keeps its bytes
     const original = await fs.readFile(filePath)
-    const tags = NodeID3.read(original)
-    delete tags.image
-    const updated = NodeID3.write(tags, original)
-    if (!Buffer.isBuffer(updated)) throw updated
+    const tag = parseId3(original)
+    if (!tag.frames.some(f => f.id === 'APIC')) return
+    tag.frames = tag.frames.filter(f => f.id !== 'APIC')
+    const updated = buildId3File(original, tag)
     await replaceViaWorkFile(filePath, work => fs.writeFile(work, updated))
   } else {
     throw new Error(`Removing embedded art not supported for ${ext} files`)

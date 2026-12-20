@@ -2,7 +2,7 @@ import { test, describe, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { makeTestDb } from './helpers.js'
 import {
-  getTagSchema, getReadOnlyTagKeys, blockedReadOnlyKeys, upsertTagDefinition, deleteTagDefinition,
+  getTagSchema, getReadOnlyTagKeys, blockedReadOnlyKeys, upsertTagDefinition, deleteTagDefinition, TagSchemaError,
 } from '../db.js'
 
 let db: ReturnType<typeof makeTestDb>
@@ -22,6 +22,29 @@ describe('saving a tag from Settings only changes what the form edits', () => {
     const after = tag('title')!
     assert.equal(after.label, 'Track title')
     assert.deepEqual({ ...after, label: before.label }, before)
+  })
+})
+
+describe('tags found in files', () => {
+  // A scan lists a tag found in files under its own name ("name:tenc",
+  // "encoded-by"), which a key typed in Settings could not use
+  const found = (key: string) => {
+    getTagSchema(db)
+    db.prepare(`INSERT INTO tag_definitions (key, label, group_key, sort_order, placeholder, multi_json, standard_json, native_json, notes)
+      VALUES (?, ?, 'other', 999, NULL, '{}', '{}', '{}', NULL)`).run(key, key.toUpperCase())
+  }
+
+  test('can be renamed and moved to another group', () => {
+    for (const key of ['name:tenc', 'name:comm:itunnorm:eng', 'encoded-by', 'name:©enc']) {
+      found(key)
+      upsertTagDefinition(db, { key, label: 'Renamed', group: tag('title')!.group, placeholder: null })
+      assert.equal(tag(key)?.label, 'Renamed')
+      assert.equal(tag(key)?.group, tag('title')!.group)
+    }
+  })
+
+  test('a new tag still needs a plain key', () => {
+    assert.throws(() => upsertTagDefinition(db, { key: 'name:tenc', label: 'X', group: tag('title')!.group, placeholder: null }), TagSchemaError)
   })
 })
 

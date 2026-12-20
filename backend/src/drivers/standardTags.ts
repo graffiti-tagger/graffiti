@@ -14,7 +14,7 @@ import { createRequire } from 'module'
 export type Id3Spec =
   | { kind: 'text'; id: string }                         // a text frame
   | { kind: 'number'; id: 'TRCK' | 'TPOS'; part: 0 | 1 } // "n/total"
-  | { kind: 'date' }                                     // TDRC, plus TYER for ID3v2.3 readers
+  | { kind: 'date' }                                     // TDRC; TYER in a file with no TDRC
   | { kind: 'comment' }                                  // COMM, empty description
   | { kind: 'lyrics' }                                   // USLT, empty description
   | { kind: 'txxx'; desc: string }                       // TXXX, description matched in any case
@@ -204,11 +204,85 @@ export const otherName = (key: string): string | undefined =>
 /** The name a custom tag (or an otherNameKey key) is stored under, in upper case. */
 export const customName = (key: string): string => (otherName(key) ?? key).toUpperCase()
 
+// --- ID3 frames with no field of their own ---
+
+// Text and URL frames that aren't where Graffiti keeps one of its keys (TENC,
+// WOAR, TYER next to TDRC, a COMM with a description...) are tags of their
+// own, keyed by the frame: "name:tenc", "name:wxxx:<description>",
+// "name:comm:<description>:<language>". Any other "name:" key is a TXXX frame,
+// as for other custom tags.
+export type Id3Other =
+  | { kind: 'text'; id: string }
+  | { kind: 'url'; id: string }
+  | { kind: 'wxxx'; desc: string }
+  | { kind: 'lang'; id: 'COMM' | 'USLT'; desc: string; lang: string }
+
+// iTunes' grouping and movement frames are text frames without a T
+const TEXT_LIKE = new Set(['GRP1', 'MVNM', 'MVIN'])
+
+export const isId3TextId = (id: string) => (/^T[A-Z0-9]{3}$/.test(id) && id !== 'TXXX') || TEXT_LIKE.has(id)
+export const isId3UrlId = (id: string) => /^W[A-Z0-9]{3}$/.test(id) && id !== 'WXXX'
+
+/** The frame a "name:" key stands for; undefined for TXXX and other keys. */
+export function id3Other(key: string): Id3Other | undefined {
+  const name = otherName(key.toLowerCase())
+  if (name === undefined) return undefined
+  const id = name.slice(0, 4).toUpperCase()
+  if (name.length === 4 && isId3TextId(id)) return { kind: 'text', id }
+  if (name.length === 4 && isId3UrlId(id)) return { kind: 'url', id }
+  if (name.startsWith('wxxx:')) return { kind: 'wxxx', desc: name.slice(5) }
+  if (name.startsWith('comm:') || name.startsWith('uslt:')) {
+    const rest = name.slice(5)
+    const at = rest.lastIndexOf(':')
+    if (at >= 0) return { kind: 'lang', id: id as 'COMM' | 'USLT', desc: rest.slice(0, at), lang: rest.slice(at + 1) }
+  }
+  return undefined
+}
+
+/** The key of a frame with no field of its own (see id3Other). */
+export function id3OtherKey(o: Id3Other): string {
+  switch (o.kind) {
+    case 'text': case 'url': return otherNameKey(o.id)
+    case 'wxxx': return otherNameKey(`wxxx:${o.desc}`)
+    case 'lang': return otherNameKey(`${o.id}:${o.desc}:${o.lang}`)
+  }
+}
+
+// --- MP4 atoms with no field of their own ---
+
+// Other ilst atoms (soal, desc, tvsh, rtng...) are tags of their own, keyed
+// "name:<atom>" in lower case; freeform atoms outside com.apple.iTunes are
+// "name:----:<domain>:<name>". These AtomicParsley flags set an atom to the
+// text it reads back as. Atoms not listed can be removed but not set.
+export const MP4_ATOM_FLAGS: Record<string, string[]> = {
+  desc: ['--description'],
+  ldes: ['--longdesc'],
+  sdes: ['--storedesc'],
+  tvsh: ['--TVShowName'],
+  tvnn: ['--TVNetwork'],
+  tven: ['--TVEpisode'],
+  tvsn: ['--TVSeasonNum'],
+  tves: ['--TVEpisodeNum'],
+  purd: ['--purchaseDate'],
+  '©enc': ['--encodedBy'],
+  keyw: ['--keyword'],
+  catg: ['--category'],
+  purl: ['--podcastURL'],
+  egid: ['--podcastGUID'],
+  apid: ['--apID'],
+  sonm: ['--sortOrder', 'name'],
+  soar: ['--sortOrder', 'artist'],
+  soaa: ['--sortOrder', 'albumartist'],
+  soal: ['--sortOrder', 'album'],
+  soco: ['--sortOrder', 'composer'],
+  sosn: ['--sortOrder', 'show'],
+}
+
 // --- node-id3 frames ---
 
-// node-id3 0.2.9 drops frames it has no name for when it reads a tag (and so
-// also on every update), and strips the NUL separators out of text frames.
-// Teach it TCMP, and keep the separators of TIPL and TMCL (role/name pairs).
+// node-id3 only converts ID3v2.2 tags to v2.3 now (see id3Tag.ts). It drops
+// frames it has no name for, and strips the NUL separators out of text
+// frames. Teach it TCMP, and keep the separators of TIPL and TMCL.
 const require = createRequire(import.meta.url)
 const defs = require('node-id3/src/ID3Definitions.js') as {
   FRAME_IDENTIFIERS: Record<string, Record<string, string>>

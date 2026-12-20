@@ -566,6 +566,18 @@ describe('db — tags found in files are listed in the tag schema', () => {
     db.pragma('user_version = 1')
     rereadTagsOnce(db)
     assert.equal(getTrackByPath(db, '/music/a.flac')?.file_mtime, null)
-    assert.equal(db.pragma('user_version', { simple: true }), 2)
+    assert.equal(db.pragma('user_version', { simple: true }), 3)
+  })
+
+  test('databases read before every ID3 frame and M4A atom was a tag are read again once', () => {
+    upsertTrack(db, makeTrack({ path: '/music/a.mp3' }))
+    db.pragma('user_version = 2')
+    rereadTagsOnce(db)
+    assert.equal(getTrackByPath(db, '/music/a.mp3')?.file_mtime, null)
+    assert.equal(db.pragma('user_version', { simple: true }), 3)
+    // Once only
+    db.prepare("UPDATE tracks SET file_mtime = 5 WHERE path = '/music/a.mp3'").run()
+    rereadTagsOnce(db)
+    assert.equal(getTrackByPath(db, '/music/a.mp3')?.file_mtime, 5)
   })
 })
