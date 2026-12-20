@@ -21,6 +21,9 @@ export function getDb(): Database.Database {
     _db = new Database(dbPath())
     _db.pragma('journal_mode = WAL')
     _db.pragma('foreign_keys = ON')
+    // Library queries read the whole tracks table (40,000 tracks is about
+    // 50 MB); the default 2 MB page cache re-reads it from disk each time.
+    _db.pragma('cache_size = -65536')
     migrate(_db)
   }
   return _db
@@ -116,6 +119,9 @@ function migrate(db: Database.Database): void {
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tracks_health ON tracks (health_score)`) } catch { /* ignore */ }
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks (genre COLLATE NOCASE)`) } catch { /* ignore */ }
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tracks_date ON tracks (date)`) } catch { /* ignore */ }
+  try { db.exec(`ALTER TABLE tracks ADD COLUMN grid_text TEXT`) } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE tracks ADD COLUMN grid_fold TEXT`) } catch { /* already exists */ }
+  fillGridColumns(db)
   rereadTagsOnce(db)
 }
 
@@ -158,21 +164,24 @@ export interface TrackRow {
   scanned_at: number
   health_score?: number | null
   has_cover_art?: number | null  // 0/1/NULL(=unchecked)
+  /** Written by upsertTrack for queryTracks; see gridColumns. */
+  grid_text?: string | null
+  grid_fold?: string | null
 }
 
 export function upsertTrack(
   db: Database.Database,
-  track: Omit<TrackRow, 'id' | 'scanned_at'>
+  track: Omit<TrackRow, 'id' | 'scanned_at' | 'grid_text' | 'grid_fold'>
 ): void {
   db.prepare(`
     INSERT INTO tracks
       (path, format, file_size, file_mtime, file_birthtime, title, artist, albumartist,
        album, tracknumber, discnumber, date, genre, duration, tags_json,
-       health_score, has_cover_art)
+       health_score, has_cover_art, grid_text, grid_fold)
     VALUES
       (@path, @format, @file_size, @file_mtime, @file_birthtime, @title, @artist, @albumartist,
        @album, @tracknumber, @discnumber, @date, @genre, @duration, @tags_json,
-       @health_score, @has_cover_art)
+       @health_score, @has_cover_art, @grid_text, @grid_fold)
     ON CONFLICT(path) DO UPDATE SET
       format         = excluded.format,
       file_size      = excluded.file_size,
@@ -190,8 +199,10 @@ export function upsertTrack(
       tags_json      = excluded.tags_json,
       health_score   = excluded.health_score,
       has_cover_art  = excluded.has_cover_art,
+      grid_text      = excluded.grid_text,
+      grid_fold      = excluded.grid_fold,
       scanned_at     = unixepoch()
-  `).run(track)
+  `).run({ ...track, ...gridColumns(track) })
   listFileTags(db, track.tags_json)
 }
 
@@ -229,40 +240,15 @@ export function getTrackByPath(db: Database.Database, filePath: string): TrackRo
   return db.prepare('SELECT * FROM tracks WHERE path = ?').get(filePath) as TrackRow | undefined
 }
 
+// Album artist, album, track number ("3/11" reads as 3), then id
+const LIBRARY_ORDER = `
+  LOWER(COALESCE(albumartist, artist, '')),
+  LOWER(COALESCE(album, '')),
+  CAST(tracknumber AS INTEGER),
+  id`
+
 export function getAllTracks(db: Database.Database): TrackRow[] {
-  return db.prepare(`
-    SELECT * FROM tracks
-    ORDER BY
-      LOWER(COALESCE(albumartist, artist, '')),
-      LOWER(COALESCE(album, '')),
-      -- parse leading integer from tracknumber (handles "03" and "3/11")
-      CAST(tracknumber AS INTEGER)
-  `).all() as TrackRow[]
-}
-
-/** Total number of tracks in the library. */
-export function countTracks(db: Database.Database): number {
-  const row = db.prepare(`SELECT COUNT(*) AS n FROM tracks`).get() as { n: number }
-  return row.n
-}
-
-/**
- * Fetch a single page of tracks using the same ordering as getAllTracks.
- * `limit` and `offset` are applied after the ORDER BY, so pagination is stable.
- */
-export function getTracksPage(db: Database.Database, limit: number, offset: number): TrackRow[] {
-  const safeLimit = Math.max(0, Math.floor(limit))
-  const safeOffset = Math.max(0, Math.floor(offset))
-  if (safeLimit === 0) return []
-  return db.prepare(`
-    SELECT * FROM tracks
-    ORDER BY
-      LOWER(COALESCE(albumartist, artist, '')),
-      LOWER(COALESCE(album, '')),
-      -- parse leading integer from tracknumber (handles "03" and "3/11")
-      CAST(tracknumber AS INTEGER)
-    LIMIT ? OFFSET ?
-  `).all(safeLimit, safeOffset) as TrackRow[]
+  return db.prepare(`SELECT * FROM tracks ORDER BY ${LIBRARY_ORDER}`).all() as TrackRow[]
 }
 
 // Lists are passed as one JSON parameter and read with json_each(?), so their
@@ -847,15 +833,18 @@ export function getUnhealthyAlbums(db: Database.Database): UnhealthyAlbum[] {
 
 // Translate the driver keys stored in tags_json (replaygain_track_gain...) to
 // the logical keys used by the frontend TAGS schema (src/data/tags.js).
-
-export function trackToApiRow(row: TrackRow): Record<string, unknown> {
-  const rawTags = JSON.parse(row.tags_json || '{}')
+// When several file keys read as one logical key, the last one wins.
+function logicalTags(rawTags: Record<string, unknown>): Record<string, unknown> {
   const extraTags: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(rawTags)) {
     extraTags[logicalTagKey(k)] = v
   }
+  return extraTags
+}
+
+export function trackToApiRow(row: TrackRow): Record<string, unknown> {
   return {
-    ...extraTags,
+    ...logicalTags(JSON.parse(row.tags_json || '{}')),
     id: row.id,
     path: row.path,
     fmt: row.format.toUpperCase(),
@@ -873,4 +862,221 @@ export function trackToApiRow(row: TrackRow): Record<string, unknown> {
     genre:       row.genre ?? '',
     health:      row.health_score ?? null,
   }
+}
+
+// --- Library grid queries (GET /api/library/tracks) ---
+//
+// The grid filters, sorts and pages on the keys of trackToApiRow, compared as
+// text. Filtering, counting and paging run in SQL. Sorting compares values as
+// String.localeCompare does, which SQLite has no collation for, so SQL returns
+// only the id and sort value of each matching track, they are sorted here, and
+// the page's rows are then read by id.
+//
+// Two columns, written by upsertTrack, let SQL read a tag the way
+// trackToApiRow does without parsing tags_json in JavaScript:
+// - grid_text: a tag's text under its logical key, where `tags_json ->> key`
+//   would not give it (a tag under another file key such as
+//   replaygain_track_gain, a list, a file key that reads as another key).
+// - grid_fold: a value's folded text (foldText), where it differs from
+//   SQLite's lower(), which only lower-cases ASCII.
+
+/**
+ * Lower case with accents removed, as Library search compares text
+ * (normalizeSearch in src/views/librarySearch.js).
+ */
+export function foldText(text: string): string {
+  return text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+}
+
+/** A value as the grid shows and compares it. */
+export function gridText(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  if (Array.isArray(value)) return value.join(', ')
+  return String(value)
+}
+
+const asciiLower = (text: string) => text.replace(/[A-Z]+/g, c => c.toLowerCase())
+
+// trackToApiRow's own keys, as SQL text expressions. A tag under one of these
+// keys is never shown, so it is never looked up.
+const COLUMN_TEXT: Record<string, string> = {
+  id: 'CAST(id AS TEXT)',
+  path: 'path',
+  fmt: 'upper(format)',
+  dur: "COALESCE(duration, '')",
+  file_size: 'CAST(COALESCE(file_size, 0) AS TEXT)',
+  file_birthtime: "COALESCE(CAST(file_birthtime AS TEXT), '')",
+  scanned_at: "COALESCE(CAST(scanned_at AS TEXT), '')",
+  title: "COALESCE(title, '')",
+  artist: "COALESCE(artist, '')",
+  albumartist: "COALESCE(albumartist, '')",
+  album: "COALESCE(album, '')",
+  tracknumber: "COALESCE(tracknumber, '')",
+  discnumber: "COALESCE(discnumber, '')",
+  date: "COALESCE(date, '')",
+  genre: "COALESCE(genre, '')",
+  health: "COALESCE(CAST(health_score AS TEXT), '')",
+}
+const isColumn = (key: string) => Object.hasOwn(COLUMN_TEXT, key)
+
+type GridSource = Pick<TrackRow, 'tags_json' | 'duration' | 'title' | 'artist' | 'albumartist' | 'album' | 'tracknumber' | 'discnumber' | 'date' | 'genre'>
+
+/** grid_text and grid_fold for a track. */
+export function gridColumns(track: GridSource): { grid_text: string; grid_fold: string } {
+  const raw: Record<string, unknown> = JSON.parse(track.tags_json || '{}')
+  const text: Record<string, string> = {}
+  const fold: Record<string, string> = {}
+  // A file key that reads as another key is not a key of its own
+  for (const k of Object.keys(raw)) {
+    if (!isColumn(k) && logicalTagKey(k) !== k) text[k] = ''
+  }
+  const addFold = (key: string, value: string) => {
+    const folded = foldText(value)
+    if (folded !== asciiLower(value)) fold[key] = folded
+  }
+  for (const [key, value] of Object.entries(logicalTags(raw))) {
+    if (isColumn(key)) continue
+    const shown = gridText(value)
+    if (raw[key] !== shown) text[key] = shown
+    else delete text[key]
+    addFold(key, shown)
+  }
+  for (const key of ['title', 'artist', 'albumartist', 'album', 'tracknumber', 'discnumber', 'date', 'genre'] as const) {
+    addFold(key, track[key] ?? '')
+  }
+  addFold('dur', track.duration ?? '')
+  return { grid_text: JSON.stringify(text), grid_fold: JSON.stringify(fold) }
+}
+
+/** Writes grid_text and grid_fold for tracks indexed before they existed. */
+function fillGridColumns(db: Database.Database): void {
+  const rows = db.prepare('SELECT * FROM tracks WHERE grid_text IS NULL').all() as TrackRow[]
+  if (rows.length === 0) return
+  const update = db.prepare('UPDATE tracks SET grid_text = @grid_text, grid_fold = @grid_fold WHERE id = @id')
+  db.transaction(() => {
+    for (const row of rows) {
+      let columns
+      try { columns = gridColumns(row) } catch { columns = { grid_text: '{}', grid_fold: '{}' } }
+      update.run({ id: row.id, ...columns })
+    }
+  })()
+}
+
+export interface TrackQuery {
+  /** Keys whose text must contain the given text, ignoring case and accents. */
+  filters?: Record<string, string>
+  /** Keys whose text must equal the given text exactly (e.g. one album's tracks). */
+  exact?: Record<string, string>
+  /** Keys whose text must be blank. */
+  emptyOnly?: string[]
+  sortKey?: string
+  sortDir?: 'asc' | 'desc'
+  /** Page size; null or left out for every matching track. */
+  limit?: number | null
+  offset?: number
+}
+
+export interface TrackQueryResult {
+  rows: Record<string, unknown>[]
+  total: number
+}
+
+// Keys sorted by their number rather than as text.
+const NUMERIC_KEYS = new Set(['tracknumber', 'discnumber', 'bpm', 'health', 'dur', 'date'])
+
+// String.prototype.trim's whitespace, for SQLite's trim()
+const JS_WHITESPACE = '\t\n\v\f\r                  　﻿'
+
+// The first number in a value, e.g. "3/11" -> 3, "-7.23 dB" -> -7.23.
+function firstNumber(text: string): number {
+  const m = text.match(/-?\d+(?:\.\d+)?/)
+  return m ? parseFloat(m[0]) : NaN
+}
+
+// "m:ss" (or "h:mm:ss") duration to seconds, e.g. "3:07" -> 187. NaN otherwise.
+function durationSeconds(text: string): number {
+  const parts = text.trim().split(':')
+  if (parts.length < 2 || parts.length > 3) return NaN
+  if (!parts.every(p => /^\d+$/.test(p))) return NaN
+  const nums = parts.map(Number)
+  return nums.length === 2 ? nums[0] * 60 + nums[1] : nums[0] * 3600 + nums[1] * 60 + nums[2]
+}
+
+// Databases with gt_fold() defined
+const foldReady = new WeakSet<Database.Database>()
+
+/** Matching tracks, sorted and paged, as trackToApiRow rows, and how many match. */
+export function queryTracks(db: Database.Database, query: TrackQuery): TrackQueryResult {
+  if (!foldReady.has(db)) {
+    db.function('gt_fold', { deterministic: true }, (v: unknown) => typeof v === 'string' ? foldText(v) : v)
+    foldReady.add(db)
+  }
+  const params: unknown[] = []
+  const param = (value: unknown) => { params.push(value); return '?' }
+  // A key of a JSON object column; ->> can't take every key as a label
+  const jsonKey = (column: string, key: string) => key !== '' && !key.startsWith('$') && !key.includes('"')
+    ? `(${column} ->> ${param(key)})`
+    : `(SELECT value FROM json_each(${column}) WHERE key = ${param(key)})`
+  const textOf = (key: string) => isColumn(key)
+    ? COLUMN_TEXT[key]
+    : `COALESCE(${jsonKey('grid_text', key)}, ${jsonKey('tags_json', key)}, '')`
+  const foldedOf = (key: string) => key === 'path'
+    ? 'gt_fold(path)'
+    : `COALESCE(${jsonKey('grid_fold', key)}, lower(${textOf(key)}))`
+
+  const where: string[] = []
+  for (const [key, expr] of Object.entries(query.filters ?? {})) {
+    const needle = foldText(expr).trim()
+    if (needle) where.push(`instr(${foldedOf(key)}, ${param(needle)}) > 0`)
+  }
+  for (const [key, want] of Object.entries(query.exact ?? {})) {
+    where.push(`${textOf(key)} = ${param(want)}`)
+  }
+  for (const key of query.emptyOnly ?? []) {
+    where.push(`trim(${textOf(key)}, ${param(JS_WHITESPACE)}) = ''`)
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const whereParams = [...params]
+
+  const limit = query.limit ?? null
+  const offset = Math.max(0, query.offset ?? 0)
+  const sortKey = query.sortKey
+
+  if (!sortKey) {
+    const total = (db.prepare(`SELECT COUNT(*) AS n FROM tracks ${whereSql}`).get(...whereParams) as { n: number }).n
+    const page = limit === null ? '' : `LIMIT ${Math.max(0, limit)} OFFSET ${offset}`
+    const rows = db.prepare(`SELECT * FROM tracks ${whereSql} ORDER BY ${LIBRARY_ORDER} ${page}`).all(...whereParams) as TrackRow[]
+    return { rows: rows.map(trackToApiRow), total }
+  }
+
+  // The sort value of each match. Numeric keys start from the library order:
+  // their comparison mixes numbers and text, so with some values the result
+  // depends on the order sorted from.
+  params.length = 0
+  const numeric = NUMERIC_KEYS.has(sortKey)
+  const keys = db.prepare(`SELECT id, ${textOf(sortKey)} AS v FROM tracks ${whereSql} ${numeric ? `ORDER BY ${LIBRARY_ORDER}` : ''}`)
+    .all(...params, ...whereParams) as Array<{ id: number; v: string }>
+  const sortable = keys.map(k => ({
+    id: k.id,
+    text: k.v,
+    num: numeric ? firstNumber(k.v) : NaN,
+    secs: sortKey === 'dur' ? durationSeconds(k.v) : NaN,
+  }))
+  type Sortable = typeof sortable[number]
+  const compare = (a: Sortable, b: Sortable): number => {
+    if (numeric) {
+      // Durations are "m:ss"; compare by total seconds so "10:00" > "3:00".
+      if (!Number.isNaN(a.secs) && !Number.isNaN(b.secs)) return a.secs - b.secs
+      if (!Number.isNaN(a.num) && !Number.isNaN(b.num)) return a.num - b.num
+    }
+    return a.text.localeCompare(b.text)
+  }
+  const dir = query.sortDir === 'desc' ? -1 : 1
+  // Ties fall back to the id so page boundaries are stable between requests.
+  sortable.sort((a, b) => dir * compare(a, b) || a.id - b.id)
+
+  const ids = (limit === null ? sortable : sortable.slice(offset, offset + Math.max(0, limit))).map(s => s.id)
+  const byId = new Map((db.prepare('SELECT * FROM tracks WHERE id IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify(ids)) as TrackRow[]).map(r => [r.id, r]))
+  return { rows: ids.map(id => trackToApiRow(byId.get(id)!)), total: keys.length }
 }

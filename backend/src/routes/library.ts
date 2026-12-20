@@ -3,8 +3,7 @@
 import type { FastifyPluginAsync } from 'fastify'
 import path from 'path'
 import { configReadError, type Config } from '../config.js'
-import { getAllTracks, getLibraryTree, getUnhealthyAlbums, trackToApiRow, getTrackByPath } from '../db.js'
-import { applyTrackQuery } from '../trackQuery.js'
+import { getAllTracks, getLibraryTree, getUnhealthyAlbums, getTrackByPath, queryTracks } from '../db.js'
 import { deleteLibraryFiles } from '../libraryDelete.js'
 import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
@@ -125,8 +124,7 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     const sortDir = req.query.sortDir ?? 'asc'
     // Filter/sort across the full library so totals and page counts match the
     // filtered result set rather than a single page.
-    const all = getAllTracks(deps.db()).map(trackToApiRow)
-    const { rows, total } = applyTrackQuery(all, { filters, exact, emptyOnly, sortKey, sortDir, limit, offset })
+    const { rows, total } = queryTracks(deps.db(), { filters, exact, emptyOnly, sortKey, sortDir, limit, offset })
     return { libraryPath: config.libraryPath, tracks: rows, total, limit, offset }
   })
 
