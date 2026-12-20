@@ -71,3 +71,16 @@ test('lacksReplayGain: some track has no track gain', () => {
   assert.equal(lacksReplayGain([track('/1', { rg_track_gain: '-1 dB' })]), false)
   assert.equal(lacksReplayGain([track('/1', { rg_track_gain: '' })]), true)
 })
+
+test('an artist edit is planned like an album edit: review only when it replaces a value', () => {
+  const files = [
+    { path: '/a/1.flac', tags: { albumartist: 'Bach', artist: 'Bach' } },
+    { path: '/a/2.flac', tags: { albumartist: 'Bach', artist: '' } },
+  ]
+  const renamed = planAlbumEdit(files, { albumartist: 'J. S. Bach' })
+  assert.equal(renamed.replaces, true)
+  assert.equal(renamed.files.length, 2)
+  const filled = planAlbumEdit(files, { artist: 'Bach' })
+  assert.equal(filled.replaces, false)
+  assert.deepEqual(planWrites(filled, new Set()), [{ path: '/a/2.flac', tags: { artist: 'Bach' } }])
+})

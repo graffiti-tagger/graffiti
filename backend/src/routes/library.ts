@@ -5,7 +5,7 @@ import path from 'path'
 import { configReadError, type Config } from '../config.js'
 import { getAllTracks, getUnhealthyAlbums, getTrackByPath, queryTracks, libraryValues, getLibraryStats, getUnhealthyAlbumTracks, getTrackAlbums, getHealthSummary, CONDITION_OPS, type TrackCondition } from '../db.js'
 import { deleteLibraryFiles } from '../libraryDelete.js'
-import { libraryArtists, artistAlbums, albumTracks, artistPaths, searchTree } from '../libraryTree.js'
+import { libraryArtists, artistAlbums, albumTracks, artistFiles, searchTree } from '../libraryTree.js'
 import { auditTags } from '../pipeline/tagAudit.js'
 import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary.js'
 import { healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, issueHint, storedTrackHealth } from '../pipeline/health.js'
@@ -187,7 +187,10 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   // Every file of an artist (editing or deleting the artist)
   app.get<{ Querystring: { artist: string } }>('/api/library/tree/paths', {
     schema: { querystring: object({ artist: treeName }, ['artist']) },
-  }, async req => ({ paths: artistPaths(deps.db(), req.query.artist) }))
+  }, async req => {
+    const files = artistFiles(deps.db(), req.query.artist)
+    return { paths: files.map(f => f.path), files }
+  })
 
   app.get<{ Querystring: { q: string } }>('/api/library/tree/search', {
     schema: { querystring: object({ q: { type: 'string', maxLength: 1000 } }, ['q']) },

@@ -199,10 +199,21 @@ export function albumTracks(db: Database.Database, artist: string, album: string
     .sort(byDiscAndTrack)
 }
 
-/** Every file of an artist, album by album (by year), each by disc and track. */
-export function artistPaths(db: Database.Database, artist: string): string[] {
+/**
+ * Every file of an artist, album by album (by year), each by disc and track,
+ * with its album artist and artist tags as text (empty when missing), so an
+ * artist edit can tell filling an empty tag from replacing a value.
+ */
+export function artistFiles(db: Database.Database, artist: string): Array<{ path: string; tags: { albumartist: string; artist: string } }> {
+  const text = (v: unknown) => Array.isArray(v) ? v.join('; ') : typeof v === 'string' ? v : ''
   const albums = artistAlbums(db, artist, DEFAULT_POLICY) ?? []
-  return albums.flatMap(al => albumTracks(db, artist, al.name)?.map(t => t.path) ?? [])
+  return albums.flatMap(al => albumTracks(db, artist, al.name) ?? [])
+    .map(t => ({ path: t.path, tags: { albumartist: text(t.tags.albumartist), artist: text(t.tags.artist) } }))
+}
+
+/** Every file of an artist, in artistFiles order. */
+export function artistPaths(db: Database.Database, artist: string): string[] {
+  return artistFiles(db, artist).map(f => f.path)
 }
 
 /**

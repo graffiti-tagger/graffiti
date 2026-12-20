@@ -6,6 +6,8 @@ import { plural } from './format.js'
 import TagField from './TagField.jsx'
 import AlbumArt from './AlbumArt.jsx'
 import DeleteDialog from './DeleteDialog.jsx'
+import EditReviewDialog from './EditReviewDialog.jsx'
+import { planAlbumEdit, planWrites } from './albumTags.js'
 import { BackIcon } from './icons.jsx'
 
 const KEYS = ['albumartist', 'artist']
@@ -17,28 +19,45 @@ export default function ArtistView({ artist, artistNode, albums, albumsError, on
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState(null)
   const [deletePaths, setDeletePaths] = React.useState(null)
+  const [review, setReview] = React.useState(null)
 
-  React.useEffect(() => { setEditing(false); setError(null); setDeletePaths(null) }, [artist])
+  React.useEffect(() => { setEditing(false); setError(null); setDeletePaths(null); setReview(null) }, [artist])
 
   const orig = { albumartist: artist, artist }
   const changed = KEYS.filter(k => (vals[k] ?? '') !== orig[k])
-  const paths = () => getJSON(treeUrl.paths(artist)).then(d => d?.paths ?? [])
+  const artistFiles = () => getJSON(treeUrl.paths(artist))
+  const paths = () => artistFiles().then(d => d?.paths ?? [])
 
-  const save = async () => {
+  const write = async writes => {
     setBusy(true)
     setError(null)
     try {
-      const all = await paths()
-      const tags = Object.fromEntries(changed.map(k => [k, vals[k]]))
-      const { failed } = await writeTags(all.map(path => ({ path, tags })))
-      if (failed.length) setError(`${failed.length} of ${all.length} files not written: ${failed[0].error}`)
+      const { failed } = await writeTags(writes)
+      if (failed.length) setError(`${failed.length} of ${writes.length} files not written: ${failed[0].error}`)
       else {
-        toast(`Saved to ${plural(all.length, 'file')}`, { tone: 'success' })
+        toast(`Saved to ${plural(writes.length, 'file')}`, { tone: 'success' })
         setEditing(false)
+        setReview(null)
       }
-      onChanged?.({ albumartist: tags.albumartist })
+      const moved = writes.find(w => w.tags.albumartist !== undefined)
+      onChanged?.({ albumartist: moved?.tags.albumartist })
     } catch (e) { setError(errorMessage(e)) }
     finally { setBusy(false) }
+  }
+
+  // As for album edits: filling empty tags writes straight away; replacing a value is reviewed per file first
+  const save = async () => {
+    setBusy(true)
+    setError(null)
+    let plan
+    try {
+      const files = (await artistFiles())?.files ?? []
+      plan = planAlbumEdit(files, Object.fromEntries(changed.map(k => [k, (vals[k] ?? '').trim()])))
+    } catch (e) { setError(errorMessage(e)); setBusy(false); return }
+    setBusy(false)
+    if (plan.files.length === 0) { toast('Nothing to change'); setEditing(false); return }
+    if (plan.replaces) setReview(plan)
+    else write(planWrites(plan, new Set()))
   }
   const startDelete = async () => {
     try { setDeletePaths(await paths()) } catch (e) { setError(errorMessage(e)) }
@@ -95,6 +114,10 @@ export default function ArtistView({ artist, artistNode, albums, albumsError, on
           </div>
         </div>
       </div>
+      {review && (
+        <EditReviewDialog plan={review} trackCount={review.files.length} writing={busy} error={error}
+          onWrite={optOut => write(planWrites(review, optOut))} onClose={() => { setReview(null); setError(null) }} />
+      )}
       {deletePaths && (
         <DeleteDialog sel={{ kind: 'artist', artist }} paths={deletePaths} onDeleted={onDeleted} onPartlyDeleted={() => onChanged?.()} onClose={() => setDeletePaths(null)} />
       )}

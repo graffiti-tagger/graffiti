@@ -106,7 +106,10 @@ test('the tree is read a level at a time', async () => {
   assert.equal(album.tracks[1].tags.musicbrainz_releaseid, 'rx')
   assert.equal((await app.inject({ url: '/api/library/tree/tracks?artist=B&album=Nope' })).statusCode, 404)
 
-  assert.deepEqual((await app.inject({ url: '/api/library/tree/paths?artist=B' })).json(), { paths: ['/m/B/X/1.flac', '/m/B/X/2.flac'] })
+  const artistFilesRes = (await app.inject({ url: '/api/library/tree/paths?artist=B' })).json()
+  assert.deepEqual(artistFilesRes.paths, ['/m/B/X/1.flac', '/m/B/X/2.flac'])
+  // Each file with its artist tags as written in the file (this index has none)
+  assert.deepEqual(artistFilesRes.files[0], { path: '/m/B/X/1.flac', tags: { albumartist: '', artist: '' } })
 
   const found = (await app.inject({ url: '/api/library/tree/search?q=x' })).json()
   assert.deepEqual(found.artists.map((a: { artist: string }) => a.artist), ['B'])

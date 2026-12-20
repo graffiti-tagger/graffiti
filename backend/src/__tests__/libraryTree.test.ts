@@ -2,7 +2,7 @@ import { test, describe, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { makeTestDb } from './helpers.js'
 import { upsertTrack } from '../db.js'
-import { libraryArtists, artistAlbums, albumTracks, artistPaths, searchTree } from '../libraryTree.js'
+import { libraryArtists, artistAlbums, albumTracks, artistPaths, artistFiles, searchTree } from '../libraryTree.js'
 import { healthPolicy } from '../pipeline/health.js'
 
 type Track = Parameters<typeof upsertTrack>[1]
@@ -111,6 +111,16 @@ describe('libraryTree — albums of an artist', () => {
     track({ path: '/other', albumartist: 'Other' })
     assert.deepEqual(artistPaths(db, 'Artist'), ['/a/0', '/a/1', '/a/2'])
     assert.deepEqual(artistPaths(db, 'Nobody'), [])
+  })
+
+  test("every file of an artist with its artist tags, for reviewing an artist edit", () => {
+    track({ path: '/a/1', album: 'A', tracknumber: '1', tags_json: JSON.stringify({ albumartist: 'Artist', artist: 'Artist' }) })
+    track({ path: '/a/2', album: 'A', tracknumber: '2', artist: '', tags_json: JSON.stringify({ albumartist: 'Artist' }) })
+    assert.deepEqual(artistFiles(db, 'Artist'), [
+      { path: '/a/1', tags: { albumartist: 'Artist', artist: 'Artist' } },
+      { path: '/a/2', tags: { albumartist: 'Artist', artist: '' } },
+    ])
+    assert.deepEqual(artistFiles(db, 'Nobody'), [])
   })
 })
 
