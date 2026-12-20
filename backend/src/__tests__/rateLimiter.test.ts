@@ -1,82 +1,72 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { RateLimiter } from '../rateLimiter.js'
+import { RateLimiter, type Clock } from '../rateLimiter.js'
 import { CancelledError } from '../cancel.js'
 import { CONCURRENCY } from '../pipeline/process.js'
 
-const makeRateLimiter = (gap: number) => { const l = new RateLimiter(gap); return (signal?: AbortSignal) => l.acquire(signal) }
+/**
+ * A clock that records each wait and returns at once. Time stands still, so the
+ * waits show the limiter's schedule exactly, however busy the machine is.
+ */
+function fakeClock(): Clock & { sleeps: number[] } {
+  const sleeps: number[] = []
+  return {
+    sleeps,
+    now: () => 0,
+    sleep: async (ms, signal) => {
+      if (signal?.aborted) throw new CancelledError()
+      sleeps.push(ms)
+    },
+  }
+}
 
 describe('RateLimiter', () => {
-  test('first caller resolves immediately', async () => {
-    const acquire = makeRateLimiter(50)
-    const start = Date.now()
-    await acquire()
-    const elapsed = Date.now() - start
-    // Should resolve in well under the gap period
-    assert.ok(elapsed < 40, `Expected < 40ms, got ${elapsed}ms`)
+  test('first caller does not wait', async () => {
+    const clock = fakeClock()
+    await new RateLimiter(50, clock).acquire()
+    assert.deepEqual(clock.sleeps, [])
   })
 
-  test('second caller waits at least minGapMs', async () => {
-    const GAP = 80
-    const acquire = makeRateLimiter(GAP)
-    await acquire()
-    const start = Date.now()
-    await acquire()
-    const elapsed = Date.now() - start
-    assert.ok(elapsed >= GAP - 10, `Expected >= ${GAP - 10}ms gap, got ${elapsed}ms`)
+  test('second caller waits minGapMs', async () => {
+    const clock = fakeClock()
+    const limiter = new RateLimiter(80, clock)
+    await limiter.acquire()
+    await limiter.acquire()
+    assert.deepEqual(clock.sleeps, [80])
   })
 
   test('N concurrent callers are serialised with gaps between them', async () => {
-    const GAP = 50
-    const acquire = makeRateLimiter(GAP)
-    const N = 4
-    const times: number[] = []
-
-    await Promise.all(
-      Array.from({ length: N }, async () => {
-        await acquire()
-        times.push(Date.now())
-      })
-    )
-
-    // Sort acquisition times and verify each gap is at least GAP - 10ms
-    times.sort((a, b) => a - b)
-    for (let i = 1; i < times.length; i++) {
-      const gap = times[i] - times[i - 1]
-      assert.ok(gap >= GAP - 10, `Gap between callers ${i - 1} and ${i} was ${gap}ms, expected >= ${GAP - 10}ms`)
-    }
-  })
-
-  test('total time for N callers is approximately (N-1) * gap', async () => {
-    const GAP = 40
-    const N = 5
-    const acquire = makeRateLimiter(GAP)
-    const start = Date.now()
-    await Promise.all(Array.from({ length: N }, () => acquire()))
-    const elapsed = Date.now() - start
-    const expectedMin = (N - 1) * GAP - 20
-    assert.ok(elapsed >= expectedMin, `Expected >= ${expectedMin}ms for ${N} callers, got ${elapsed}ms`)
+    const clock = fakeClock()
+    const limiter = new RateLimiter(40, clock)
+    await Promise.all(Array.from({ length: 5 }, () => limiter.acquire()))
+    // Each waits one gap more than the one before: starts at 0, 40, 80, 120, 160
+    assert.deepEqual(clock.sleeps, [40, 80, 120, 160])
   })
 
   test('independent limiters do not affect each other', async () => {
-    const limiter1 = makeRateLimiter(200)
-    const limiter2 = makeRateLimiter(200)
+    const clock = fakeClock()
+    await Promise.all([new RateLimiter(200, clock).acquire(), new RateLimiter(200, clock).acquire()])
+    assert.deepEqual(clock.sleeps, [])
+  })
+
+  test('on the real clock, the second caller waits at least minGapMs', async () => {
+    // A lower bound only: a busy machine makes the wait longer, never shorter.
+    const limiter = new RateLimiter(80)
+    await limiter.acquire()
     const start = Date.now()
-    // Both first calls should resolve roughly simultaneously
-    await Promise.all([limiter1(), limiter2()])
-    const elapsed = Date.now() - start
-    assert.ok(elapsed < 50, `Independent limiters should not block each other: ${elapsed}ms`)
+    await limiter.acquire()
+    assert.ok(Date.now() - start >= 70, `waited ${Date.now() - start}ms`)
   })
 })
 
 describe('RateLimiter pauses and cancels', () => {
   test('pauseFor holds back the next caller', async () => {
-    const limiter = new RateLimiter(10)
+    const clock = fakeClock()
+    const limiter = new RateLimiter(10, clock)
     await limiter.acquire()
     limiter.pauseFor(80)
-    const start = Date.now()
     await limiter.acquire()
-    assert.ok(Date.now() - start >= 70, `waited ${Date.now() - start}ms`)
+    assert.deepEqual(clock.sleeps, [80])
   })
 
   test('a cancel stops the wait', async () => {

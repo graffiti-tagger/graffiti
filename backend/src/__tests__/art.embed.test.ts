@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { link, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentFlac, makeSilentMp3, makeSilentOgg, makeSilentM4a } from './helpers.js'
@@ -68,6 +68,7 @@ test('FLAC and MP3: removing art writes a new file and renames it into place', a
   await new TagDrivers({}).writeTags(mp3, { title: 'Song' })
   for (const file of [flac, mp3]) {
     await addEmbeddedArt(file, images.red, 'image/png', FRONT, bins)
+    await link(file, `${file}.before`) // keeps the old inode in use (see the Ogg test)
     const before = (await stat(file)).ino
     await removeEmbeddedArt(file, bins)
     assert.notEqual((await stat(file)).ino, before, `${file} was rewritten in place`)
@@ -147,6 +148,10 @@ test('Ogg: embedding a front cover replaces the old one, keeps other pictures an
   await makeSilentOgg(file)
   const drivers = new TagDrivers(allBins())
   await drivers.writeTags(file, { title: 'Song', artist: 'Band', comment: 'two\nlines' })
+  // A hard link keeps the old inode in use. Without it, the filesystem may hand
+  // the freed inode number to a later write's new file, and the check below
+  // would fail although the file was replaced.
+  await link(file, join(dir, 'track.ogg.before'))
   const before = (await stat(file)).ino
   const bins = allBins()
   await addEmbeddedArt(file, images.red, 'image/png', FRONT, bins)

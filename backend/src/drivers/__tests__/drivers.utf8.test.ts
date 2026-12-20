@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { unlink } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { TagDrivers } from '../index.js'
 
 const execFileP = promisify(execFile)
@@ -19,6 +19,13 @@ const ROUND_TRIP_CASES: Array<{ key: string; value: string; description: string 
   { key: 'title',       value: 'Smells Like Ñoño',           description: 'Spanish n-tilde (U+00D1/00F1, 2-byte UTF-8)' },
   { key: 'genre',       value: 'Café del Mar',               description: 'French e-acute (U+00E9, 2-byte UTF-8)' },
 ]
+
+/** A temp folder of the test's own, removed after it. */
+async function tempDir(t: { after: (fn: () => Promise<void>) => void }): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'gt-utf8-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
 
 async function hasBin(name: string): Promise<boolean> {
   try { await execFileP('which', [name]); return true } catch { return false }
@@ -37,8 +44,7 @@ test('TagDrivers FLAC: UTF-8 special characters survive write → read round tri
   if (!(await hasBin('metaflac'))) { t.skip('metaflac not available'); return }
   if (!(await hasBin('ffmpeg')))   { t.skip('ffmpeg not available'); return }
 
-  const tmpFile = join(tmpdir(), `gt-utf8-${Date.now()}.flac`)
-  t.after(() => unlink(tmpFile).catch(() => {}))
+  const tmpFile = join(await tempDir(t), 'utf8.flac')
 
   await makeSilentFlac(tmpFile)
 
@@ -61,8 +67,7 @@ test('TagDrivers FLAC: UTF-8 characters are not replaced with # (regression)', a
   if (!(await hasBin('metaflac'))) { t.skip('metaflac not available'); return }
   if (!(await hasBin('ffmpeg')))   { t.skip('ffmpeg not available'); return }
 
-  const tmpFile = join(tmpdir(), `gt-utf8-hash-${Date.now()}.flac`)
-  t.after(() => unlink(tmpFile).catch(() => {}))
+  const tmpFile = join(await tempDir(t), 'utf8-hash.flac')
 
   await makeSilentFlac(tmpFile)
 
@@ -84,12 +89,9 @@ test('TagDrivers FLAC: batch readTagsBatch preserves UTF-8', async (t) => {
   if (!(await hasBin('metaflac'))) { t.skip('metaflac not available'); return }
   if (!(await hasBin('ffmpeg')))   { t.skip('ffmpeg not available'); return }
 
-  const dir = tmpdir()
-  const file1 = join(dir, `gt-utf8-batch1-${Date.now()}.flac`)
-  const file2 = join(dir, `gt-utf8-batch2-${Date.now()}.flac`)
-  t.after(async () => {
-    await Promise.all([unlink(file1).catch(() => {}), unlink(file2).catch(() => {})])
-  })
+  const dir = await tempDir(t)
+  const file1 = join(dir, 'batch1.flac')
+  const file2 = join(dir, 'batch2.flac')
 
   await Promise.all([makeSilentFlac(file1), makeSilentFlac(file2)])
 

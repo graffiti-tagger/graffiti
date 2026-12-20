@@ -1,5 +1,5 @@
 // Set DB to a temp dir before any imports touch the singleton
-import { mkdtempSync, mkdirSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, describe, before, after, beforeEach } from 'node:test'
@@ -7,8 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { BINS, hasBin, makeSilentFlac, jsonResponse } from '../../__tests__/helpers.js'
 
-const dbDir = join(tmpdir(), `gt-process-db-${Date.now()}`)
-mkdirSync(dbDir, { recursive: true })
+const dbDir = mkdtempSync(join(tmpdir(), 'gt-process-db-'))
 process.env.GT_DATA_DIR = dbDir
 
 import { getDb } from '../../db.js'

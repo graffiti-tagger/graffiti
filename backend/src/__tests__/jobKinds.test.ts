@@ -202,13 +202,15 @@ test('refetch: a cancel during the MusicBrainz lookup aborts it, and nothing is 
   await rescanFile(paths[0], driverFor(paths[0]))
   const before = await sha(paths[0])
   let aborted = false
+  let fetching = false
   t.mock.method(globalThis, 'fetch', (_input: unknown, init?: RequestInit) => new Promise((_, reject) => {
+    fetching = true
     init?.signal?.addEventListener('abort', () => { aborted = true; reject(init.signal!.reason) })
   }))
   const events: RefetchEvent[] = []
   const { job, done } = startRefetchRun(paths, await configWith({}, { libraryPath: library }), e => events.push(e), false)
   await until(() => events.some(e => 'step' in e && e.step === 'resolve'))
-  await tick(50)
+  await until(() => fetching) // the lookup is in flight
   cancelJob(job.id)
   await done
   assert.ok(aborted, 'the request was aborted')

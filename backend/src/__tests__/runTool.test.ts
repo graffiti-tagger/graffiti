@@ -50,13 +50,32 @@ test('kills a tool that runs past the limit and names the tool and file', async 
 })
 
 test('SIGKILLs a tool that ignores SIGTERM', async () => {
-  const marker = join(dir, 'pid')
-  const script = `require('fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); process.on('SIGTERM', () => {}); setTimeout(() => {}, 60000)`
-  const started = Date.now()
-  await assert.rejects(runTool(process.execPath, ['-e', script], { timeoutMs: 300, killGraceMs: 200, logTimeout: false }), ToolTimeoutError)
-  assert.ok(Date.now() - started >= 450, 'waits out the grace period')
+  // A short timeout would race Node's start-up: a SIGTERM that comes before
+  // the handler is in place kills the tool at once, before the grace period.
+  // So the tool says when its handler is ready, and the test then stops it
+  // through the signal, which takes the same SIGTERM-then-SIGKILL path.
+  const ready = join(dir, 'ready')
+  const script = `const fs = require('fs')
+    process.on('SIGTERM', () => {})
+    fs.writeFileSync(${JSON.stringify(ready + '.tmp')}, String(process.pid))
+    fs.renameSync(${JSON.stringify(ready + '.tmp')}, ${JSON.stringify(ready)})
+    setInterval(() => {}, 60000)`
   const { readFile } = await import('node:fs/promises')
-  assert.equal(alive(Number(await readFile(marker, 'utf8'))), false)
+  const { CancelledError } = await import('../cancel.js')
+  const ctrl = new AbortController()
+  const p = runTool(process.execPath, ['-e', script], { timeoutMs: 60_000, killGraceMs: 200, logTimeout: false, signal: ctrl.signal })
+  let pid = 0
+  while (!pid) {
+    pid = Number(await readFile(ready, 'utf8').catch(() => '0'))
+    if (!pid) await new Promise(r => setImmediate(r))
+  }
+  const stopped = Date.now()
+  ctrl.abort()
+  await assert.rejects(p, CancelledError)
+  // SIGTERM is handled, so only SIGKILL ends it, and not before the grace
+  // period (a lower bound only: a busy machine makes it later, never earlier).
+  assert.equal(alive(pid), false)
+  assert.ok(Date.now() - stopped >= 190, 'waits out the grace period')
 })
 
 test('timeoutForFiles grows with file size and ignores missing files', async () => {
