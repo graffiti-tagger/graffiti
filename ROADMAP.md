@@ -20,10 +20,6 @@ Refetch and batch jobs treat a folder as an album. An inbox with many albums' fi
 
 Batch jobs, ReplayGain batches, refetch and fix runs have no cancel endpoint or button. A long run started by mistake has to finish or the container has to restart.
 
-### M4A files with only a track total
-
-The M4A writer in `backend/src/drivers/CliTagDriver.ts` writes `--tracknum` from `tracknumber` and `tracktotal` together. Writing only `tracktotal` (no track number) is dropped.
-
 ## Gaps
 
 ### M4B not supported
