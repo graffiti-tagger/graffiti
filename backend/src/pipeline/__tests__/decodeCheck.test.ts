@@ -71,7 +71,10 @@ test('full decode: silent files and fake 24-bit', async t => {
   const why = await fixturesProblem(); if (why) return t.skip(why)
   const f = (await fixtures())!
   assert.deepEqual(hits(await decodeFacts(f.flacSilent, { ffmpeg: BINS.ffmpeg })), [['silent', 'Digital silence']])
-  assert.deepEqual(hits(await decodeFacts(f.flacPad24, { ffmpeg: BINS.ffmpeg })), [['fake_24bit', 'Stored as 24-bit, but the samples use 16 bits']])
+  // 16-bit audio padded to 24: some ffmpeg builds' noise leaves the lowest bits unused too
+  const pad = hits(await decodeFacts(f.flacPad24, { ffmpeg: BINS.ffmpeg }))
+  assert.deepEqual(pad.map(h => h[0]), ['fake_24bit'])
+  assert.match(pad[0][1]!, /^Stored as 24-bit, but the samples use 1[0-6] bits$/)
   assert.deepEqual(hits(await decodeFacts(f.flac24, { ffmpeg: BINS.ffmpeg })), [])
   // Turned off, they are not checked
   assert.deepEqual(hits(await decodeFacts(f.flacSilent, { ffmpeg: BINS.ffmpeg }), { integrity: { silent: { enabled: false } } }), [])
