@@ -15,6 +15,8 @@ test('the suggested copy is picked to start with; nothing is removed for a set l
   assert.deepEqual(removalPlan(sets, [null, null]), { keep: [], remove: [] })
   // A choice that is not one of the set's copies keeps the set as it is
   assert.deepEqual(removalPlan(sets, ['/elsewhere.flac', null]), { keep: [], remove: [] })
+  // A possible set (no suggestion) starts with nothing picked
+  assert.deepEqual(initialChoices([{ possible: true, suggested: null, copies: [{ path: '/a/1.flac' }, { path: '/b/1.flac' }] }]), [null])
 })
 
 test('the confirmation says where each file goes, and how many', () => {

@@ -13,8 +13,12 @@ export const REASON_TEXT = {
 
 export const reasonsText = reasons => (reasons ?? []).map(r => REASON_TEXT[r] ?? r).join('; ')
 
-/** The default keep choice per set: the suggested copy. Set index → path, or null to leave the set as it is. */
-export const initialChoices = sets => sets.map(s => s.suggested ?? s.copies[0]?.path ?? null)
+/**
+ * The default keep choice per set: the suggested copy. Set index → path, or
+ * null to leave the set as it is. A possible set (copies in different
+ * folders) has no suggestion, so nothing in it is picked.
+ */
+export const initialChoices = sets => sets.map(s => s.suggested ?? null)
 
 /**
  * The request for the choices: the copies to keep (one per set acted on) and

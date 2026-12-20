@@ -24,9 +24,13 @@ test('titles compare without case, accents or punctuation', () => {
 const row = (path: string, title: string | null, tracknumber: string | null, tags: Record<string, unknown> = {}, discnumber: string | null = null) =>
   ({ path, title, tracknumber, discnumber, tags_json: JSON.stringify(tags) })
 
-test('keys: number needs a track number and a title; disc 1 when none; fingerprint from the tags', () => {
-  assert.equal(duplicateKeys(row('/a/1.flac', 'Song', '3/11')).dup_number_key, '1/3/song')
-  assert.equal(duplicateKeys(row('/a/1.flac', 'Song', '3', {}, '2/2')).dup_number_key, '2/3/song')
+test('keys: number needs a track number and a title, and holds the folder; disc 1 when none; fingerprint from the tags', () => {
+  const number = (...a: Parameters<typeof row>) => duplicateKeys(row(...a)).dup_number_key
+  assert.match(number('/a/1.flac', 'Song', '3/11')!, /:1\/3\/song$/)
+  assert.match(number('/a/1.flac', 'Song', '3', {}, '2/2')!, /:2\/3\/song$/)
+  assert.equal(number('/a/1.flac', 'Song', '3'), number('/a/x.mp3', 'song', '03'))
+  // Another folder (another edition, or a disc folder without a disc number): another key
+  assert.notEqual(number('/a/1.flac', 'Song', '3'), number('/b/1.flac', 'Song', '3'))
   assert.equal(duplicateKeys(row('/a/1.flac', 'Song', null)).dup_number_key, null)
   assert.equal(duplicateKeys(row('/a/1.flac', '', '1')).dup_number_key, null)
   assert.equal(duplicateKeys(row('/a/1.flac', 'S', '1')).dup_audio_key, null)
@@ -36,20 +40,27 @@ test('keys: number needs a track number and a title; disc 1 when none; fingerpri
   assert.notEqual(duplicateKeys(row('/b/01 Song.flac', null, null)).dup_name_key, duplicateKeys(row('/a/01 Song.flac', null, null)).dup_name_key)
 })
 
-test('sets: each signal on its own, and copies tied through each other', () => {
+test('sets: tied by number or audio, through each other; the name only adds a reason', () => {
   // Same number and title, different formats
   assert.deepEqual(duplicateSets([row('/a/01.flac', 'Song', '1'), row('/a/x.mp3', 'song', '01'), row('/a/02.flac', 'Other', '2')]),
-    [{ paths: ['/a/01.flac', '/a/x.mp3'], reasons: ['number'] }])
-  // A "(1)" copy with other tags
-  assert.deepEqual(duplicateSets([row('/a/01 Song.flac', 'Song', '1'), row('/a/01 Song (1).flac', 'Song', null)]),
-    [{ paths: ['/a/01 Song.flac', '/a/01 Song (1).flac'], reasons: ['name'] }])
+    [{ paths: ['/a/01.flac', '/a/x.mp3'], reasons: ['number'], possible: false }])
+  // A "(1)" copy with the same tags
+  assert.deepEqual(duplicateSets([row('/a/01 Song.flac', 'Song', '1'), row('/a/01 Song (1).flac', 'Song', '1')]),
+    [{ paths: ['/a/01 Song.flac', '/a/01 Song (1).flac'], reasons: ['number', 'name'], possible: false }])
+  // The name alone ties nothing: "Interlude (1)" and "Interlude (2)" are different songs
+  assert.deepEqual(duplicateSets([row('/a/Interlude (1).flac', 'Interlude (1)', '3'), row('/a/Interlude (2).flac', 'Interlude (2)', '7')]), [])
+  assert.deepEqual(duplicateSets([row('/a/01 Song.flac', 'Song', '1'), row('/a/01 Song (1).flac', 'Song', null)]), [])
   // The same fingerprint
   const fp = { acoustid_fingerprint: 'AQADtE' }
   assert.deepEqual(duplicateSets([row('/a/1.flac', 'A', '1', fp), row('/a/2.flac', 'B', '2', fp)]),
-    [{ paths: ['/a/1.flac', '/a/2.flac'], reasons: ['audio'] }])
+    [{ paths: ['/a/1.flac', '/a/2.flac'], reasons: ['audio'], possible: false }])
+  // Across folders only the fingerprint ties, and the set is only possible
+  assert.deepEqual(duplicateSets([row('/a/1.flac', 'S', '1'), row('/b/1.flac', 'S', '1')]), [])
+  assert.deepEqual(duplicateSets([row('/a/1.flac', 'S', '1', fp), row('/b/1.flac', 'S', '1', fp)]),
+    [{ paths: ['/a/1.flac', '/b/1.flac'], reasons: ['audio'], possible: true }])
   // A-B by number, B-C by fingerprint: one set of three
   const sets = duplicateSets([row('/a/a.flac', 'S', '1'), row('/a/b.flac', 'S', '1', fp), row('/a/c.flac', 'T', '9', fp)])
-  assert.deepEqual(sets, [{ paths: ['/a/a.flac', '/a/b.flac', '/a/c.flac'], reasons: ['number', 'audio'] }])
+  assert.deepEqual(sets, [{ paths: ['/a/a.flac', '/a/b.flac', '/a/c.flac'], reasons: ['number', 'audio'], possible: false }])
   // Different tracks: no set
   assert.deepEqual(duplicateSets([row('/a/1.flac', 'A', '1'), row('/a/2.flac', 'B', '2')]), [])
 })

@@ -85,6 +85,11 @@ function DuplicateSet({ set, index, choice, onChoose }) {
           </tbody>
         </table>
       </div>
+      {set.possible && (
+        <div role="note" style={{ fontSize: 12, color: 'var(--yellow)', marginTop: 6 }}>
+          Possibly not copies: these are in different folders (maybe different editions) and share only the audio fingerprint. Nothing is picked; choose only if you are sure.
+        </div>
+      )}
       {set.tagDiffs.length === 0 && <div style={{ fontSize: 11, color: 'var(--ink-4)', marginTop: 4 }}>The tags are the same on every copy.</div>}
       <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, color: 'var(--ink-3)', marginTop: 8, minHeight: 32, cursor: 'pointer' }}>
         <input type="radio" name={name} checked={choice === null} onChange={() => onChoose(null)} style={{ accentColor: 'var(--cyan)' }} />

@@ -1,6 +1,10 @@
 // The duplicates fix: the copies of each track side by side, and removing
 // the copies the user did not keep. Removing is always the user's choice,
 // confirmed on a list of the files; nothing here runs on its own.
+// Requests to remove copies run one at a time. Each removal is checked
+// against the index and the disk just before it happens: the file is still
+// a copy in a set, and every copy kept in that set is on disk as indexed
+// (same size and mtime). Otherwise nothing is removed for it.
 // - move (the default): to the holding folder (config.duplicatesFolder,
 //   inside the library), under the same relative path. A name already taken
 //   there gets " (2)", " (3)"...: a file in the holding folder is never
@@ -47,11 +51,13 @@ export interface DuplicateCopy {
 
 export interface DuplicateSetDetails {
   reasons: DuplicateReason[]
+  /** The copies are in more than one folder: possibly different editions. No copy is suggested. */
+  possible: boolean
   copies: DuplicateCopy[]
   /** The tags whose values differ between the copies. */
   tagDiffs: string[]
-  /** The copy that looks best (no copy suffix, lossless, higher bitrate, fewer hits). Only a suggestion. */
-  suggested: string
+  /** The copy that looks best (no copy suffix, lossless, higher bitrate, fewer hits). Only a suggestion; null for a possible set. */
+  suggested: string | null
 }
 
 /** Every track of the albums of these tracks (albums as Health groups them). */
@@ -64,10 +70,10 @@ function albumRows(db: Database.Database, paths: string[]): TrackRow[][] {
 }
 
 /** The sets of copies among the albums of these tracks, as rows. */
-export function duplicateRowSets(db: Database.Database, paths: string[]): Array<{ reasons: DuplicateReason[]; rows: TrackRow[] }> {
+export function duplicateRowSets(db: Database.Database, paths: string[]): Array<{ reasons: DuplicateReason[]; possible: boolean; rows: TrackRow[] }> {
   return albumRows(db, paths).flatMap(rows => {
     const byPath = new Map(rows.map(r => [r.path, r]))
-    return duplicateSets(rows).map(s => ({ reasons: s.reasons, rows: s.paths.map(p => byPath.get(p)!) }))
+    return duplicateSets(rows).map(s => ({ reasons: s.reasons, possible: s.possible, rows: s.paths.map(p => byPath.get(p)!) }))
   })
 }
 
@@ -114,8 +120,8 @@ export async function duplicateDetails(db: Database.Database, paths: string[], c
         tags: Object.fromEntries(tagDiffs.map(k => [k, tagsOf[i][k] ?? null])),
       })
     }
-    const suggested = copies.reduce((best, c) => better(c, best) ? c : best).path
-    out.push({ reasons: set.reasons, copies, tagDiffs, suggested })
+    const suggested = set.possible ? null : copies.reduce((best, c) => better(c, best) ? c : best).path
+    out.push({ reasons: set.reasons, possible: set.possible, copies, tagDiffs, suggested })
   }
   return out
 }
@@ -170,13 +176,61 @@ async function moveToHolding(file: string, root: string, holding: string, db: Da
   throw new Error('No free name in the holding folder')
 }
 
+/** Why a file is not on disk as the index has it (size and mtime), or null. */
+async function changedOnDisk(row: TrackRow): Promise<string | null> {
+  let st
+  try { st = await fs.lstat(row.path) } catch { return `${path.basename(row.path)} is no longer on disk` }
+  if (!st.isFile()) return `${path.basename(row.path)} is not a file`
+  if (st.size !== row.file_size || Math.floor(st.mtimeMs / 1000) !== row.file_mtime) {
+    return `${path.basename(row.path)} changed since it was scanned: rescan the library first`
+  }
+  return null
+}
+
+/**
+ * Why `file` must not be removed now, or null. Checked against the index and
+ * the disk as they are now: the file is a copy in a set, the set keeps a
+ * copy listed in `keep`, and every copy kept is on disk as indexed; the file
+ * itself too, so what the user compared is what goes.
+ */
+async function removalProblem(db: Database.Database, file: string, keep: Set<string>): Promise<string | null> {
+  const set = duplicateRowSets(db, [file]).find(s => s.rows.some(r => r.path === file))
+  if (!set) return `Not a duplicate in the index: ${file}`
+  const kept = set.rows.filter(r => keep.has(r.path))
+  if (!kept.length) return `Pick a copy to keep for ${path.basename(file)}`
+  for (const row of [...kept, set.rows.find(r => r.path === file)!]) {
+    const problem = await changedOnDisk(row)
+    if (problem) return problem
+  }
+  return null
+}
+
+// Resolves run one at a time, so two requests can't each keep the copy the
+// other removes
+let queue: Promise<unknown> = Promise.resolve()
+function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(fn)
+  queue = run.catch(() => {})
+  return run
+}
+
 /**
  * Removes the copies in `remove`. Every file to remove must be a copy in a
- * set of duplicates (worked out again here, from the index), and each set
- * must keep at least one copy that is listed in `keep`: the last copy of a
- * track is never removed.
+ * set of duplicates (worked out again here, from the index), each set must
+ * keep at least one copy listed in `keep`, and the kept copies must be on
+ * disk as indexed: the last copy of a track is never removed. Any problem
+ * before the start refuses the whole request; one found later (the disk
+ * changed meanwhile) leaves that file in place.
  */
-export async function resolveDuplicates(
+export function resolveDuplicates(
+  db: Database.Database,
+  config: Pick<Config, 'libraryPath' | 'duplicatesFolder'>,
+  request: { keep: string[]; remove: string[]; action: ResolveAction },
+): Promise<ResolveResult> {
+  return oneAtATime(() => resolveNow(db, config, request))
+}
+
+async function resolveNow(
   db: Database.Database,
   config: Pick<Config, 'libraryPath' | 'duplicatesFolder'>,
   request: { keep: string[]; remove: string[]; action: ResolveAction },
@@ -184,11 +238,9 @@ export async function resolveDuplicates(
   const remove = [...new Set(request.remove)]
   const keep = new Set(request.keep)
   if (remove.some(p => keep.has(p))) throw new ResolveRefused('A file cannot be both kept and removed')
-  const sets = duplicateRowSets(db, [...remove, ...keep])
   for (const p of remove) {
-    const set = sets.find(s => s.rows.some(r => r.path === p))
-    if (!set) throw new ResolveRefused(`Not a duplicate in the index: ${p}`)
-    if (!set.rows.some(r => keep.has(r.path))) throw new ResolveRefused(`Pick a copy to keep for ${path.basename(p)}`)
+    const problem = await removalProblem(db, p, keep)
+    if (problem) throw new ResolveRefused(problem)
   }
   const root = path.resolve(config.libraryPath)
   const holding = holdingFolder(config)
@@ -197,6 +249,9 @@ export async function resolveDuplicates(
   for (const file of remove) {
     try {
       if (!isWithin(root, path.resolve(file))) throw new Error('Only files in the library can be removed')
+      // Again, just before: an earlier removal or the disk may have changed things
+      const problem = await removalProblem(db, file, keep)
+      if (problem) throw new Error(problem)
       if (request.action === 'delete') {
         await withPathLock(file, () => fs.unlink(file).catch(err => {
           // Already gone: it leaves the index all the same

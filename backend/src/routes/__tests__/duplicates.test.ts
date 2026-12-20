@@ -1,7 +1,7 @@
 // The duplicate tracks check and its fix, on real files in a temp library.
 import { test, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { access, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { libraryRoutes } from '../library.js'
 import { readConfig, writeConfig } from '../../config.js'
@@ -11,6 +11,8 @@ import { rescanFile } from '../../scanner.js'
 import { makeSilentMp3 } from '../../__tests__/helpers.js'
 import { duplicatesFolderProblem } from '../../settingsApi.js'
 import { setupEnv, routeApp, flacFile, canTagFlac } from './routeHelpers.js'
+// @ts-expect-error plain JS from the frontend
+import { initialChoices, removalPlan } from '../../../../src/components/duplicates.js'
 
 const env = await setupEnv('duplicates')
 after(env.cleanup)
@@ -18,7 +20,7 @@ after(env.cleanup)
 const post = (url: string, payload: unknown) => ({ method: 'POST' as const, url, payload: payload as object })
 const albumDir = join(env.library, 'Band', 'Record')
 const holding = join(env.library, '.graffiti-duplicates', 'Band', 'Record')
-const tags = (n: number, title: string) => ({ title, artist: 'Band', albumartist: 'Band', album: 'Record', tracknumber: String(n), date: '2001' })
+const tags = (n: number, title: string, extra: Record<string, string> = {}) => ({ title, artist: 'Band', albumartist: 'Band', album: 'Record', tracknumber: String(n), date: '2001', ...extra })
 const exists = (p: string) => access(p).then(() => true, () => false)
 
 async function mp3File(filePath: string, t: Record<string, string>): Promise<string> {
@@ -175,4 +177,86 @@ test('the holding folder setting: inside the library, starting with a dot', asyn
   for (const bad of ['', 'duplicates', '/tmp/dups', '../.dups', '.dups/../x', 5]) assert.ok(duplicatesFolderProblem(bad), String(bad))
   const config = await readConfig()
   assert.equal(config.duplicatesFolder, '.graffiti-duplicates')
+})
+
+// From the data-safety review of the first version
+
+async function pair() {
+  getDb().prepare('DELETE FROM tracks').run()
+  await rm(env.library, { recursive: true, force: true })
+  const a = await flacFile(join(albumDir, '01 Song.flac'), tags(1, 'Song'))
+  const b = join(albumDir, '01 Song (1).flac')
+  await copyFile(a, b)
+  await rescanFile(b, driverFor(b))
+  return { a, b }
+}
+const resolveBody = (keep: string, remove: string) => post('/api/library/duplicates/resolve', { keep: [keep], remove: [remove], action: 'delete', confirmed: true })
+
+test('two opposite resolves at once (keep A remove B, keep B remove A) leave a copy', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  const { a, b } = await pair()
+  const [r1, r2] = await Promise.all([app.inject(resolveBody(a, b)), app.inject(resolveBody(b, a))])
+  const left = [await exists(a), await exists(b)].filter(Boolean).length
+  assert.equal(left, 1, `${r1.statusCode} ${r1.body} / ${r2.statusCode} ${r2.body}`)
+  assert.deepEqual([r1.statusCode, r2.statusCode].sort(), [200, 400])
+})
+
+test('the kept copy must be on disk as indexed: missing or changed, nothing is removed', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  let { a, b } = await pair()
+  await unlink(a)
+  const gone = await app.inject(resolveBody(a, b))
+  assert.equal(gone.statusCode, 400, gone.body)
+  assert.ok(await exists(b))
+  ;({ a, b } = await pair())
+  await utimes(a, new Date(), new Date(Date.now() + 120_000))
+  const changed = await app.inject(resolveBody(a, b))
+  assert.equal(changed.statusCode, 400, changed.body)
+  assert.ok(await exists(b))
+})
+
+test('two editions in separate folders with the same album artist and title are not copies', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  getDb().prepare('DELETE FROM tracks').run()
+  await rm(env.library, { recursive: true, force: true })
+  const ed1 = [1, 2, 3].map(n => join(env.library, 'Band', 'Record (2001)', `0${n} T${n}.flac`))
+  const ed2 = [1, 2, 3].map(n => join(env.library, 'Band', 'Record (2015 Remaster)', `0${n} T${n}.flac`))
+  for (const [i, p] of ed1.entries()) await flacFile(p, tags(i + 1, `T${i + 1}`))
+  for (const [i, p] of ed2.entries()) await flacFile(p, tags(i + 1, `T${i + 1}`, { date: '2015' }))
+  const { sets } = (await app.inject(post('/api/library/duplicates', { paths: [ed1[0]] }))).json()
+  assert.deepEqual(removalPlan(sets, initialChoices(sets)).remove, [])
+  assert.deepEqual(sets, [])
+})
+
+test('the same fingerprint across folders is flagged as possible, with nothing picked', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  getDb().prepare('DELETE FROM tracks').run()
+  await rm(env.library, { recursive: true, force: true })
+  const fp = { acoustid_fingerprint: 'AQADtEmUaEkSRZEGAAAAAAAAAAAAAAAA' }
+  const x = await flacFile(join(env.library, 'Band', 'Record (2001)', '01 T.flac'), tags(1, 'T', fp))
+  await flacFile(join(env.library, 'Band', 'Record (2015)', '01 T.flac'), tags(1, 'T', fp))
+  const { sets } = (await app.inject(post('/api/library/duplicates', { paths: [x] }))).json()
+  assert.equal(sets.length, 1)
+  assert.equal(sets[0].suggested, null)
+  assert.deepEqual(removalPlan(sets, initialChoices(sets)).remove, [])
+})
+
+test('different songs are not copies: "Interlude (1)" / "Interlude (2)", and disc folders without a disc number', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  getDb().prepare('DELETE FROM tracks').run()
+  await rm(env.library, { recursive: true, force: true })
+  const i1 = await flacFile(join(albumDir, 'Interlude (1).flac'), tags(3, 'Interlude (1)'))
+  await flacFile(join(albumDir, 'Interlude (2).flac'), tags(7, 'Interlude (2)'))
+  const d1 = await flacFile(join(albumDir, 'CD1', '01 Intro.flac'), tags(1, 'Intro'))
+  await flacFile(join(albumDir, 'CD2', '01 Intro.flac'), tags(1, 'Intro'))
+  const { sets } = (await app.inject(post('/api/library/duplicates', { paths: [i1, d1] }))).json()
+  assert.deepEqual(sets, [])
+  assert.deepEqual(removalPlan(sets, initialChoices(sets)).remove, [])
+  const albums = (await app.inject({ url: '/api/library/albums?unhealthy=1' })).json().albums
+  assert.equal(albums.some((x: { issues: Array<{ key: string }> }) => x.issues.some(i => i.key === 'duplicate_tracks')), false)
 })
