@@ -88,7 +88,8 @@
 .grid-table td.edit { cursor: text; }
 .grid-table td.pending { color: var(--pink); font-weight: 600; background: color-mix(in oklch, var(--pink) 10%, var(--bg-0)); }
 .grid-table td:focus { outline: 2px solid var(--cyan); outline-offset: -2px; }
-.grid-table td.editing { padding: 0; overflow: visible; position: relative; }
+.grid-table td.editing { padding: 0; overflow: visible; position: relative; z-index: 5; }
+.grid-table td.editing.pin2 { position: sticky; }
 .grid-table .blank { color: var(--ink-4); }
 /* Phone: Title stays in view while the table scrolls sideways */
 .grid-table .pin { position: sticky; left: 0; z-index: 2; }
@@ -119,7 +120,8 @@
 @media (max-width: 767px) {
   .grid-head { padding: 12px 14px 8px; }
   .grid-head h1 { font-size: 18px; }
-  .grid-head-tools { margin-left: auto; }
+  .grid-head-tools { display: contents; }
+  .grid-head-tools > .btn { margin-left: auto; }
   .grid-search { width: 100%; order: 3; flex-basis: 100%; }
   .grid-filters { padding: 0 14px 10px; flex-wrap: nowrap; overflow-x: auto; }
   .grid-bar { padding: 8px 12px; }

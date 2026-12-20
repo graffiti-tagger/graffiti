@@ -105,7 +105,7 @@ export default function GridTable({
       </colgroup>
       <thead>
         <tr>
-          <th className={pinTitle ? 'pin' : ''} style={{ textAlign: 'center', padding: 0 }}>
+          <th className={pinTitle ? 'pin' : ''} style={{ textAlign: 'center', padding: 0, width: CHECKBOX_COL_W, minWidth: CHECKBOX_COL_W }}>
             <label className="cell-hit">
               <input
                 type="checkbox"
@@ -140,7 +140,7 @@ export default function GridTable({
           const isSelected = selected.has(r.id)
           return (
             <tr key={r.id} aria-selected={isSelected}>
-              <td className={pinTitle ? 'pin' : ''} style={{ textAlign: 'center', padding: 0 }}>
+              <td className={pinTitle ? 'pin' : ''} style={{ textAlign: 'center', padding: 0, width: CHECKBOX_COL_W, minWidth: CHECKBOX_COL_W }}>
                 <label className="cell-hit">
                   <input
                     type="checkbox"

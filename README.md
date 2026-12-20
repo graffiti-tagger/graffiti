@@ -214,6 +214,10 @@ curl -X POST -H 'Content-Type: application/json' \
 
 ```bash
 curl http://localhost:3001/api/library/tracks              # every indexed track
+# Grid filters: where is a JSON list of {key, op, value}; op is contains, is, isNot,
+# startsWith, empty, notEmpty, differs (within the album folder) or unhealthy
+curl -G http://localhost:3001/api/library/tracks --data-urlencode 'where=[{"key":"genre","op":"empty"}]' --data-urlencode 'search=saltwater'
+curl "http://localhost:3001/api/library/values?key=albumartist&q=ark"   # a tag's values with track counts
 curl http://localhost:3001/api/library/tree                # artist → album → tracks
 curl "http://localhost:3001/api/tags?path=/music/A/B/01.flac"
 curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \

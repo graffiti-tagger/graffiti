@@ -6,7 +6,7 @@ import { useId3GenresVersion } from '../data/id3genres.js'
 import { useIsMobile } from '../hooks/useBreakpoint.js'
 import FixDialog from '../components/FixDialog.jsx'
 import { toast } from '../components/Toast.jsx'
-import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
+import { getJSON, errorMessage } from '../lib/api.js'
 import { gridColumns, defaultGridColumns, columnPickerSections, loadVisible, saveVisible, pinTitle } from './gridColumns.js'
 import { addFilter, removeFilter, loadFilters, saveFilters, filtersFromSearch } from './grid/filters.js'
 import { splitChanges, bulkChanges, mergePending, pendingValue, writesByTrack, reviewRows } from './grid/edits.js'
@@ -169,17 +169,6 @@ const LibraryGrid = ({ onAddMusic }) => {
     }
   }
 
-  const [rgRunning, setRgRunning] = React.useState(false)
-  const replayGain = async () => {
-    setRgRunning(true)
-    try {
-      const paths = tracks.filter(t => selected.has(t.id)).map(t => t.path).filter(Boolean)
-      await sendJSON('/api/library/replaygain', 'POST', { paths })
-      toast(`ReplayGain written for ${plural(paths.length, 'track')}`)
-      grid.reload()
-    } catch (e) { toast(errorMessage(e), { tone: 'error' }) } finally { setRgRunning(false) }
-  }
-
   // Health cell: fix the whole album, which may run past the loaded rows or be partly filtered out.
   const [fixState, setFixState] = React.useState(null)
   const openFix = async r => {
@@ -221,6 +210,7 @@ const LibraryGrid = ({ onAddMusic }) => {
 
   return (
     <div className="grid-view">
+      {/* Changes waiting for review show in the top bar (Commit), on phones too */}
       <TopNav active="grid" pendingCount={pending.length} onCommit={() => setReviewOpen(true)} onAddMusic={onAddMusic} />
 
       <div className="grid-head" style={{ position: 'relative' }}>
@@ -304,19 +294,8 @@ const LibraryGrid = ({ onAddMusic }) => {
           columns={available}
           onApply={applyBulk}
           onClear={() => setSelected(new Set())}
-          onReplayGain={replayGain}
-          rgRunning={rgRunning}
           isMobile={isMobile}
         />
-      )}
-      {pending.length > 0 && (
-        <div className="grid-bar" role="region" aria-label="Changes waiting for review" style={{ borderTopColor: 'var(--pink)' }}>
-          <span style={{ color: 'var(--pink)', fontWeight: 700 }}>{plural(pending.length, 'change')} to review</span>
-          <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>They replace values already in the files.</span>
-          <span className="spacer" />
-          <button type="button" className="btn" onClick={() => setPending([])}>Discard</button>
-          <button type="button" className="btn primary" onClick={() => setReviewOpen(true)}>Review &amp; save</button>
-        </div>
       )}
 
       <StatusBar
