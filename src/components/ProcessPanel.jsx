@@ -3,6 +3,11 @@ import { toast } from './Toast.jsx'
 import { fingerprintReleases, rankReleaseCandidates } from './releaseCandidates.js'
 import { promoteOutcome } from './promoteOutcome.js'
 import { sendJSON, errorMessage } from '../lib/api.js'
+import {
+  PIPELINE_STEPS, blankFileStatus, applyProcessEvent, failFile, fileOutcome, statusBadge, summarizeOutcomes, stepText,
+} from './processStatus.js'
+
+export { PIPELINE_STEPS, blankFileStatus }
 
 // ─── SSE stream reader ────────────────────────────────────────────────────────
 
@@ -27,40 +32,13 @@ export async function* readSSEStream(response) {
 
 // ─── Pipeline constants ───────────────────────────────────────────────────────
 
-export const PIPELINE_STEPS = [
-  { id: 'integrity',   label: 'File integrity'  },
-  { id: 'audio',       label: 'Audio stream'    },
-  { id: 'fingerprint', label: 'Fingerprint'     },
-  { id: 'acoustid',    label: 'AcoustID'        },
-  { id: 'duplicate',   label: 'Duplicate check' },
-  { id: 'musicbrainz', label: 'MusicBrainz'     },
-  { id: 'tags',        label: 'Tag quality'     },
-  { id: 'art',         label: 'Cover art'       },
-]
-
-const PHASE_COLOR = {
-  idle: 'var(--ink-4)', running: 'var(--cyan)',
-  'needs-review': 'var(--yellow)', done: 'var(--green)',
-  tagged: 'var(--green)', 'rg-done': 'var(--cyan)',
-  promoted: 'var(--ink-4)', error: 'var(--pink)',
-}
-const PHASE_LABEL = {
-  idle: 'IDLE', running: '…', 'needs-review': 'REVIEW',
-  done: 'DONE', tagged: 'TAGGED', 'rg-done': 'RG DONE',
-  promoted: 'DONE', error: 'ERROR',
+const TONE_COLOR = {
+  idle: 'var(--ink-4)', running: 'var(--cyan)', ok: 'var(--green)', warn: 'var(--yellow)', error: 'var(--pink)',
 }
 const STEP_ICON  = { pending: '·', running: '↻', ok: '✓', warn: '!', error: '✕', skipped: '—' }
 const STEP_COLOR = {
   pending: 'var(--ink-4)', running: 'var(--cyan)',
   ok: 'var(--green)', warn: 'var(--yellow)', error: 'var(--pink)', skipped: 'var(--ink-4)',
-}
-
-export function blankFileStatus() {
-  return {
-    phase: 'idle',
-    steps: Object.fromEntries(PIPELINE_STEPS.map(s => [s.id, { status: 'pending', message: null }])),
-    result: null,
-  }
 }
 
 // Returns 0-100 health based on mandatory tag presence (mirrors backend computeHealth).
@@ -105,33 +83,52 @@ export function groupByAlbum(paths) {
 
 // ─── FileStatusRow ────────────────────────────────────────────────────────────
 
+// The raw text behind a short message (tool output, HTTP error), on request.
+const Details = ({ label = 'details', text }) => (
+  <details style={{ fontSize: 10, margin: '1px 0 3px' }}>
+    <summary style={{ cursor: 'pointer', color: 'var(--ink-4)' }}>{label}</summary>
+    <pre style={{
+      margin: '3px 0 0', padding: '6px 8px', background: 'var(--bg-2)', color: 'var(--ink-3)',
+      fontFamily: 'var(--f-mono)', fontSize: 10, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 180, overflow: 'auto',
+    }}>{text}</pre>
+  </details>
+)
+
 const FileStatusRow = ({ path: filePath, status: fs }) => {
   const filename = filePath.split('/').pop()
-  const phaseColor = PHASE_COLOR[fs.phase] ?? 'var(--ink-4)'
+  const outcome = fileOutcome(fs)
+  const badge = statusBadge(fs)
   const activeSteps = PIPELINE_STEPS.filter(s => fs.steps[s.id].status !== 'pending')
-  const health = computeTagHealth(fs.result) ?? computePipelineHealth(fs.steps)
+  const stepDetails = activeSteps.map(step => ({ step, ...stepText(fs.steps[step.id]) })).filter(s => s.detail)
+  // A health score means nothing for a file that failed
+  const health = outcome === 'failed' ? null : computeTagHealth(fs.result) ?? computePipelineHealth(fs.steps)
   const hColor = health != null ? healthColor(health) : 'var(--ink-4)'
   const isActive = fs.phase !== 'idle' && fs.phase !== 'promoted'
 
   return (
     <div style={{ padding: '8px 16px 8px 28px', borderBottom: '1px solid var(--line-soft)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: activeSteps.length ? 5 : 0 }}>
-        <span style={{ fontSize: 11, fontFamily: 'var(--f-mono)', color: 'var(--ink-3)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <span style={{ fontSize: 11, fontFamily: 'var(--f-mono)', color: 'var(--ink-3)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {filename}
         </span>
-        {health != null ? (
-          <span style={{ fontSize: 13, fontWeight: 700, fontFamily: 'var(--f-mono)', color: hColor, flex: '0 0 auto', transition: 'color 0.4s ease', minWidth: 38, textAlign: 'right' }}>
+        {health != null && (
+          <span title="Tag health" style={{ fontSize: 13, fontWeight: 700, fontFamily: 'var(--f-mono)', color: hColor, flex: '0 0 auto', transition: 'color 0.4s ease', minWidth: 38, textAlign: 'right' }}>
             {health}%
           </span>
-        ) : (
-          <span style={{ fontSize: 10, color: phaseColor, fontWeight: 700, letterSpacing: '0.06em', flex: '0 0 auto' }}>
-            {PHASE_LABEL[fs.phase] ?? fs.phase.toUpperCase()}
-          </span>
         )}
+        <span data-testid="file-status" style={{ fontSize: 10, color: TONE_COLOR[badge.tone], fontWeight: 700, letterSpacing: '0.06em', flex: '0 0 auto' }}>
+          {badge.label}
+        </span>
       </div>
       {fs.error && (
-        <div style={{ fontSize: 10, fontFamily: 'var(--f-mono)', color: 'var(--pink)', margin: '2px 0 4px', wordBreak: 'break-word' }}>
+        <div style={{ fontSize: 11, color: 'var(--pink)', margin: '2px 0 4px', wordBreak: 'break-word' }}>
           {fs.error}
+          {fs.errorDetail && <Details text={fs.errorDetail} />}
+        </div>
+      )}
+      {outcome === 'review' && fs.reason && (
+        <div style={{ fontSize: 11, color: 'var(--yellow)', margin: '2px 0 4px', wordBreak: 'break-word' }}>
+          Needs review: {fs.reason}
         </div>
       )}
       {fs.note && (
@@ -143,15 +140,16 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px', marginBottom: isActive ? 6 : 0 }}>
           {activeSteps.map(step => {
             const s = fs.steps[step.id]
+            const { message } = stepText(s)
             return (
-              <span key={step.id} style={{ fontSize: 10, display: 'flex', alignItems: 'baseline', gap: 3 }}>
+              <span key={step.id} style={{ fontSize: 10, display: 'flex', alignItems: 'baseline', gap: 3, minWidth: 0 }}>
                 <span style={{ color: STEP_COLOR[s.status] ?? 'var(--ink-4)', fontWeight: 700 }}>
                   {STEP_ICON[s.status] ?? '·'}
                 </span>
                 <span style={{ color: 'var(--ink-4)' }}>{step.label}</span>
-                {s.message && (
-                  <span style={{ color: s.status === 'error' ? 'var(--pink)' : s.status === 'warn' ? 'var(--yellow)' : 'var(--ink-4)' }}>
-                    {s.message}
+                {message && (
+                  <span style={{ color: s.status === 'error' ? 'var(--pink)' : s.status === 'warn' ? 'var(--yellow)' : 'var(--ink-4)', wordBreak: 'break-word' }}>
+                    {message}
                   </span>
                 )}
               </span>
@@ -159,6 +157,10 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
           })}
         </div>
       )}
+      {stepDetails.map(({ step, detail }) => (
+        // The file-level error already shows this detail
+        detail === fs.errorDetail ? null : <Details key={step.id} label={`${step.label}: details`} text={detail} />
+      ))}
       {isActive && health != null && (
         <div style={{ height: 3, background: 'var(--bg-3)', overflow: 'hidden' }}>
           <div style={{
@@ -717,14 +719,15 @@ const ProcessPanel = ({
   const patchFile = (filePath, patch) =>
     setFileStatuses(prev => ({ ...prev, [filePath]: { ...prev[filePath], ...patch } }))
 
-  const patchStep = (filePath, stepId, stepPatch) =>
-    setFileStatuses(prev => ({
-      ...prev,
-      [filePath]: {
-        ...prev[filePath],
-        steps: { ...prev[filePath].steps, [stepId]: { ...prev[filePath].steps[stepId], ...stepPatch } },
-      },
-    }))
+  const applyEvent = event =>
+    setFileStatuses(prev => prev[event.path] ? { ...prev, [event.path]: applyProcessEvent(prev[event.path], event) } : prev)
+
+  const failFiles = (paths, error) =>
+    setFileStatuses(prev => {
+      const next = { ...prev }
+      for (const p of paths) if (next[p]) next[p] = failFile(next[p], error)
+      return next
+    })
 
   const startProcessing = React.useCallback(async (paths) => {
     if (processing || paths.length === 0) return
@@ -742,24 +745,30 @@ const ProcessPanel = ({
       })
       if (!res.ok || !res.body) {
         const d = await res.json().catch(() => ({}))
-        toast(`Processing failed: ${d.error ?? `Request failed (${res.status})`}`, { tone: 'error' })
-        for (const p of paths) patchFile(p, { phase: 'error' })
+        const error = d.error ?? `Request failed (${res.status})`
+        toast(`Processing failed: ${error}`, { tone: 'error' })
+        failFiles(paths, `Not processed: ${error}`)
         return
       }
       for await (const event of readSSEStream(res)) {
-        if (event.step) patchStep(event.path, event.step, { status: event.status, message: event.message ?? null })
-        if (event.phase) patchFile(event.path, { phase: event.phase, result: event.result ?? null })
+        // An error for the whole run comes with no path
+        if (!event.path && event.phase === 'error') {
+          toast(`Processing stopped: ${event.error ?? 'unknown error'}`, { tone: 'error' })
+          continue
+        }
+        applyEvent(event)
       }
     } catch (e) {
       toast(`Processing stopped: ${errorMessage(e)}`, { tone: 'error' })
+    } finally {
+      // Anything the stream left unfinished did not complete
       setFileStatuses(prev => {
         const next = { ...prev }
         for (const p of paths) {
-          if (next[p]?.phase === 'running') next[p] = { ...next[p], phase: 'error' }
+          if (next[p]?.phase === 'running') next[p] = failFile(next[p], 'Processing stopped before this file finished')
         }
         return next
       })
-    } finally {
       setProcessing(false)
     }
   }, [processing, endpoint])
@@ -816,7 +825,11 @@ const ProcessPanel = ({
       const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
       // Files promote could not move stay in the inbox, marked with the reason
       const { promoted, failed, message, leftBehind, notice } = promoteOutcome(res.ok, data, rgPaths)
-      for (const f of failed) patchFile(f.path, { phase: 'error', error: f.error })
+      setFileStatuses(prev => {
+        const next = { ...prev }
+        for (const f of failed) if (next[f.path]) next[f.path] = failFile(next[f.path], f.error)
+        return next
+      })
       for (const p of promoted) patchFile(p, { phase: 'promoted' })
       // In the library, but the original is still in the inbox: say so, as an FYI
       for (const w of leftBehind) patchFile(w.path, { note: w.warning })
@@ -833,6 +846,7 @@ const ProcessPanel = ({
   }
 
   const albumGroups = React.useMemo(() => groupByAlbum([...selected]), [selected])
+  const summary = summarizeOutcomes([...selected].map(p => fileStatuses[p] ?? blankFileStatus()))
 
   // Auto-run ReplayGain when all tracks in a group are tagged and autoStart is on
   React.useEffect(() => {
@@ -883,8 +897,14 @@ const ProcessPanel = ({
         <span style={{ fontFamily: 'var(--f-display)', fontSize: 12, letterSpacing: '0.04em', color: 'var(--ink-3)' }}>
           {mode === 'fix' ? 'FIX' : 'PROCESS'}
         </span>
-        <span style={{ fontSize: 12, color: 'var(--ink-4)' }}>{selected.size} file{selected.size !== 1 ? 's' : ''} · {albumGroups.length} album{albumGroups.length !== 1 ? 's' : ''}</span>
-        <span style={{ flex: 1 }} />
+        <span style={{ fontSize: 12, color: 'var(--ink-4)', whiteSpace: 'nowrap' }}>{selected.size} file{selected.size !== 1 ? 's' : ''} · {albumGroups.length} album{albumGroups.length !== 1 ? 's' : ''}</span>
+        <span data-testid="process-summary" style={{ flex: 1, minWidth: 0, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' }}>
+          {summary.text && (
+            <span title={summary.text} style={{ color: summary.failed ? 'var(--pink)' : summary.review ? 'var(--yellow)' : summary.running ? 'var(--ink-3)' : 'var(--green)' }}>
+              {summary.text}
+            </span>
+          )}
+        </span>
         {!processing && [...selected].some(p => (fileStatuses[p]?.phase ?? 'idle') === 'idle') && (
           <button
             className="btn primary sm"
@@ -899,7 +919,9 @@ const ProcessPanel = ({
           const phases = group.paths.map(p => fileStatuses[p]?.phase ?? 'idle')
           const allIdle     = phases.every(p => p === 'idle')
           const anyRunning  = phases.some(p => p === 'running')
-          const anyReview   = phases.some(p => p === 'needs-review')
+          const outcomes    = group.paths.map(p => fileOutcome(fileStatuses[p]))
+          const anyReview   = outcomes.includes('review')
+          const failedCount = outcomes.filter(o => o === 'failed').length
           const allFinished = phases.every(p => ['done', 'tagged', 'rg-done', 'promoted', 'error'].includes(p))
           const canReview   = !anyRunning && phases.some(p => ['needs-review', 'done'].includes(p))
           const allTagged   = phases.every(p => ['tagged', 'rg-done', 'done'].includes(p)) && allFinished
@@ -915,6 +937,7 @@ const ProcessPanel = ({
                   {/^gt-inbox-/.test(group.name) ? '' : group.name}
                 </span>
                 <span style={{ fontSize: 10, color: 'var(--ink-4)' }}>{group.paths.length} tracks</span>
+                {failedCount > 0 && <span style={{ fontSize: 10, color: 'var(--pink)', fontWeight: 700 }}>{failedCount} FAILED</span>}
                 {anyReview && <span style={{ fontSize: 10, color: 'var(--yellow)', fontWeight: 700 }}>REVIEW NEEDED</span>}
               </div>
               {!allIdle && group.paths.map(p => (
