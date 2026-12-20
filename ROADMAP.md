@@ -58,7 +58,7 @@ The inbox used to accept `.wav`, `.aiff` and `.aac`, but no tag driver can read 
 
 ### Custom tag mappings per format
 
-The tag schema stored a native key per format (`nativeKey`), whether a tag can hold several values (`multi`) and whether it is standard in that format (`standard`), but no driver used them: the mapping is hard-coded in `backend/src/drivers/CliTagDriver.ts` and `backend/src/tagKeys.ts`. A finished version would let the drivers read and write tags through the schema, so a custom tag added in Settings is written to the right frame or atom in every format. The database still has the `multi_json`, `standard_json` and `native_json` columns. Custom tag groups (`PUT`/`DELETE /api/tags/schema/groups`) and deleting vocabulary values were API-only and were removed with it; they belong in the same Settings work.
+The tag schema stored a native key per format (`nativeKey`), whether a tag can hold several values (`multi`) and whether it is standard in that format (`standard`), but no driver used them: the mapping is the built-in key table in `backend/src/drivers/standardTags.ts` (and `backend/src/tagKeys.ts`). Each driver is given its format's table when it is created, so a finished version can build the tables from the schema instead and let the drivers read and write tags through it, so a custom tag added in Settings is written to the right frame or atom in every format. The database still has the `multi_json`, `standard_json` and `native_json` columns. Custom tag groups (`PUT`/`DELETE /api/tags/schema/groups`) and deleting vocabulary values were API-only and were removed with it; they belong in the same Settings work.
 
 ### Cover-art detection for OGG and M4A
 

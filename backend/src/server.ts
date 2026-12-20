@@ -13,8 +13,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 import { readConfig, writeConfig, configReadError, Config } from './config.js'
 import { getVersion } from './version.js'
 import { matchFilesToTracks, type FileTrackInfo } from './pipeline/trackMatch.js'
-import { initDrivers, driverFor } from './drivers/index.js'
-import { CliTagDriver } from './drivers/CliTagDriver.js'
+import { initDrivers, driverFor, TagDrivers } from './drivers/index.js'
+import { updateTags } from './tagWriter.js'
+import { defaultLabel } from './tagNames.js'
 import { getDb, getAllTracks, getLibraryTree, getTagsJsonByPaths, getUnhealthyAlbums, trackToApiRow, getTagPrefs, upsertTagPrefs, deleteTagPrefs, insertPendingSubmissions, getPendingSubmissions, hasPathInQueue, resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions, getTrackByPath, getTagSchema, blockedReadOnlyKeys, TagSchemaError, upsertTagDefinition, deleteTagDefinition, upsertTagVocabularyValue } from './db.js'
 import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
@@ -491,11 +492,9 @@ async function start() {
         return reply.code(400).send({ error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') })
       }
       try {
-        const driver = driverFor(filePath)
         // The driver writes each key under its standard name for the format
-        await driver.writeTags(filePath, req.body)
-        log.info('tags', 'Tags written', { path: filePath, details: { keys: Object.keys(req.body) } })
-        await rescanFile(filePath, driver)
+        await updateTags(filePath, req.body ?? {}, { source: 'tags', reason: 'Tags written' })
+        await rescanFile(filePath, driverFor(filePath))
       } catch (err) {
         throw HttpError.wrap(err, 'tags', { message: 'Tags not written', path: filePath })
       }
@@ -597,16 +596,10 @@ async function start() {
     const blocked = blockedReadOnlyKeys(getDb(), Object.keys(tags ?? {}))
     if (blocked.length) { reply.code(400); return { error: 'read-only tag(s) cannot be modified: ' + blocked.join(', ') } }
     try {
-      const driver = driverFor(filePath)
-      // Read existing tags and merge — only overwrite keys that have a non-empty value
-      // so we don't wipe genre, replaygain, comments, etc.
-      const existing = await driver.readTags(filePath).catch(() => ({}))
-      const merged: Record<string, string> = { ...existing as Record<string, string> }
-      for (const [k, v] of Object.entries(tags)) {
-        if (v !== '' && v !== null && v !== undefined) merged[k] = v
-      }
-      await driver.writeTags(filePath, merged)
-      log.info('tags', 'Tags written', { path: filePath, details: { keys: Object.keys(tags).filter(k => tags[k] !== '' && tags[k] != null) } })
+      // Only keys with a value are written, so an empty field in the
+      // dialog doesn't remove a tag the file has
+      const changes = Object.fromEntries(Object.entries(tags).filter(([, v]) => v !== '' && v !== null && v !== undefined))
+      await updateTags(filePath, changes, { source: 'tags', reason: 'Tags written' })
       return { ok: true }
     } catch (err: unknown) {
       throw HttpError.wrap(err, 'tags', { message: 'Tags not written', path: filePath })
@@ -736,13 +729,10 @@ async function start() {
         for (const [mbid, acoustidId] of existing) {
           const filePath = mbidToPath.get(mbid)!
           try {
-            const driver = driverFor(filePath)
-            const tags = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
-            await driver.writeTags(filePath, { ...(tags as Record<string, string>), acoustid_id: acoustidId })
-            await rescanFile(filePath, driver)
+            await updateTags(filePath, { acoustid_id: acoustidId }, { source: 'acoustid', reason: 'AcoustID ID written' })
+            await rescanFile(filePath, driverFor(filePath))
             acoustidTagsWritten++
             pendingPaths.delete(filePath)
-            log.info('acoustid', 'AcoustID ID written', { path: filePath, details: { acoustidId } })
           } catch (err) {
             log.warn('acoustid', `Could not write the AcoustID tag: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
           }
@@ -984,12 +974,8 @@ async function start() {
       )
       const prefsMap = getTagPrefs(db, paths)
 
-      const TAG_LABELS: Record<string, string> = {
-        title: 'Title', artist: 'Artist', albumartist: 'Album Artist',
-        album: 'Album', tracknumber: 'Track #', tracktotal: 'Total Tracks',
-        discnumber: 'Disc #', disctotal: 'Total Discs',
-        date: 'Date', label: 'Label', catalognumber: 'Catalog #',
-      }
+      // Each tag's display name, as Settings → Tags shows it
+      const labelOf = new Map(getTagSchema(db).tags.map(t => [t.key, t.label]))
 
       const normalise = (v: unknown): string => {
         if (v == null) return ''
@@ -1041,7 +1027,7 @@ async function start() {
           })
           .map(([key, proposedVal]) => ({
             key,
-            label: TAG_LABELS[key] ?? key,
+            label: labelOf.get(key) ?? defaultLabel(key),
             current: normalise(currentTags[key]),
             proposed: proposedVal,
             preferLocal: pathPrefs.has(key),
@@ -1089,11 +1075,8 @@ async function start() {
     try {
       for (const { path: filePath, tags } of writes ?? []) {
         current = filePath
-        const driver = driverFor(filePath)
-        const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
-        await driver.writeTags(filePath, { ...existing as Record<string, string>, ...tags })
-        log.info('tags', 'MusicBrainz tags written', { path: filePath, details: { keys: Object.keys(tags ?? {}) } })
-        await rescanFile(filePath, driver)
+        await updateTags(filePath, tags ?? {}, { source: 'tags', reason: 'MusicBrainz tags written' })
+        await rescanFile(filePath, driverFor(filePath))
       }
       current = undefined
       const db = getDb()
@@ -1192,7 +1175,7 @@ async function start() {
     if (readError) { reply.code(500); return { error: readError } }
     rebuildStatus = { running: true, result: null }
     reply.code(202).send({ running: true })
-    const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
+    const driver = new TagDrivers(config.bins, { batchFlac: config.batchFlac })
     // rebuildLibrary logs start, finish and failure itself
     rebuildLibrary(config.libraryPath, driver)
       .then(result => { rebuildStatus = { running: false, result } })
@@ -1208,7 +1191,7 @@ async function start() {
     const readError = refuseOnConfigReadError(config, 'Scan')
     if (readError) { reply.code(500); return { error: readError } }
     try {
-      const driver = new CliTagDriver(config.bins, { batchFlac: config.batchFlac })
+      const driver = new TagDrivers(config.bins, { batchFlac: config.batchFlac })
       // scanLibrary logs start, finish and failure itself
       return await scanLibrary(config.libraryPath, driver)
     } catch (err: unknown) {
@@ -1528,11 +1511,8 @@ async function start() {
           if (!row) continue
           if (status.status === 'imported' && status.acoustidId) {
             try {
-              const driver = driverFor(row.path)
-              const tags = await driver.readTags(row.path).catch(() => ({}) as Record<string, string>)
-              await driver.writeTags(row.path, { ...(tags as Record<string, string>), acoustid_id: status.acoustidId })
-              await rescanFile(row.path, driver)
-              log.info('acoustid', 'AcoustID ID written', { path: row.path, details: { acoustidId: status.acoustidId } })
+              await updateTags(row.path, { acoustid_id: status.acoustidId }, { source: 'acoustid', reason: 'AcoustID ID written' })
+              await rescanFile(row.path, driverFor(row.path))
             } catch (err) {
               log.warn('acoustid', `Could not write the AcoustID tag: ${(err as Error).message}`, { path: row.path })
             }

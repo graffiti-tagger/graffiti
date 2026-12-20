@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
 import { runReplayGain } from '../replaygain.js'
-import { CliTagDriver } from '../../drivers/CliTagDriver.js'
+import { TagDrivers } from '../../drivers/index.js'
 
-const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+const driver = new TagDrivers({ metaflac: BINS.metaflac })
 
 let tmpDir: string
 before(async () => { tmpDir = await mkdtemp(join(tmpdir(), 'gt-rg-test-')) })

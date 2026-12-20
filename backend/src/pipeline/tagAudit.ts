@@ -1,5 +1,6 @@
 import type { TagMap } from '../drivers/ITagDriver.js'
 import { driverFor } from '../drivers/index.js'
+import { readTags, updateTags } from '../tagWriter.js'
 import { getAllTracks, getDb, getTrackByPath } from '../db.js'
 import { rescanFile } from '../scanner.js'
 import { errorDetails, log } from '../eventLog.js'
@@ -38,19 +39,17 @@ export async function auditTags(paths?: string[], repair = false): Promise<TagAu
     try {
       if (!row) throw new Error('Track is no longer in the library')
       const expected = parseTags(row.tags_json)
-      const driver = driverFor(path)
-      const actual = await driver.readTags(path)
+      const actual = await readTags(path)
       const differing = differingTags(expected, actual)
       if (repair && differing.length) {
         const changes: TagMap = Object.fromEntries(differing.map(key => [key, expected[key]]))
         if (/\.(mp3|m4a)$/i.test(path) && Object.values(changes).some(v => Array.isArray(v) && v.length > 1)) {
           throw new Error('Multiple values cannot be written safely for this format')
         }
-        await driver.writeTags(path, changes)
-        const remaining = differingTags(expected, await driver.readTags(path))
+        const { after } = await updateTags(path, changes, { source: 'tags', reason: 'Tags repaired from the library database' })
+        const remaining = differingTags(expected, after)
         if (remaining.length) throw new Error(`Tags still differ after writing: ${remaining.join(', ')}`)
-        log.info('tags', 'Tags repaired from the library database', { path, details: { keys: differing } })
-        await rescanFile(path, driver)
+        await rescanFile(path, driverFor(path))
         results.push({ path, differing: [] })
       } else {
         results.push({ path, differing })

@@ -5,28 +5,15 @@
 // and removing the key removes them all. Every other text, URL, comment or
 // lyrics frame is a tag of its own, keyed by the frame (see id3Other), and a
 // TXXX frame is a custom tag. Binary frames are not read.
-import type { TagMap, TagValue } from './ITagDriver.js'
+import { tagValues as values, type TagMap, type TagValue } from './ITagDriver.js'
 import {
-  customName, id3Entries, id3Other, id3OtherKey, id3Spec, isId3TextId, isId3UrlId, isKnownKey,
-  joinPeople, otherNameKey, peoplePairs, type Id3Other, type Id3Spec,
+  customName, id3Other, id3OtherKey, isId3TextId, isId3UrlId,
+  joinPeople, otherNameKey, peoplePairs, sameName, type Id3KeyTable, type Id3Other, type Id3Spec,
 } from './standardTags.js'
 import {
   describedFrame, langFrame, ownerFrame, readDescribed, readLang, readOwner, readText, readUrl,
   textFrame, urlFrame, type Id3Frame, type Id3Tag, type Id3Version,
 } from './id3Tag.js'
-
-const sameName = (a: string | undefined, b: string | undefined) =>
-  a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase()
-
-const values = (value: TagValue | undefined): string[] =>
-  (value === undefined ? [] : Array.isArray(value) ? value : [value]).filter(v => v !== '')
-
-/** Whether two values hold the same non-empty strings, in order. */
-export const sameValues = (a: TagValue | undefined, b: TagValue | undefined): boolean => {
-  const x = values(a)
-  const y = values(b)
-  return x.length === y.length && x.every((v, i) => v === y[i])
-}
 
 /**
  * Values of a text frame (or a TXXX value). ID3v2.4 separates them with NUL;
@@ -100,8 +87,8 @@ function readDate(frames: Id3Frame[], ids: string[], version: Id3Version): strin
 
 // --- Reading ---
 
-/** A file's ID3 frames keyed by Graffiti's keys. */
-export function readId3Tags(frames: Id3Frame[], version: Id3Version): TagMap {
+/** A file's ID3 frames keyed by Graffiti's keys, as the key table places them. */
+export function readId3Tags(frames: Id3Frame[], version: Id3Version, keys: Id3KeyTable): TagMap {
   const tags: TagMap = {}
   const used = new Set<number>()
   const add = (key: string, value: string | string[] | undefined) => {
@@ -112,7 +99,7 @@ export function readId3Tags(frames: Id3Frame[], version: Id3Version): TagMap {
   }
   const take = (match: Match): Readable[] => indexes(frames, match).map(i => { used.add(i); return frames[i] as Readable })
 
-  for (const [key, spec] of id3Entries) {
+  for (const [key, spec] of keys.entries) {
     if (spec.kind === 'date') {
       const ids = dateFrames(frames, version)
       take(f => ids.includes(f.id))
@@ -150,7 +137,7 @@ export function readId3Tags(frames: Id3Frame[], version: Id3Version): TagMap {
     if (f.id === 'TXXX') {
       const { desc, value } = readDescribed('TXXX', f.body)
       const name = desc.toLowerCase()
-      add(isKnownKey(name, 'id3') ? otherNameKey(name) : name, split(value, version))
+      add(keys.isKnown(name) ? otherNameKey(name) : name, split(value, version))
       return
     }
     const other = otherOf(f)
@@ -179,7 +166,7 @@ function otherOf(f: Readable): Id3Other | undefined {
 // --- Writing ---
 
 /** Sets each key's frames in the tag; an empty value removes them all. */
-export function applyId3Tags(tag: Id3Tag, tags: TagMap): void {
+export function applyId3Tags(tag: Id3Tag, tags: TagMap, keys: Id3KeyTable): void {
   const { version } = tag
   let frames = tag.frames
   const first = (value: TagValue | undefined) => Array.isArray(value) ? value[0] : value
@@ -217,7 +204,7 @@ export function applyId3Tags(tag: Id3Tag, tags: TagMap): void {
   const numbers: Partial<Record<'TRCK' | 'TPOS', Array<string | undefined>>> = {}
   const explicitTotal = new Set<string>()
   for (const [key, value] of Object.entries(tags)) {
-    const spec = id3Spec(key)
+    const spec = keys.spec(key)
     if (spec?.kind !== 'number') continue
     const parts = numbers[spec.id] ??= textAt(spec.id).split('/').slice(0, 2)
     if (spec.part === 1) { parts[1] = first(value); explicitTotal.add(spec.id); continue }
@@ -236,7 +223,7 @@ export function applyId3Tags(tag: Id3Tag, tags: TagMap): void {
   const people: Partial<Record<'TIPL' | 'TMCL', Array<[string, string]>>> = {}
   for (const [key, value] of Object.entries(tags)) {
     const vals = values(value)
-    const spec = id3Spec(key)
+    const spec = keys.spec(key)
     if (!spec) {
       const other = id3Other(key)
       if (other) setOther(other, vals)

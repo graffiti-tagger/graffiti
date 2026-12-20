@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { unlink } from 'node:fs/promises'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 
 const execFileP = promisify(execFile)
 
@@ -33,7 +33,7 @@ async function makeSilentFlac(destPath: string): Promise<void> {
   ])
 }
 
-test('CliTagDriver FLAC: UTF-8 special characters survive write → read round trip', async (t) => {
+test('TagDrivers FLAC: UTF-8 special characters survive write → read round trip', async (t) => {
   if (!(await hasBin('metaflac'))) { t.skip('metaflac not available'); return }
   if (!(await hasBin('ffmpeg')))   { t.skip('ffmpeg not available'); return }
 
@@ -42,7 +42,7 @@ test('CliTagDriver FLAC: UTF-8 special characters survive write → read round t
 
   await makeSilentFlac(tmpFile)
 
-  const driver = new CliTagDriver()
+  const driver = new TagDrivers()
   const tagsToWrite = Object.fromEntries(ROUND_TRIP_CASES.map(c => [c.key, c.value]))
 
   await driver.writeTags(tmpFile, tagsToWrite)
@@ -57,7 +57,7 @@ test('CliTagDriver FLAC: UTF-8 special characters survive write → read round t
   }
 })
 
-test('CliTagDriver FLAC: UTF-8 characters are not replaced with # (regression)', async (t) => {
+test('TagDrivers FLAC: UTF-8 characters are not replaced with # (regression)', async (t) => {
   if (!(await hasBin('metaflac'))) { t.skip('metaflac not available'); return }
   if (!(await hasBin('ffmpeg')))   { t.skip('ffmpeg not available'); return }
 
@@ -66,7 +66,7 @@ test('CliTagDriver FLAC: UTF-8 characters are not replaced with # (regression)',
 
   await makeSilentFlac(tmpFile)
 
-  const driver = new CliTagDriver()
+  const driver = new TagDrivers()
   await driver.writeTags(tmpFile, { album: 'Introducción a Los Hipsters' })
   const readBack = await driver.readTags(tmpFile)
 
@@ -80,7 +80,7 @@ test('CliTagDriver FLAC: UTF-8 characters are not replaced with # (regression)',
   )
 })
 
-test('CliTagDriver FLAC: batch readTagsBatch preserves UTF-8', async (t) => {
+test('TagDrivers FLAC: batch readTagsBatch preserves UTF-8', async (t) => {
   if (!(await hasBin('metaflac'))) { t.skip('metaflac not available'); return }
   if (!(await hasBin('ffmpeg')))   { t.skip('ffmpeg not available'); return }
 
@@ -93,7 +93,7 @@ test('CliTagDriver FLAC: batch readTagsBatch preserves UTF-8', async (t) => {
 
   await Promise.all([makeSilentFlac(file1), makeSilentFlac(file2)])
 
-  const driver = new CliTagDriver()
+  const driver = new TagDrivers()
   await driver.writeTags(file1, { album: 'Introducción a Los Hipsters', title: 'Track Uno' })
   await driver.writeTags(file2, { album: 'Sigur Rós - Ágætis byrjun', title: 'Svefn-g-englar' })
 

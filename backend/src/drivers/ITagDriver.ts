@@ -3,6 +3,17 @@ import { errorDetails, log } from '../eventLog.js'
 export type TagValue = string | string[]
 export type TagMap = Record<string, TagValue>
 
+/** A value's non-empty strings, in order. */
+export const tagValues = (value: TagValue | undefined): string[] =>
+  (value === undefined ? [] : Array.isArray(value) ? value : [value]).filter(v => v !== '')
+
+/** Whether two values hold the same non-empty strings, in order. */
+export const sameValues = (a: TagValue | undefined, b: TagValue | undefined): boolean => {
+  const x = tagValues(a)
+  const y = tagValues(b)
+  return x.length === y.length && x.every((v, i) => v === y[i])
+}
+
 export interface FileInfo {
   path: string
   format: 'flac' | 'mp3' | 'ogg' | 'm4a' | 'unknown'

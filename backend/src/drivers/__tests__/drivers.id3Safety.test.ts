@@ -9,11 +9,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { BINS, execFileP, hasBin } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 import { parseId3 } from '../id3Tag.js'
 import { addEmbeddedArt, removeEmbeddedArt } from '../../art.js'
 
-const driver = new CliTagDriver({})
+const driver = new TagDrivers({})
 
 let dir: string
 let AUDIO: Buffer

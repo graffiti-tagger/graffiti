@@ -4,8 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../../drivers/CliTagDriver.js'
-import { initDrivers } from '../../drivers/index.js'
+import { TagDrivers, initDrivers } from '../../drivers/index.js'
 import { getDb } from '../../db.js'
 import { queryEvents } from '../../eventLog.js'
 import { removeIgnoredTags } from '../removeIgnoredTags.js'
@@ -18,7 +17,7 @@ after(() => getDb().close())
 test('ignored tags are removed from the files, not set to empty, and the run is in the event log', async t => {
   if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('metaflac and ffmpeg required')
   initDrivers({ metaflac: BINS.metaflac })
-  const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+  const driver = new TagDrivers({ metaflac: BINS.metaflac })
   const a = join(dir, 'a.flac')
   const b = join(dir, 'b.flac')
   const broken = join(dir, 'broken.flac')
@@ -52,7 +51,7 @@ test('ignored tags are removed from the files, not set to empty, and the run is 
 test('an ignored tag under another name is removed, and the standard field stays', async t => {
   if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('metaflac and ffmpeg required')
   initDrivers({ metaflac: BINS.metaflac })
-  const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+  const driver = new TagDrivers({ metaflac: BINS.metaflac })
   const f = join(dir, 'both.flac')
   await makeSilentFlac(f)
   await driver.writeTags(f, { musicbrainz_recordingid: 'new', 'name:musicbrainz_recordingid': 'old' })

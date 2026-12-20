@@ -40,8 +40,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile, access, lstat, rename, symlink
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../../drivers/CliTagDriver.js'
-import { initDrivers } from '../../drivers/index.js'
+import { TagDrivers, initDrivers } from '../../drivers/index.js'
 import { getDb } from '../../db.js'
 import { promoteFiles } from '../promote.js'
 
@@ -64,7 +63,7 @@ async function promoteFixture(t: import('node:test').TestContext) {
     pathTemplate: '%artist%/%title%.%extension%', lowercaseExtension: true, padTrackNumber: true,
   }
   initDrivers({ metaflac: BINS.metaflac })
-  const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+  const driver = new TagDrivers({ metaflac: BINS.metaflac })
   const inboxFlac = async (name: string, title: string) => {
     const file = join(inbox, name)
     await makeSilentFlac(file)

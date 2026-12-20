@@ -9,9 +9,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentMp3, makeSilentM4a } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 
-const driver = new CliTagDriver({ AtomicParsley: BINS.AtomicParsley })
+const driver = new TagDrivers({ AtomicParsley: BINS.AtomicParsley })
 
 const LYRICS = 'First line\nSecond line – ünïcode\n\nLast line'
 
