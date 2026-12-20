@@ -9,7 +9,8 @@ import { toast } from './Toast.jsx'
 // up their recordings and the album's own release, then the shared release
 // picker. Used by the library editor and by batch refetch for one album.
 // onlyKeys: only these tags can be written (finding the release ID for cover art).
-export default function LibraryReleaseDialog({ paths, artist, album, onClose, onApplied, onlyKeys, title = 'MUSICBRAINZ — SELECT RELEASE', note }) {
+// addArt: false leaves cover art to the caller (the art step reloads its candidates).
+export default function LibraryReleaseDialog({ paths, artist, album, onClose, onApplied, onlyKeys, title = 'MUSICBRAINZ — SELECT RELEASE', note, addArt = true }) {
   const [lookup, setLookup] = React.useState(null)
   const [error, setError] = React.useState(null)
 
@@ -34,7 +35,7 @@ export default function LibraryReleaseDialog({ paths, artist, album, onClose, on
 
   const apply = async ({ release, writes, prefsToSet, prefsToClear }) => {
     await sendJSON('/api/library/musicbrainz/apply-tags', 'POST', { writes, prefsToSet, prefsToClear })
-    await artAfterAccept(paths, release)
+    if (addArt) await artAfterAccept(paths, release)
     // Backfill AcoustID in the background: submit fingerprints with recording IDs.
     // The server queues the submissions and writes acoustid_id tags once AcoustID imports them.
     const recordingIds = {}

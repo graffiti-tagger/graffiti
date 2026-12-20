@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import {
   planArtApply, releaseIdsFrom, archiveSections, sortCandidates, artTargets, describeImage, acceptedArtMessage, FOLDER_ART_NAMES,
+  releaseIdStatus, releaseFixReason, embedEach, applySummary, searchedReleaseLabel, releaseIdTags, artActions,
 } from './coverArt.js'
 
 const tracks = [
@@ -100,4 +101,81 @@ test('acceptedArtMessage says when tracks were left alone because their pictures
     'Cover art added to 1 track · 1 track left alone: its pictures could not be read')
   assert.equal(acceptedArtMessage({ added: [], had: [], source: null, unreadable }),
     '1 track left alone: its pictures could not be read')
+})
+
+const R1 = '11111111-1111-1111-1111-111111111111'
+const R2 = '22222222-2222-2222-2222-222222222222'
+const G1 = '33333333-3333-3333-3333-333333333333'
+
+test('releaseIdStatus: the release most tracks carry, and whether the tracks agree', () => {
+  assert.deepEqual(releaseIdStatus([{}, {}]), { releaseId: '', releaseGroupId: '', withId: 0, total: 2, distinct: 0 })
+  const tags = [{ musicbrainz_releaseid: R2 }, { musicbrainz_releaseid: [R1], musicbrainz_releasegroupid: G1 }, { musicbrainz_releaseid: R1 }, {}]
+  assert.deepEqual(releaseIdStatus(tags), { releaseId: R1, releaseGroupId: G1, withId: 3, total: 4, distinct: 2 })
+})
+
+test('releaseFixReason says which release ID problem stops the archive search', () => {
+  const st = tags => releaseIdStatus(tags)
+  assert.equal(releaseFixReason(st([{}, {}]), null).kind, 'missing')
+  assert.match(releaseFixReason(st([{}, {}]), null).note, /no MusicBrainz release ID/)
+  const partial = releaseFixReason(st([{ musicbrainz_releaseid: R1 }, {}]), null)
+  assert.equal(partial.kind, 'partial')
+  assert.match(partial.note, /1 of 2 tracks have no MusicBrainz release ID/)
+  const differ = releaseFixReason(st([{ musicbrainz_releaseid: R1 }, { musicbrainz_releaseid: R2 }]), null)
+  assert.equal(differ.kind, 'differ')
+  assert.match(differ.note, /2 different MusicBrainz releases/)
+  const same = st([{ musicbrainz_releaseid: R1 }, { musicbrainz_releaseid: R1 }])
+  // Not known until the archive answers
+  assert.equal(releaseFixReason(same, null), null)
+  assert.equal(releaseFixReason(same, { release: { images: [{}] }, releaseGroup: null }), null)
+  const noArt = releaseFixReason(same, { release: null, releaseGroup: null })
+  assert.equal(noArt.kind, 'no-art')
+  assert.match(noArt.note, /Cover Art Archive has nothing for/)
+  assert.equal(releaseFixReason(same, { release: null, releaseGroup: { images: [{}] } }).kind, 'no-art')
+})
+
+test('embedEach embeds one file at a time, reports n of N, and stops between files when cancelled', async () => {
+  const seen = []
+  const progress = []
+  let stop = false
+  const res = await embedEach(['/a/1', '/a/2', '/a/3', '/a/4'], async p => {
+    seen.push(p)
+    if (p === '/a/2') return { embedded: [], skipped: [p] }
+    if (p === '/a/3') { stop = true; throw new Error('disk full') }
+    return { embedded: [p], skipped: [] }
+  }, { onProgress: (done, total, p) => progress.push(`${done}/${total}${p ? ` ${p}` : ''}`), cancelled: () => stop })
+  assert.deepEqual(seen, ['/a/1', '/a/2', '/a/3'])
+  assert.deepEqual(res, { embedded: ['/a/1'], skipped: ['/a/2'], unreadable: [], failed: [{ path: '/a/3', error: 'disk full' }], done: 3, total: 4, stopped: true })
+  assert.deepEqual(progress, ['0/4 /a/1', '1/4 /a/2', '2/4 /a/3', '3/4'])
+  const unread = await embedEach(['/a/1'], async p => ({ embedded: [], skipped: [], unreadable: [{ path: p, error: 'bad' }] }))
+  assert.deepEqual(unread.unreadable, [{ path: '/a/1', error: 'bad' }])
+  assert.equal(unread.stopped, false)
+})
+
+test('applySummary says what was embedded, what was left, and when it stopped early', () => {
+  const r = { embedded: ['a', 'b'], skipped: [], unreadable: [], failed: [], done: 2, total: 2, stopped: false }
+  assert.equal(applySummary('Front cover', r), 'Front cover added to 2 tracks')
+  assert.equal(applySummary('Front cover', { ...r, embedded: ['a'], skipped: ['b'] }, 'cover.jpg'), 'Front cover added to 1 track · 1 already had one · saved as cover.jpg')
+  assert.equal(applySummary('Front cover', { ...r, done: 1, total: 3, stopped: true, embedded: ['a'] }), 'Stopped after 1 of 3 · Front cover added to 1 track')
+  assert.equal(applySummary('Front cover', { ...r, embedded: [], failed: [{ path: '/x/b.mp3', error: 'disk full' }] }), 'Front cover added to 0 tracks · 1 failed: disk full')
+})
+
+test('a release found by search is labelled as possibly another edition', () => {
+  assert.equal(searchedReleaseLabel({ title: 'Stockyard Stoics', country: 'US', date: '2002-05-01', format: 'CD' }),
+    'Found by search: Stockyard Stoics, US, 2002, CD. May be a different edition.')
+  assert.equal(searchedReleaseLabel({ title: 'X', country: null, date: '', format: null }), 'Found by search: X. May be a different edition.')
+  assert.equal(searchedReleaseLabel({ title: 'X', country: 'GB', date: '1999', format: null, artFrom: 'release-group' }),
+    'Found by search: X, GB, 1999. Art from another release in its release group. May be a different edition.')
+})
+
+test('releaseIdTags: only the release and release group IDs', () => {
+  assert.deepEqual(releaseIdTags({ id: R1, releaseGroupId: G1 }), { musicbrainz_releaseid: R1, musicbrainz_releasegroupid: G1 })
+  assert.deepEqual(releaseIdTags({ id: R1, releaseGroupId: null }), { musicbrainz_releaseid: R1 })
+})
+
+test('artActions never offers an action that would change 0 tracks', () => {
+  assert.deepEqual(artActions(0, { add: [], replace: [] }), { add: 0, every: false })
+  assert.deepEqual(artActions(3, { add: ['a', 'b', 'c'], replace: [] }), { add: 3, every: false })
+  assert.deepEqual(artActions(0, { add: [], replace: ['a'] }), { add: 0, every: true })
+  assert.deepEqual(artActions(2, { add: ['a', 'b'], replace: ['c'] }), { add: 2, every: true })
+  assert.deepEqual(artActions(2, null), { add: 2, every: false })
 })
