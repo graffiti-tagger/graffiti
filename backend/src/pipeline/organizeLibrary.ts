@@ -1,10 +1,10 @@
 import fs from 'fs/promises'
-import { constants } from 'fs'
 import path from 'path'
 import type Database from 'better-sqlite3'
 import type { Config } from '../config.js'
 import { getAllTracks, getDb, getTrackByPath, moveTrackSideRows } from '../db.js'
-import { libraryDestination, moveWithoutOverwrite } from './promote.js'
+import { libraryDestination } from './promote.js'
+import { moveFile, MoveRollbackError } from '../fileMove.js'
 import { isSupportedAudio, isUnsupportedAudio } from '../audioFormats.js'
 
 export interface PathReview {
@@ -102,31 +102,21 @@ export async function organizeLibrary(moves: Array<{ path: string; destination: 
       const realSource = await fs.realpath(file)
       if (!isWithin(realRoot, realSource) || !(await fs.lstat(file)).isFile()) throw new Error('Source is not a regular file inside the library')
       await ensureSafeDirectory(root, path.dirname(destination))
-      const hardLinkUnsupportedCodes = new Set(['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOSYS'])
-      
       try {
-        await fs.link(file, destination)
+        const { sourceNotRemoved } = await moveFile(file, destination, {
+          // The database follows the file before the source goes; if it can't, the move is undone
+          beforeRemovingSource: () => db.transaction(() => {
+            const updated = db.prepare('UPDATE tracks SET path = ? WHERE path = ?').run(destination, file)
+            if (updated.changes !== 1) throw new Error('Track changed during move')
+            moveTrackSideRows(db, file, destination)
+          })(),
+        })
+        if (sourceNotRemoved) throw new Error(`Moved in database, but source could not be removed: ${sourceNotRemoved}`)
       } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (!code || !hardLinkUnsupportedCodes.has(code)) throw error
-        await fs.copyFile(file, destination, constants.COPYFILE_EXCL)
-      }
-      try {
-        db.transaction(() => {
-          const updated = db.prepare('UPDATE tracks SET path = ? WHERE path = ?').run(destination, file)
-          if (updated.changes !== 1) throw new Error('Track changed during move')
-          moveTrackSideRows(db, file, destination)
-        })()
-      } catch (error) {
-        try { await fs.unlink(destination) } catch (cleanup) {
-          throw new Error(`Database update failed: ${(error as Error).message}; could not remove destination: ${(cleanup as Error).message}`)
+        if (error instanceof MoveRollbackError) {
+          throw new Error(`Database update failed: ${error.error.message}; could not remove destination: ${error.cleanupError.message}`)
         }
         throw error
-      }
-      try {
-        await fs.unlink(file)
-      } catch (error) {
-        throw new Error(`Moved in database, but source could not be removed: ${(error as Error).message}`)
       }
       results.push({ path: file, destination })
     } catch (error) {
@@ -164,7 +154,7 @@ async function tidySourceFolders(root: string, results: PathReview[]): Promise<F
       report.destination = [...targets][0]
       for (const name of sidecars) {
         try {
-          const { sourceNotRemoved } = await moveWithoutOverwrite(path.join(folder, name), path.join(report.destination, name))
+          const { sourceNotRemoved } = await moveFile(path.join(folder, name), path.join(report.destination, name))
           report.moved.push(name)
           if (sourceNotRemoved) report.left.push({ name, reason: `Copied, but the original could not be removed: ${sourceNotRemoved}` })
         } catch (error) {
