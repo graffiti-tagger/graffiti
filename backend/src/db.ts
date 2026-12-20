@@ -114,6 +114,21 @@ function migrate(db: Database.Database): void {
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tracks_health ON tracks (health_score)`) } catch { /* ignore */ }
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks (genre COLLATE NOCASE)`) } catch { /* ignore */ }
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tracks_date ON tracks (date)`) } catch { /* ignore */ }
+  rereadTagsOnce(db)
+}
+
+/**
+ * The drivers now return each tag under one key, read from the name Picard
+ * uses (MUSICBRAINZ_TRACKID, not MUSICBRAINZ_RECORDINGID, in FLAC and OGG).
+ * tags_json from earlier scans may hold the old keys, so the next scan reads
+ * every file again. Runs once per database (user_version 0 -> 1).
+ */
+export function rereadTagsOnce(db: Database.Database): void {
+  if ((db.pragma('user_version', { simple: true }) as number) >= 1) return
+  db.transaction(() => {
+    db.exec('UPDATE tracks SET file_mtime = NULL')
+    db.pragma('user_version = 1')
+  })()
 }
 
 export interface TrackRow {
@@ -712,8 +727,8 @@ export function getUnhealthyAlbums(db: Database.Database): UnhealthyAlbum[] {
   return rows
 }
 
-// Translate lowercase vorbis comment keys (as stored in tags_json) to the
-// logical keys used by the frontend TAGS schema (src/data/tags.js).
+// Translate the driver keys stored in tags_json (replaygain_track_gain...) to
+// the logical keys used by the frontend TAGS schema (src/data/tags.js).
 
 export function trackToApiRow(row: TrackRow): Record<string, unknown> {
   const rawTags = JSON.parse(row.tags_json || '{}')

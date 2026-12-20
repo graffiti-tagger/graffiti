@@ -45,7 +45,7 @@ export interface IdConflict {
   match: string
 }
 
-/** MusicBrainz IDs a file already has, read under every alias in tagKeys.ts. */
+/** MusicBrainz IDs a file already has. */
 export interface FileIdentifiers {
   recordingIds: string[]
   releaseIds: string[]
@@ -62,10 +62,7 @@ export function fileIdentifiers(tags: Record<string, unknown>): FileIdentifiers 
   }
 }
 
-/**
- * A library track that already holds this recording, under any name for the
- * recording ID (MUSICBRAINZ_RECORDINGID, or Picard's MUSICBRAINZ_TRACKID).
- */
+/** A library track that already holds this recording. */
 export function findLibraryDuplicate<T extends { tags_json: string | null }>(tracks: T[], recordingId: string | null | undefined): T | undefined {
   if (!recordingId) return undefined
   return tracks.find(t => {
@@ -192,8 +189,9 @@ function matchIdentifiers(
 }
 
 /**
- * The file's non-empty values for a tag, under its own name or another name
- * for the same tag (MUSICBRAINZ_ALBUMID for the release ID, for example).
+ * The file's non-empty values for a tag. The drivers give each tag under one
+ * key; tags_json from scans before that may hold another name the drivers
+ * accept for it (musicbrainz_albumid for the release ID, for example).
  */
 function fileValues(existing: Record<string, unknown>, key: string): string[] {
   const logical = logicalTagKey(key)

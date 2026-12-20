@@ -3,15 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BINS, hasBin, makeSilentFlac } from './helpers.js'
+import { BINS, execFileP, hasBin, makeSilentFlac } from './helpers.js'
 import { CliTagDriver } from '../drivers/CliTagDriver.js'
-import { logicalTagKey, toFileKeys, toLogicalTags } from '../tagKeys.js'
-
-test('an edit goes to the name the file already uses for that tag', () => {
-  const inFile = { initialkey: 'Am', title: 'Song' }
-  assert.deepEqual(toFileKeys({ key: 'Bm', title: 'New' }, inFile), { initialkey: 'Bm', title: 'New' })
-  assert.deepEqual(toFileKeys({ key: 'Bm' }, { title: 'Song' }), { key: 'Bm' }, 'no other name in the file: logical key')
-})
+import { logicalTagKey, toLogicalTags } from '../tagKeys.js'
 
 test('MusicBrainz ID names follow Picard: MUSICBRAINZ_TRACKID is the recording ID', () => {
   assert.equal(logicalTagKey('MUSICBRAINZ_TRACKID'), 'musicbrainz_recordingid')
@@ -23,23 +17,27 @@ test('MusicBrainz ID names follow Picard: MUSICBRAINZ_TRACKID is the recording I
   assert.equal(toLogicalTags({ MUSICBRAINZ_TRACKID: 'rec' }).musicbrainz_recordingid, 'rec')
 })
 
-test('the editor sees a value stored under another name', () => {
-  assert.equal(toLogicalTags({ INITIALKEY: 'Am' }).key, 'Am')
+test('ReplayGain tags have rg_* logical keys', () => {
+  assert.equal(logicalTagKey('replaygain_track_gain'), 'rg_track_gain')
+  assert.equal(logicalTagKey('REPLAYGAIN_ALBUM_PEAK'), 'rg_album_peak')
+  assert.equal(logicalTagKey('rg_track_gain'), 'rg_track_gain')
+  assert.equal(toLogicalTags({ replaygain_track_gain: '-1 dB' }).rg_track_gain, '-1 dB')
 })
 
-test('editing Key on a FLAC tagged INITIALKEY leaves one key tag, with the new value', async t => {
+test('editing Key on a FLAC tagged INITIALKEY writes Picard\'s KEY and drops INITIALKEY', async t => {
   if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
   const dir = await mkdtemp(join(tmpdir(), 'gt-keys-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const driver = new CliTagDriver({ metaflac: BINS.metaflac })
   const file = join(dir, 'track.flac')
   await makeSilentFlac(file)
-  await driver.writeTags(file, { initialkey: 'Am' })
+  await execFileP(BINS.metaflac, ['--set-tag=INITIALKEY=Am', file])
+  assert.equal((await driver.readTags(file)).key, undefined, 'INITIALKEY is not read')
 
-  const existing = await driver.readTags(file)
-  await driver.writeTags(file, toFileKeys({ key: 'Bm' }, existing))
+  await driver.writeTags(file, { key: 'Bm' })
 
-  const after = await driver.readTags(file)
-  const keyTags = Object.entries(after).filter(([k]) => ['key', 'initialkey'].includes(k.toLowerCase()))
-  assert.deepEqual(keyTags, [['initialkey', 'Bm']])
+  const { stdout } = await execFileP(BINS.metaflac, ['--export-tags-to=-', file])
+  const keyTags = stdout.split('\n').filter(l => /^(KEY|INITIALKEY)=/i.test(l))
+  assert.deepEqual(keyTags, ['KEY=Bm'])
+  assert.equal((await driver.readTags(file)).key, 'Bm')
 })

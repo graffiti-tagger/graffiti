@@ -7,6 +7,7 @@ import { ID3_GENRES_SORTED, useId3GenresVersion } from '../data/id3genres.js'
 import { genreOptions } from '../components/genreOptions.js'
 import FixDialog from '../components/FixDialog.jsx'
 import { albumsBelowFullHealth, avgHealth } from './libraryHealth.js'
+import { buildSearchIndex, searchLibrary, SEARCH_LIMIT } from './librarySearch.js'
 import BatchRefetchDialog from '../components/BatchRefetchDialog.jsx'
 import TagAuditDialog from '../components/TagAuditDialog.jsx'
 import PathReviewDialog from '../components/PathReviewDialog.jsx'
@@ -48,6 +49,8 @@ const LibraryTree = ({ onAddMusic }) => {
   const [filterText, setFilterText] = React.useState("")
   const [unhealthyOnly, setUnhealthyOnly] = React.useState(false)
   const [filteredOpen, setFilteredOpen] = React.useState({})
+  const [searchQuery, setSearchQuery] = React.useState("")
+  const [searchOpen, setSearchOpen] = React.useState({})
   const dragging = React.useRef(false)
 
   // Persist panel width
@@ -89,6 +92,19 @@ const LibraryTree = ({ onAddMusic }) => {
   }
 
   React.useEffect(() => { fetchTree() }, [])
+
+  // Debounce typing; clearing the box applies at once.
+  React.useEffect(() => {
+    if (!filterText.trim()) { setSearchQuery(""); return }
+    const id = setTimeout(() => setSearchQuery(filterText), 150)
+    return () => clearTimeout(id)
+  }, [filterText])
+  React.useEffect(() => { setSearchOpen({}) }, [searchQuery])
+
+  const searchIndex = React.useMemo(
+    () => buildSearchIndex(unhealthyOnly ? albumsBelowFullHealth(library) : library),
+    [library, unhealthyOnly])
+  const search = React.useMemo(() => searchLibrary(searchIndex, searchQuery), [searchIndex, searchQuery])
 
   React.useEffect(() => {
     const handler = () => fetchTree()
@@ -239,11 +255,16 @@ const LibraryTree = ({ onAddMusic }) => {
     window.addEventListener("mouseup", onUp)
   }
 
-  const isExpanded = (key, kind) => unhealthyOnly
-    ? (filteredOpen[key] ?? (kind === 'artist' || !!open[key]))
-    : !!open[key]
+  // While searching, expansion is kept apart so clearing the search restores the tree as it was.
+  const isExpanded = (key, kind) => search
+    ? (searchOpen[key] ?? !!search.open[key])
+    : unhealthyOnly
+      ? (filteredOpen[key] ?? (kind === 'artist' || !!open[key]))
+      : !!open[key]
   const toggle = (key, kind) => {
-    if (unhealthyOnly) {
+    if (search) {
+      setSearchOpen(o => ({ ...o, [key]: !isExpanded(key, kind) }))
+    } else if (unhealthyOnly) {
       setFilteredOpen(o => ({ ...o, [key]: !isExpanded(key, kind) }))
     } else {
       setOpen(o => ({ ...o, [key]: !o[key] }))
@@ -253,18 +274,20 @@ const LibraryTree = ({ onAddMusic }) => {
   // Build flat row list from tree data
   const rows = []
   const shownLibrary = unhealthyOnly ? albumsBelowFullHealth(library) : library
-  const allAlbumsByArtist = unhealthyOnly ? new Map(library.map(a => [a.artist, a.albums])) : null
-  shownLibrary.forEach(a => {
-    const allAlbums = unhealthyOnly ? allAlbumsByArtist.get(a.artist) : a.albums
+  const allAlbumsByArtist = new Map(library.map(a => [a.artist, a.albums]))
+  ;(search ? search.library : shownLibrary).forEach(a => {
+    const allAlbums = allAlbumsByArtist.get(a.artist) ?? a.albums
     const allTracks = allAlbums.flatMap(al => al.tracks)
     const totalTracks = allTracks.length
     rows.push({ kind: "artist", artist: a.artist, depth: 0, count: totalTracks, albums: allAlbums.length, health: avgHealth(allTracks) })
     if (isExpanded(a.artist, 'artist')) {
       a.albums.forEach(al => {
-        rows.push({ kind: "album", artist: a.artist, album: al.name, year: al.year, depth: 1, count: al.tracks.length, genre: al.genre, health: avgHealth(al.tracks), tracks: al.tracks })
+        // Search may show only some tracks; the count stays the album's full track count.
+        const fullTracks = search ? (allAlbums.find(x => x.name === al.name)?.tracks ?? al.tracks) : al.tracks
+        rows.push({ kind: "album", artist: a.artist, album: al.name, year: al.year, depth: 1, count: fullTracks.length, genre: al.genre, health: avgHealth(fullTracks), tracks: fullTracks })
         const albumKey = `${a.artist}/${al.name}`
         if (isExpanded(albumKey, 'album')) {
-          const multiDisc = isMultiDisc(al.tracks)
+          const multiDisc = isMultiDisc(fullTracks)
           al.tracks.forEach(t => {
             rows.push({ kind: "track", artist: a.artist, album: al.name, depth: 2, ...t, label: trackLabel(t, multiDisc) })
           })
@@ -346,6 +369,15 @@ const LibraryTree = ({ onAddMusic }) => {
                 onChange={e => setFilterText(e.target.value)}
                 style={{ fontSize: 13, padding: "6px 10px" }}
               />
+              {search && (
+                <div role="status" style={{ marginTop: 6, fontSize: 11, color: "var(--ink-3)" }}>
+                  {search.matches === 0
+                    ? "No matches."
+                    : search.capped
+                      ? `Showing the first ${SEARCH_LIMIT} of ${search.matches} matches. Type more to narrow it down.`
+                      : `${search.matches} ${search.matches === 1 ? "match" : "matches"}`}
+                </div>
+              )}
             </div>
           )}
 
@@ -369,13 +401,7 @@ const LibraryTree = ({ onAddMusic }) => {
                 No albums below 100% health.
               </div>
             )}
-            {rows.filter(r => {
-              if (!filterText) return true
-              const q = filterText.toLowerCase()
-              return (r.artist || "").toLowerCase().includes(q)
-                  || (r.album  || "").toLowerCase().includes(q)
-                  || (r.title  || "").toLowerCase().includes(q)
-            }).map((r, i) => {
+            {rows.map((r, i) => {
               const active = isSelected(r)
               const key = r.kind === "artist" ? r.artist : r.kind === "album" ? `${r.artist}/${r.album}` : r.path
               const isOpen = r.kind === "track" ? false : isExpanded(key, r.kind)
@@ -1624,8 +1650,8 @@ const ArtDialog = ({ albumObj, onClose }) => {
         const tr = await fetch(`/api/tags?path=${encodeURIComponent(t.path)}`)
         if (!tr.ok) continue
         const { tags } = await tr.json()
-        releaseId = releaseId || first(tags?.musicbrainz_releaseid) || first(tags?.musicbrainz_albumid)
-        releaseGroupId = releaseGroupId || first(tags?.musicbrainz_releasegroupid) || first(tags?.musicbrainz_albumreleasegroupid)
+        releaseId = releaseId || first(tags?.musicbrainz_releaseid)
+        releaseGroupId = releaseGroupId || first(tags?.musicbrainz_releasegroupid)
         if (releaseId || releaseGroupId) break
       }
       if (!releaseId && !releaseGroupId) throw new Error('No MusicBrainz release ID on first track — tag the album first')
