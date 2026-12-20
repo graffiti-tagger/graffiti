@@ -3,7 +3,8 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { BaseTagDriver, TagMap, TagValue, FileInfo } from './ITagDriver.js'
 import { canonicalKey, customName, isKnownKey, MP4_ATOM_FLAGS, mp4Entries, mp4Spec, otherName, otherNameKey, vorbisEntries, vorbisNames } from './standardTags.js'
-import { buildId3File, parseId3 } from './id3Tag.js'
+import { assertWritable, buildId3File, parseId3 } from './id3Tag.js'
+import { replaceViaWorkFile } from '../workFile.js'
 import { applyId3Tags, readId3Tags, sameValues } from './id3Tags.js'
 import { SUPPORTED_AUDIO_EXTS } from '../audioFormats.js'
 import { runTool, tagWriteTimeout, TAG_TOOL_TIMEOUT_MS, TAG_TOOL_PER_FILE_MS } from '../runTool.js'
@@ -427,18 +428,20 @@ export class CliTagDriver extends BaseTagDriver {
   // Graffiti doesn't change keep their bytes, and the tag its version.
 
   private async readMp3(filePath: string): Promise<TagMap> {
-    return readId3Tags(parseId3(await readFile(filePath)).frames)
+    const tag = parseId3(await readFile(filePath))
+    return readId3Tags(tag.frames, tag.version)
   }
 
   private async writeMp3(filePath: string, tags: TagMap): Promise<void> {
     const file = await readFile(filePath)
     const tag = parseId3(file)
-    // A key written with the value it has keeps its frame as it is
-    const current = readId3Tags(tag.frames)
+    // A key written with the value it has keeps its frames as they are
+    const current = readId3Tags(tag.frames, tag.version)
     const changed = Object.fromEntries(Object.entries(tags).filter(([key, value]) => !sameValues(value, current[canonicalKey(key)])))
     if (Object.keys(changed).length === 0) return
+    assertWritable(tag, filePath)
     applyId3Tags(tag, changed)
-    await writeFile(filePath, buildId3File(file, tag))
+    await replaceViaWorkFile(filePath, work => writeFile(work, buildId3File(file, tag)))
   }
 
   private async removeMp3(filePath: string, names: string[]): Promise<void> {

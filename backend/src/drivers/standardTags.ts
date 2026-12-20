@@ -7,7 +7,6 @@
 // (TXXX:LYRICS, ----:com.apple.iTunes:LYRICS, MUSICBRAINZ_RECORDINGID, as
 // older Graffiti versions wrote them) is a tag of its own, keyed
 // "name:<name>" (see otherNameKey).
-import { createRequire } from 'module'
 
 // --- ID3 ---
 
@@ -278,51 +277,7 @@ export const MP4_ATOM_FLAGS: Record<string, string[]> = {
   sosn: ['--sortOrder', 'show'],
 }
 
-// --- node-id3 frames ---
-
-// node-id3 only converts ID3v2.2 tags to v2.3 now (see id3Tag.ts). It drops
-// frames it has no name for, and strips the NUL separators out of text
-// frames. Teach it TCMP, and keep the separators of TIPL and TMCL.
-const require = createRequire(import.meta.url)
-const defs = require('node-id3/src/ID3Definitions.js') as {
-  FRAME_IDENTIFIERS: Record<string, Record<string, string>>
-  FRAME_INTERNAL_IDENTIFIERS: Record<string, Record<string, string>>
-}
-const frames = require('node-id3/src/ID3Frames.js') as Record<string, {
-  create: (...args: unknown[]) => Buffer | null
-  read: (buffer: Buffer, version?: number) => unknown
-}>
-
-defs.FRAME_IDENTIFIERS.v4.compilation = 'TCMP'
-defs.FRAME_INTERNAL_IDENTIFIERS.v4.TCMP = 'compilation'
-
-/** Decodes an ID3 text frame body, keeping NUL separators. */
-export function decodeId3Text(body: Buffer): string {
-  const enc = body[0]
-  const b = body.subarray(1)
-  if (enc === 0) return b.toString('latin1')
-  if (enc === 3) return b.toString('utf8')
-  // UTF-16: every NUL-separated string may start with its own byte order mark
-  const parts: string[] = []
-  let bigEndian = enc === 2
-  for (let i = 0; i < b.length;) {
-    let j = i
-    while (j + 1 < b.length && !(b[j] === 0 && b[j + 1] === 0)) j += 2
-    let part = b.subarray(i, Math.min(j, b.length))
-    if (part[0] === 0xff && part[1] === 0xfe) { bigEndian = false; part = part.subarray(2) }
-    else if (part[0] === 0xfe && part[1] === 0xff) { bigEndian = true; part = part.subarray(2) }
-    parts.push(bigEndian ? Buffer.from(part).swap16().toString('utf16le') : part.toString('utf16le'))
-    i = j + 2
-  }
-  return parts.join('\0')
-}
-
-for (const id of ['TIPL', 'TMCL']) {
-  frames[id] = {
-    create: data => frames.GENERIC_TEXT.create(id, data),
-    read: buffer => decodeId3Text(buffer),
-  }
-}
+// --- TIPL and TMCL ---
 
 /** Role/name pairs of a TIPL or TMCL value. */
 export function peoplePairs(value: unknown): Array<[string, string]> {

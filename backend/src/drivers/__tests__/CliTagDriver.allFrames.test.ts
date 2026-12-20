@@ -77,12 +77,13 @@ function manyFrames(v: Version): Buffer[] {
   ]
 }
 
-const READ_BACK = {
+// Read back from manyFrames(v)
+const readBack = (v: Version) => ({
   title: 'Title',
   artist: 'Artist',
   date: '2020-05-01',
-  'name:tyer': '2020',
-  'name:tdat': '0105',
+  // v2.4's date is TDRC; v2.3's is TYER with TDAT
+  ...(v === 4 ? { 'name:tyer': '2020', 'name:tdat': '0105' } : { 'name:tdrc': '2020-05-01' }),
   'name:tory': '2019',
   'name:tenc': 'Encoded By',
   'name:town': 'Owner',
@@ -91,13 +92,13 @@ const READ_BACK = {
   'name:grp1': 'Work Group',
   'name:woar': 'https://artist.example',
   'name:wxxx:shop': 'https://shop.example',
-  comment: 'Main comment',
+  // Both COMMs with no description, in order
+  comment: ['Main comment', 'Commentaire'],
   'name:comm:itunnorm:eng': ' 00000A1B 00000C2D',
-  'name:comm::fra': 'Commentaire',
   lyrics: 'Main lyrics',
   'name:uslt:verse:eng': 'Other lyrics',
   mytag: 'Mine',
-}
+})
 
 async function mp3WithFrames(v: Version, frames: Buffer[]): Promise<string> {
   const f = file('.mp3')
@@ -147,7 +148,7 @@ for (const v of [3, 4] as const) {
     test('unmapped and duplicate frames are read, each under its own key', async t => {
       if (await skipUnless(t, BINS.ffmpeg)) return
       const f = await mp3WithFrames(v, manyFrames(v))
-      assert.deepEqual(await driver.readTags(f), READ_BACK)
+      assert.deepEqual(await driver.readTags(f), readBack(v))
     })
 
     test('writing back everything read leaves every frame byte for byte', async t => {
@@ -166,12 +167,18 @@ for (const v of [3, 4] as const) {
       await driver.writeTags(f, { title: 'New Title', date: '2021' })
       const after = await rawFrames(f)
       assert.equal(after.version, v, 'the tag keeps its version')
-      assert.deepEqual(without(without(after.frames, 'TIT2'), 'TDRC'), without(without(before.frames, 'TIT2'), 'TDRC'))
+      // The date goes to TDRC in v2.4, to TYER in v2.3; a year has no TDAT
+      const dateIds = v === 4 ? ['TIT2', 'TDRC'] : ['TIT2', 'TYER', 'TDAT']
+      const others = (frames: RawFrame[]) => frames.filter(fr => !dateIds.includes(fr.id))
+      assert.deepEqual(others(after.frames), others(before.frames))
       assert.equal(textBody(bodyOf(after.frames, 'TIT2')), 'New Title')
-      assert.equal(textBody(bodyOf(after.frames, 'TDRC')), '2021')
+      assert.equal(textBody(bodyOf(after.frames, v === 4 ? 'TDRC' : 'TYER')), '2021')
+      assert.equal(after.frames.some(fr => fr.id === 'TDAT'), v === 4)
       const tags = await driver.readTags(f)
       assert.equal(tags.date, '2021')
-      assert.equal(tags['name:tyer'], '2020', 'TYER is a tag of its own: writing the date leaves it')
+      // The other version's date frame is a tag of its own: the date leaves it
+      if (v === 4) assert.equal(tags['name:tyer'], '2020')
+      else assert.equal(tags['name:tdrc'], '2020-05-01')
     })
 
     test('an unmapped frame can be edited and removed on its own', async t => {
@@ -186,11 +193,12 @@ for (const v of [3, 4] as const) {
       assert.equal(tags['name:tenc'], 'Someone Else')
       assert.equal(tags['name:woar'], 'https://new.example')
 
-      await driver.removeTags(f, ['name:tenc', 'name:tyer', 'name:wxxx:shop'])
+      const otherDate = v === 4 ? 'TYER' : 'TDRC'
+      await driver.removeTags(f, ['name:tenc', `name:${otherDate.toLowerCase()}`, 'name:wxxx:shop'])
       after = await rawFrames(f)
-      assert.deepEqual(after.frames.map(fr => fr.id).filter(id => ['TENC', 'TYER', 'WXXX'].includes(id)), [])
+      assert.deepEqual(after.frames.map(fr => fr.id).filter(id => ['TENC', otherDate, 'WXXX'].includes(id)), [])
       const left = await driver.readTags(f)
-      assert.equal(left.date, '2020-05-01', 'removing TYER leaves the date')
+      assert.equal(left.date, '2020-05-01', 'removing the other date frame leaves the date')
       assert.equal(left['name:tenc'], undefined)
     })
 
@@ -205,7 +213,7 @@ for (const v of [3, 4] as const) {
         before.frames.filter(fr => fr.id === 'COMM').map(fr => fr.body).filter((_, i) => i !== 1))
       assert.equal(after.frames.filter(fr => fr.id === 'USLT')[0].body, before.frames.filter(fr => fr.id === 'USLT')[0].body)
       const tags = await driver.readTags(f)
-      assert.equal(tags.comment, 'Main comment')
+      assert.deepEqual(tags.comment, ['Main comment', 'Commentaire'])
       assert.equal(tags['name:comm:itunnorm:eng'], ' 0000FFFF')
       assert.equal(tags['name:uslt:verse:eng'], 'New verse')
       // The description keeps its case
