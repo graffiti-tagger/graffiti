@@ -164,27 +164,54 @@ const ALIASES: Record<string, string> = {
   encoded_by: 'encoder',
 }
 
+/** Whether two names are the same, ignoring case. */
+export const sameName = (a: string | undefined, b: string | undefined): boolean =>
+  a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase()
+
 /** The key a tag is read back under, for a key being written. */
 export const canonicalKey = (key: string): string => {
   const lower = key.toLowerCase()
   return ALIASES[lower] ?? lower
 }
 
-export const id3Spec = (key: string): Id3Spec | undefined => ID3[canonicalKey(key)]
-export const mp4Spec = (key: string): Mp4Spec | undefined => MP4[canonicalKey(key)]
-/** The Vorbis comment name of a key, in a list; undefined for custom tags. */
-export const vorbisNames = (key: string): string[] | undefined => VORBIS[canonicalKey(key)]
-export const vorbisEntries = Object.entries(VORBIS)
-export const id3Entries = Object.entries(ID3)
-export const mp4Entries = Object.entries(MP4)
-
 /**
- * Whether a custom TXXX/freeform tag with this name would read as one of
- * Graffiti's keys (TXXX:LYRICS, ----:LYRICS...). Such a tag is keyed
- * otherNameKey(name) instead.
+ * One format's column of the key table: where each of Graffiti's keys is
+ * stored in that format. Each driver is given its table, so the table can
+ * later come from somewhere else (the tag schema) without changing the
+ * driver. Lookups go through canonicalKey, so aliases find their key.
  */
-export const isKnownKey = (name: string, format: 'id3' | 'mp4' | 'vorbis'): boolean =>
-  (format === 'id3' ? id3Spec(name) : format === 'mp4' ? mp4Spec(name) : vorbisNames(name)) !== undefined
+export class KeyTable<S> {
+  private readonly byKey: Map<string, S>
+  constructor(readonly entries: ReadonlyArray<readonly [string, S]>) {
+    this.byKey = new Map(entries)
+  }
+  /** Where the key is stored; undefined for a custom tag. */
+  spec(key: string): S | undefined {
+    return this.byKey.get(canonicalKey(key))
+  }
+  /**
+   * Whether a tag with this name would read as one of the table's keys
+   * (TXXX:LYRICS, ----:LYRICS...). Such a tag is keyed otherNameKey(name).
+   */
+  isKnown(name: string): boolean {
+    return this.spec(name) !== undefined
+  }
+}
+
+/** A Vorbis comment table holds each key's comment name, in a list. */
+export type VorbisKeyTable = KeyTable<string[]>
+export type Id3KeyTable = KeyTable<Id3Spec>
+export type Mp4KeyTable = KeyTable<Mp4Spec>
+
+// The built-in tables, as Picard maps them
+export const ID3_KEYS: Id3KeyTable = new KeyTable(Object.entries(ID3))
+export const MP4_KEYS: Mp4KeyTable = new KeyTable(Object.entries(MP4))
+export const VORBIS_KEYS: VorbisKeyTable = new KeyTable(Object.entries(VORBIS))
+
+export const id3Spec = (key: string): Id3Spec | undefined => ID3_KEYS.spec(key)
+export const mp4Spec = (key: string): Mp4Spec | undefined => MP4_KEYS.spec(key)
+/** The Vorbis comment name of a key, in a list; undefined for custom tags. */
+export const vorbisNames = (key: string): string[] | undefined => VORBIS_KEYS.spec(key)
 
 // A tag stored under a name that is not where Graffiti keeps the key that
 // name would read as: MUSICBRAINZ_RECORDINGID next to Picard's

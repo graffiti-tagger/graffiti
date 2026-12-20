@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentFlac } from './helpers.js'
-import { CliTagDriver } from '../drivers/CliTagDriver.js'
+import { TagDrivers } from '../drivers/index.js'
 import { logicalTagKey, toLogicalTags } from '../tagKeys.js'
 
 test('MusicBrainz ID names follow Picard: MUSICBRAINZ_TRACKID is the recording ID', () => {
@@ -28,7 +28,7 @@ test('editing Key on a FLAC tagged INITIALKEY writes Picard\'s KEY and keeps INI
   if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
   const dir = await mkdtemp(join(tmpdir(), 'gt-keys-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+  const driver = new TagDrivers({ metaflac: BINS.metaflac })
   const file = join(dir, 'track.flac')
   await makeSilentFlac(file)
   await execFileP(BINS.metaflac, ['--set-tag=INITIALKEY=Am', file])

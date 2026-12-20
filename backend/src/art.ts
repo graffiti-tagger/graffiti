@@ -3,6 +3,7 @@ import path from 'path'
 import os from 'os'
 import { assertWritable, buildId3File, parseId3 } from './drivers/id3Tag.js'
 import { replaceViaWorkFile } from './workFile.js'
+import { withPathLock } from './pathLock.js'
 import { runTool, tagWriteTimeout } from './runTool.js'
 import { errorDetails, log } from './eventLog.js'
 
@@ -248,10 +249,13 @@ export async function findFolderCover(dirPath: string): Promise<{ filePath: stri
 
 // --- Write operations ---
 
-export async function removeEmbeddedArt(
-  filePath: string,
-  bins: { metaflac: string }
-): Promise<void> {
+// Art writes take the file's lock, as tag writes do (see pathLock.ts)
+
+export function removeEmbeddedArt(filePath: string, bins: { metaflac: string }): Promise<void> {
+  return withPathLock(filePath, () => removeArt(filePath, bins))
+}
+
+async function removeArt(filePath: string, bins: { metaflac: string }): Promise<void> {
   const ext = path.extname(filePath).toLowerCase()
   if (ext === '.flac') {
     await replaceViaWorkFile(filePath, async work => {
@@ -274,7 +278,17 @@ export async function removeEmbeddedArt(
   }
 }
 
-export async function addEmbeddedArt(
+export function addEmbeddedArt(
+  filePath: string,
+  imageData: Buffer,
+  mimeType: string,
+  pictureType: number,
+  bins: { metaflac: string }
+): Promise<void> {
+  return withPathLock(filePath, () => addArt(filePath, imageData, mimeType, pictureType, bins))
+}
+
+async function addArt(
   filePath: string,
   imageData: Buffer,
   mimeType: string,

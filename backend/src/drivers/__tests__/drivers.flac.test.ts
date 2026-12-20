@@ -4,9 +4,9 @@ import { mkdtemp, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 
-const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+const driver = new TagDrivers({ metaflac: BINS.metaflac })
 
 let tmpDir: string
 let flacFile: string
@@ -22,7 +22,7 @@ async function newFlac(name = `track-${Date.now()}.flac`): Promise<string> {
   return p
 }
 
-describe('CliTagDriver — FLAC canHandle', () => {
+describe('TagDrivers — FLAC canHandle', () => {
   test('accepts .flac extension (case insensitive)', () => {
     assert.ok(driver.canHandle('/path/to/track.flac'))
     assert.ok(driver.canHandle('/path/to/track.FLAC'))
@@ -35,7 +35,7 @@ describe('CliTagDriver — FLAC canHandle', () => {
   })
 })
 
-describe('CliTagDriver — FLAC basic read/write round-trip', () => {
+describe('TagDrivers — FLAC basic read/write round-trip', () => {
   test('writes and reads back standard tags', async () => {
     if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
     const f = await newFlac()
@@ -128,7 +128,7 @@ describe('CliTagDriver — FLAC basic read/write round-trip', () => {
   })
 })
 
-describe('CliTagDriver — FLAC multi-value tags', () => {
+describe('TagDrivers — FLAC multi-value tags', () => {
   test('writes and reads an array value as multiple Vorbis comments', async () => {
     if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
     const f = await newFlac()
@@ -142,7 +142,7 @@ describe('CliTagDriver — FLAC multi-value tags', () => {
   })
 })
 
-describe('CliTagDriver — FLAC UTF-8', () => {
+describe('TagDrivers — FLAC UTF-8', () => {
   test('accented characters survive round-trip', async () => {
     if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
     const f = await newFlac()
@@ -174,7 +174,7 @@ describe('CliTagDriver — FLAC UTF-8', () => {
   })
 })
 
-describe('CliTagDriver — FLAC readFileInfo', () => {
+describe('TagDrivers — FLAC readFileInfo', () => {
   test('returns flac format and a duration string', async () => {
     if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
     const f = await newFlac()

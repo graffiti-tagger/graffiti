@@ -4,6 +4,7 @@ import { fetchCoverArt } from './coverart.js'
 import { fetchWithTimeout, MUSICBRAINZ_TIMEOUT_MS } from '../fetchWithTimeout.js'
 import { addEmbeddedArt } from '../art.js'
 import { driverFor } from '../drivers/index.js'
+import { updateTags } from '../tagWriter.js'
 import { getDb, getTagPrefs, getTrackByPath, TrackRow } from '../db.js'
 import { computeHealth } from './health.js'
 import { fileIdentifiers, makeRateLimiter } from './process.js'
@@ -411,12 +412,9 @@ export async function refetchAlbums(
           result.healthBefore = Math.min(result.healthBefore, healthBefore)
 
           if (!dryRun) {
-            const driver = driverFor(t.path)
-            await driver.writeTags(t.path, changes)
+            const { after: written } = await updateTags(t.path, changes, { source: 'tags', reason: 'Tags written from MusicBrainz (refetch)' })
 
-            // Verify the tags were actually persisted. readTags may throw or
-            // return an empty map if the write did not take effect.
-            const written: Record<string, unknown> = await driver.readTags(t.path)
+            // Verify the tags were actually persisted
             const persisted = Object.entries(changes).every(([k, v]) => {
               const got = written[k]
               if (got == null) return false
@@ -425,7 +423,7 @@ export async function refetchAlbums(
             if (!persisted) {
               throw new Error(`Tags not persisted for ${t.path}`)
             }
-            await rescanFile(t.path, driver)
+            await rescanFile(t.path, driverFor(t.path))
           }
 
           // Health after

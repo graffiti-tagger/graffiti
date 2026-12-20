@@ -4,9 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentFlac, makeSilentMp3, makeSilentOgg, makeSilentM4a } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 
-const driver = new CliTagDriver({ metaflac: BINS.metaflac, vorbiscomment: BINS.vorbiscomment, AtomicParsley: BINS.AtomicParsley })
+const driver = new TagDrivers({ metaflac: BINS.metaflac, vorbiscomment: BINS.vorbiscomment, AtomicParsley: BINS.AtomicParsley })
 
 let dir: string
 before(async () => { dir = await mkdtemp(join(tmpdir(), 'gt-remove-tags-')) })

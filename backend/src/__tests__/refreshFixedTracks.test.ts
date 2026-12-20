@@ -4,8 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, hasBin, makeSilentFlac } from './helpers.js'
-import { CliTagDriver } from '../drivers/CliTagDriver.js'
-import { initDrivers } from '../drivers/index.js'
+import { TagDrivers, initDrivers } from '../drivers/index.js'
 import { getDb, getTrackByPath } from '../db.js'
 import { refreshFixedTracks, rescanFile } from '../scanner.js'
 import { queryEvents } from '../eventLog.js'
@@ -19,7 +18,7 @@ after(async () => { db.close(); await rm(dir, { recursive: true, force: true }) 
 test('after Fix rewrites a file, its database row shows the new tags', async t => {
   if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('needs metaflac and ffmpeg')
   initDrivers({ metaflac: BINS.metaflac })
-  const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+  const driver = new TagDrivers({ metaflac: BINS.metaflac })
 
   const file = join(dir, 'track.flac')
   await makeSilentFlac(file)

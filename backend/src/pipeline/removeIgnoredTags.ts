@@ -1,4 +1,5 @@
 import { driverFor } from '../drivers/index.js'
+import { removeTags } from '../tagWriter.js'
 import { rescanFile } from '../scanner.js'
 import { logicalTagKey } from '../tagKeys.js'
 import { errorDetails, log } from '../eventLog.js'
@@ -22,12 +23,10 @@ export async function removeIgnoredTags(
   for (let i = 0; i < paths.length; i++) {
     const filePath = paths[i]
     try {
-      const driver = driverFor(filePath)
-      const keys = Object.keys(await driver.readTags(filePath)).filter(k => ignored.has(logicalTagKey(k)))
-      if (keys.length) {
-        await driver.removeTags(filePath, keys)
-        log.debug('tags', 'Ignored tags removed', { path: filePath, details: { keys } })
-        await rescanFile(filePath, driver)
+      const { changes } = await removeTags(filePath, current => Object.keys(current).filter(k => ignored.has(logicalTagKey(k))),
+        { source: 'tags', reason: 'Ignored tags removed', level: 'debug' })
+      if (changes.length) {
+        await rescanFile(filePath, driverFor(filePath))
         result.changed++
       }
     } catch (err) {

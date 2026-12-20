@@ -6,14 +6,14 @@ import { join } from 'node:path'
 import {
   BINS, hasBin, execFileP, makeSilentFlac, makeSilentMp3, makeSilentOgg, makeSilentM4a,
 } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 
 // Lyrics with a blank line, a line that looks like a tag, a backslash and CRLF.
 const LYRICS = 'First line\nTITLE=Not a tag\n\nBack\\slash and ünïcode\r\nLast line'
 const COMMENT = 'Comment line 1\nComment line 2'
 const UNSYNCED = 'Verse one\n\nChorus'
 
-const driver = new CliTagDriver({
+const driver = new TagDrivers({
   metaflac: BINS.metaflac, vorbiscomment: BINS.vorbiscomment, AtomicParsley: BINS.AtomicParsley,
 })
 
@@ -43,7 +43,7 @@ async function assertRoundTrip(f: string): Promise<void> {
   assert.deepEqual(second, first)
 }
 
-describe('CliTagDriver — multi-line values', () => {
+describe('TagDrivers — multi-line values', () => {
   test('FLAC: multi-line values round-trip', async t => {
     if (!(await have(BINS.metaflac, BINS.ffmpeg))) { t.skip('metaflac and ffmpeg required'); return }
     const f = file('.flac')

@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentFlac, makeSilentMp3 } from './helpers.js'
-import { CliTagDriver } from '../drivers/CliTagDriver.js'
+import { TagDrivers } from '../drivers/index.js'
 import { addEmbeddedArt, removeEmbeddedArt, extractAllFlacArt, extractAllMp3Art } from '../art.js'
 import { getDb } from '../db.js'
 import { queryEvents } from '../eventLog.js'
@@ -51,7 +51,7 @@ test('MP3: embedding a front cover replaces the old one and keeps other pictures
   if (!(await hasBin(BINS.ffmpeg))) return t.skip('needs ffmpeg')
   const file = join(dir, 'track.mp3')
   await makeSilentMp3(file)
-  await new CliTagDriver({}).writeTags(file, { title: 'Song' }) // art needs an existing ID3v2 tag
+  await new TagDrivers({}).writeTags(file, { title: 'Song' }) // art needs an existing ID3v2 tag
   await embedThree(file)
   assert.deepEqual(summary(await extractAllMp3Art(file)), [[FRONT, 'blue'], [BACK, 'green']])
 })
@@ -65,7 +65,7 @@ test('FLAC and MP3: removing art writes a new file and renames it into place', a
   const mp3 = join(dir, 'remove.mp3')
   await makeSilentFlac(flac)
   await makeSilentMp3(mp3)
-  await new CliTagDriver({}).writeTags(mp3, { title: 'Song' })
+  await new TagDrivers({}).writeTags(mp3, { title: 'Song' })
   for (const file of [flac, mp3]) {
     await addEmbeddedArt(file, images.red, 'image/png', FRONT, bins)
     const before = (await stat(file)).ino
@@ -74,7 +74,7 @@ test('FLAC and MP3: removing art writes a new file and renames it into place', a
   }
   assert.deepEqual(await extractAllFlacArt(flac), [])
   assert.deepEqual(await extractAllMp3Art(mp3), [])
-  assert.equal((await new CliTagDriver({}).readTags(mp3)).title, 'Song')
+  assert.equal((await new TagDrivers({}).readTags(mp3)).title, 'Song')
   assert.deepEqual(await leftovers(), [])
 })
 
@@ -85,7 +85,7 @@ test('FLAC and MP3: concurrent art writes to one file do not collide', async t =
   const mp3 = join(dir, 'concurrent.mp3')
   await makeSilentFlac(flac)
   await makeSilentMp3(mp3)
-  await new CliTagDriver({}).writeTags(mp3, { title: 'Song' })
+  await new TagDrivers({}).writeTags(mp3, { title: 'Song' })
   for (const file of [flac, mp3]) {
     await Promise.all([
       addEmbeddedArt(file, images.red, 'image/png', FRONT, bins),

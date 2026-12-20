@@ -8,9 +8,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentFlac, makeSilentOgg } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 
-const driver = new CliTagDriver({ metaflac: BINS.metaflac, vorbiscomment: BINS.vorbiscomment })
+const driver = new TagDrivers({ metaflac: BINS.metaflac, vorbiscomment: BINS.vorbiscomment })
 
 let tmpDir: string
 before(async () => { tmpDir = await mkdtemp(join(tmpdir(), 'gt-vorbis-names-')) })

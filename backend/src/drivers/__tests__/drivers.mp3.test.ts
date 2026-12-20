@@ -4,9 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentMp3 } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 
-const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+const driver = new TagDrivers({ metaflac: BINS.metaflac })
 
 let tmpDir: string
 
@@ -19,14 +19,14 @@ async function newMp3(name = `track-${Date.now()}.mp3`): Promise<string> {
   return p
 }
 
-describe('CliTagDriver — MP3 canHandle', () => {
+describe('TagDrivers — MP3 canHandle', () => {
   test('accepts .mp3 extension', () => {
     assert.ok(driver.canHandle('/path/to/track.mp3'))
     assert.ok(driver.canHandle('/path/to/track.MP3'))
   })
 })
 
-describe('CliTagDriver — MP3 basic read/write round-trip', () => {
+describe('TagDrivers — MP3 basic read/write round-trip', () => {
   test('writes and reads back standard ID3v2 tags', async () => {
     if (!(await hasBin(BINS.ffmpeg))) return
     const f = await newMp3()
@@ -75,7 +75,7 @@ describe('CliTagDriver — MP3 basic read/write round-trip', () => {
   })
 })
 
-describe('CliTagDriver — MP3 TXXX frames (custom tags)', () => {
+describe('TagDrivers — MP3 TXXX frames (custom tags)', () => {
   test('writes and reads back a custom TXXX tag', async () => {
     if (!(await hasBin(BINS.ffmpeg))) return
     const f = await newMp3()
@@ -94,7 +94,7 @@ describe('CliTagDriver — MP3 TXXX frames (custom tags)', () => {
   })
 })
 
-describe('CliTagDriver — MP3 date written by other taggers', () => {
+describe('TagDrivers — MP3 date written by other taggers', () => {
   test('a new date replaces a recording time (TDRC) set by Picard or similar', async t => {
     if (!(await hasBin(BINS.ffmpeg))) return t.skip('needs ffmpeg')
     // ffmpeg writes the date to TDRC in an ID3v2.4 tag, as Picard does

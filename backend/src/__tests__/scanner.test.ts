@@ -13,12 +13,12 @@ process.env.GT_DATA_DIR = dbDir
 import { getDb, upsertTrack } from '../db.js'
 import { queryEvents } from '../eventLog.js'
 import { rescanFile, scanLibrary, rebuildLibrary } from '../scanner.js'
-import { CliTagDriver } from '../drivers/CliTagDriver.js'
+import { TagDrivers } from '../drivers/index.js'
 import { mkdirSync, symlinkSync } from 'node:fs'
 
 mkdirSync(dbDir, { recursive: true })
 
-const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+const driver = new TagDrivers({ metaflac: BINS.metaflac })
 
 let tmpLib: string
 

@@ -1,7 +1,7 @@
 import path from 'path'
 
 /**
- * The formats Graffiti can tag and index: the ones CliTagDriver handles and
+ * The formats Graffiti can tag and index: the ones the tag drivers (drivers/) handle and
  * the library scanner picks up. Ingest, the inbox watcher, the inbox listing
  * and ReplayGain grouping all use this list.
  */

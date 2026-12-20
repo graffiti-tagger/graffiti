@@ -4,13 +4,13 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BINS, execFileP, hasBin, makeSilentFlac } from '../../__tests__/helpers.js'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 import { getDb } from '../../db.js'
 
 // The driver logs batch-read fallbacks; keep those events out of the real database
 process.env.GT_DATA_DIR = await mkdtemp(join(tmpdir(), 'gt-batch-db-'))
 
-const driver = new CliTagDriver({ metaflac: BINS.metaflac })
+const driver = new TagDrivers({ metaflac: BINS.metaflac })
 
 let tmpDir: string
 
@@ -23,7 +23,7 @@ async function newFlac(name: string): Promise<string> {
   return p
 }
 
-describe('CliTagDriver — readTagsBatch (FLAC)', () => {
+describe('TagDrivers — readTagsBatch (FLAC)', () => {
   test('reads tags for multiple files in one metaflac call', async () => {
     if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
 
@@ -142,7 +142,7 @@ describe('CliTagDriver — readTagsBatch (FLAC)', () => {
   })
 })
 
-describe('CliTagDriver — readDurationsBatch (FLAC)', () => {
+describe('TagDrivers — readDurationsBatch (FLAC)', () => {
   test('returns duration for each file', async () => {
     if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
 

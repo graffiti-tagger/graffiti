@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CliTagDriver } from '../CliTagDriver.js'
+import { TagDrivers } from '../index.js'
 
 const exec = promisify(execFile)
 const ffmpeg = process.env.TEST_FFMPEG ?? 'ffmpeg'
@@ -23,7 +23,7 @@ test('M4A tags round-trip and partial updates preserve totals and identifiers', 
   t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'track.m4a')
   await exec(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'aac', file])
-  const driver = new CliTagDriver({ AtomicParsley: atomic })
+  const driver = new TagDrivers({ AtomicParsley: atomic })
   await driver.writeTags(file, {
     title: 'Björk', tracknumber: '1', tracktotal: '10', discnumber: '2', disctotal: '3',
     musicbrainz_recordingid: 'recording-id', musicbrainz_releaseid: 'release-id',
@@ -80,7 +80,7 @@ test('M4A track and disc totals are kept apart from their numbers', async t => {
   }
   const dir = await mkdtemp(join(tmpdir(), 'gt-m4a-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const driver = new CliTagDriver({ AtomicParsley: atomic })
+  const driver = new TagDrivers({ AtomicParsley: atomic })
   let n = 0
   const fresh = async (tags: Record<string, string>) => {
     const file = join(dir, `t${n++}.m4a`)

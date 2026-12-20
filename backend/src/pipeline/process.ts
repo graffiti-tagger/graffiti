@@ -8,6 +8,7 @@ import { generateFingerprint } from '../fingerprint.js'
 import { extractAllFlacArt, extractAllMp3Art, addEmbeddedArt } from '../art.js'
 import { fetchCoverArt } from './coverart.js'
 import { driverFor } from '../drivers/index.js'
+import { updateTags } from '../tagWriter.js'
 import { getDb, getAllTracks } from '../db.js'
 import type { Config } from '../config.js'
 import { errorDetails, log } from '../eventLog.js'
@@ -653,12 +654,12 @@ export async function processFiles(
       if (result.bestMatch && !result.albumMismatch && !result.idMismatch?.length && result.confidence >= config.acoustidConfidenceThreshold && !result.isDuplicate) {
         try {
           const rel = chosenRelease
-          const driver = driverFor(filePath)
-          const existing = await driver.readTags(filePath).catch(() => ({}) as Record<string, string>)
+          const match = result.bestMatch
           const acoustidId = result.acoustidMatches[0]?.acoustidId
-          await driver.writeTags(filePath, { ...existing as Record<string, string>, ...confidentMatchTags(existing, result.bestMatch, rel, acoustidId) })
+          const { before } = await updateTags(filePath, existing => confidentMatchTags(existing, match, rel, acoustidId),
+            { source: 'tags', reason: 'MusicBrainz tags written for a confident match' })
           // The file's own IDs are kept; say so when the match disagrees with them.
-          const conflicts = identifierConflicts(existing, result.bestMatch, rel, acoustidId)
+          const conflicts = identifierConflicts(before, match, rel, acoustidId)
           if (conflicts.length) {
             result.idConflicts = conflicts
             const keys = conflicts.map(c => c.key).join(', ')

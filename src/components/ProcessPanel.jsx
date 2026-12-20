@@ -1,6 +1,7 @@
 import React from 'react'
 import { pressable } from '../lib/a11y.js'
 import { toast } from './Toast.jsx'
+import TagName from './TagName.jsx'
 import { fingerprintReleases, rankReleaseCandidates } from './releaseCandidates.js'
 import { promoteOutcome } from './promoteOutcome.js'
 import { sendJSON, errorMessage } from '../lib/api.js'
@@ -179,18 +180,10 @@ const FileStatusRow = ({ path: filePath, status: fs }) => {
 // ─── AlbumReviewDialog ────────────────────────────────────────────────────────
 
 const COUNTRY_NAMES = { GB: 'UK', US: 'US', DE: 'DE', FR: 'FR', JP: 'JP', AU: 'AU', CA: 'CA', XW: 'Worldwide', XE: 'Europe', XU: 'Universal' }
-const SHARED_FIELDS = [
-  { key: 'albumartist', label: 'Album artist' },
-  { key: 'album',       label: 'Album'        },
-  { key: 'date',        label: 'Year'         },
-]
+// Shown under each tag's display name (Settings → Tags)
+const SHARED_FIELDS = ['albumartist', 'album', 'date']
 // Artist is per track: a release often credits tracks differently from the album.
-const TRACK_FIELDS = [
-  { key: 'title',       label: 'Title'   },
-  { key: 'artist',      label: 'Artist'  },
-  { key: 'tracknumber', label: 'Track #' },
-  { key: 'discnumber',  label: 'Disc'    },
-]
+const TRACK_FIELDS = ['title', 'artist', 'tracknumber', 'discnumber']
 
 const leadingNumber = v => { const m = /^\s*(\d+)/.exec(String(v ?? '')); return m ? Number(m[1]) : Infinity }
 
@@ -500,7 +493,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
                   <span style={{ fontSize: 10, color: 'var(--ink-4)' }}>MusicBrainz</span>
                   <span style={{ fontSize: 10, color: 'var(--ink-4)', textAlign: 'center' }}>Keep</span>
                 </div>
-                {SHARED_FIELDS.map(({ key, label }) => {
+                {SHARED_FIELDS.map(key => {
                   const current  = firstExistingTags[key] ?? ''
                   const proposed = sharedTags[key] ?? ''
                   const differs  = proposed !== '' && proposed !== current
@@ -511,7 +504,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
                       padding: '5px 0',
                       background: differs && !kept ? 'color-mix(in oklch, var(--cyan) 8%, transparent)' : undefined,
                     }}>
-                      <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>{label}</span>
+                      <span style={{ fontSize: 11, color: 'var(--ink-4)' }}><TagName tagKey={key} /></span>
                       <span style={{ fontSize: 12, fontFamily: 'var(--f-mono)', color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {current || <span style={{ opacity: 0.35 }}>—</span>}
                       </span>
@@ -534,12 +527,12 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
               <>
                 <div className="label" style={{ marginBottom: 10 }}>Album fields</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {SHARED_FIELDS.map(({ key, label }) => {
+                  {SHARED_FIELDS.map(key => {
                     const existing = firstExistingTags[key] ?? ''
                     const showDiff = !!existing && (sharedTags[key] ?? '') !== existing
                     return (
                       <div key={key} style={{ display: 'grid', gridTemplateColumns: '110px 1fr', alignItems: 'start', gap: 10 }}>
-                        <span className="label" style={{ margin: 0, paddingTop: 6 }}>{label}</span>
+                        <span className="label" style={{ margin: 0, paddingTop: 6 }}><TagName tagKey={key} /></span>
                         <div>
                           <input className="field" value={sharedTags[key] ?? ''}
                             onChange={e => setSharedTags(t => ({ ...t, [key]: e.target.value }))}
@@ -568,10 +561,10 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
                   const filename = p.split('/').pop()
                   const existing = fileStatuses[p]?.result?.existingTags ?? {}
                   const tt = trackTags[p] ?? {}
-                  const diffs = TRACK_FIELDS.map(({ key, label }) => {
+                  const diffs = TRACK_FIELDS.map(key => {
                     const current  = existing[key] ?? ''
                     const proposed = tt[key] ?? ''
-                    return { key, label, current, proposed,
+                    return { key, current, proposed,
                       differs: proposed !== '' && proposed !== current,
                       kept: ignoredKeys.has(`${p}:${key}`),
                     }
@@ -598,7 +591,7 @@ export const AlbumReviewDialog = ({ group, fileStatuses, onAccepted, onClose, ap
                           paddingLeft: 28, padding: '3px 0 3px 28px',
                           background: d.differs && !d.kept ? 'color-mix(in oklch, var(--cyan) 8%, transparent)' : undefined,
                         }}>
-                          <span style={{ fontSize: 10, color: 'var(--ink-4)' }}>{d.label}</span>
+                          <span style={{ fontSize: 10, color: 'var(--ink-4)' }}><TagName tagKey={d.key} /></span>
                           <span style={{ fontSize: 11, fontFamily: 'var(--f-mono)', color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {d.current || <span style={{ opacity: 0.35 }}>—</span>}
                           </span>
