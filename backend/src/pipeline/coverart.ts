@@ -107,3 +107,6 @@ export async function fetchCoverImage(releaseId: string, imageId: string, size: 
   if (!ID_RE.test(releaseId) || !/^\d+$/.test(imageId)) return null
   return fetchImage(`${CAA_BASE}/release/${releaseId}/${imageId}${size}`, 'release', timeoutMs)
 }
+
+/** The size suffix for a coverArtSize setting ('1200' when unset). */
+export const coverSizeSuffix = (size: string | undefined): CoverSize => size === 'original' ? '' : size === '500' ? '-500' : '-1200'

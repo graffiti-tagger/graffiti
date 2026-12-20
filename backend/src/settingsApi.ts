@@ -56,8 +56,11 @@ export function settingsFromUpdate(body: unknown, stored: Config): Config {
       throw new SettingsError(`folderArtFileName must be a file name ending in ${[...IMAGE_EXTS].join(', ')}`)
     }
   }
-  if (update.folderImageCountsAsCover !== undefined && typeof update.folderImageCountsAsCover !== 'boolean') {
-    throw new SettingsError('folderImageCountsAsCover must be true or false')
+  for (const key of ['folderImageCountsAsCover', 'saveArtToFolder', 'fetchArtOnAccept'] as const) {
+    if (update[key] !== undefined && typeof update[key] !== 'boolean') throw new SettingsError(`${key} must be true or false`)
+  }
+  if (update.coverArtSize !== undefined && !['original', '1200', '500'].includes(update.coverArtSize)) {
+    throw new SettingsError('coverArtSize must be original, 1200 or 500')
   }
 
   const checksProblem = healthChecksProblem(update.healthChecks)

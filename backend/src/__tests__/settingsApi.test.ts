@@ -107,3 +107,10 @@ test('PUT checks the folder art file name and the folder cover option', () => {
   assert.equal(settingsFromUpdate({ folderImageCountsAsCover: true }, stored()).folderImageCountsAsCover, true)
   assert.throws(() => settingsFromUpdate({ folderImageCountsAsCover: 'yes' }, stored()), /folderImageCountsAsCover/)
 })
+
+test('PUT checks the cover art options', () => {
+  assert.equal(settingsFromUpdate({ coverArtSize: 'original', fetchArtOnAccept: false, saveArtToFolder: true }, stored()).coverArtSize, 'original')
+  assert.throws(() => settingsFromUpdate({ coverArtSize: '9000' }, stored()), /coverArtSize/)
+  assert.throws(() => settingsFromUpdate({ fetchArtOnAccept: 1 }, stored()), /fetchArtOnAccept/)
+  assert.throws(() => settingsFromUpdate({ saveArtToFolder: 'no' }, stored()), /saveArtToFolder/)
+})

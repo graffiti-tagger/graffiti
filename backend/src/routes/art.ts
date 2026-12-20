@@ -9,7 +9,7 @@ import {
   extractAllArt, listFolderImages, findFolderCover, removeEmbeddedArt, addEmbeddedArt,
   pictureTypeLabel, IMAGE_EXTS,
 } from '../art.js'
-import type { fetchCoverArt, fetchCoverImage, listCoverArt, CoverArtListing } from '../pipeline/coverart.js'
+import { coverSizeSuffix, type fetchCoverArt, type fetchCoverImage, type listCoverArt, type CoverArtListing } from '../pipeline/coverart.js'
 import { hasFrontCover } from '../pipeline/health.js'
 import { m4aArtProblem } from '../drivers/M4aDriver.js'
 import { driverFor } from '../drivers/index.js'
@@ -251,14 +251,14 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     const had = trackPaths.filter((_, i) => has[i])
     const missing = trackPaths.filter((_, i) => !has[i])
     if (missing.length === 0) return { added: [], had, source: null, notFound: false }
+    const config = await deps.config()
     let cover: Awaited<ReturnType<typeof fetchCoverArt>>
     try {
-      cover = await deps.fetchCoverArt({ releaseId, releaseGroupId })
+      cover = await deps.fetchCoverArt({ releaseId, releaseGroupId }, coverSizeSuffix(config.coverArtSize))
     } catch (e) {
       throw HttpError.wrap(e, 'art', { status: 502, message: 'Cover art download failed', details: { releaseId, releaseGroupId } })
     }
     if (!cover) return { added: [], had, source: null, notFound: true }
-    const config = await deps.config()
     const results = await Promise.allSettled(missing.map(p => addEmbeddedArt(p, cover.data, cover.mimeType, 3, config.bins)))
     await refreshIndexed(missing.filter((_, i) => results[i].status === 'fulfilled'))
     artOutcome(deps, 'Cover art added for the accepted release', missing, results)

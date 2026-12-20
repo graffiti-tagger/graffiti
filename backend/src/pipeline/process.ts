@@ -7,7 +7,7 @@ import { ACOUSTID_APP_KEY } from '../constants.js'
 import { musicbrainz, musicbrainzCredentials, normalizeMusicBrainzText, type MBRecording, type MBRelease, type MBReleaseCandidate, type MBReleaseDetail } from '../musicbrainz/client.js'
 import { generateFingerprint } from '../fingerprint.js'
 import { addEmbeddedArt, findFolderCover } from '../art.js'
-import { fetchCoverArt } from './coverart.js'
+import { coverSizeSuffix, fetchCoverArt } from './coverart.js'
 import { driverFor } from '../drivers/index.js'
 import { updateTags } from '../tagWriter.js'
 import { getDb, getAllTracks } from '../db.js'
@@ -720,7 +720,7 @@ export async function processFiles(
         if (!hasArt && chosenRelease && shouldFetchCoverArt(result, config.acoustidConfidenceThreshold)) {
           const rel = chosenRelease
           try {
-            const cover = await fetchCoverArt({ releaseId: rel.id, releaseGroupId: rel.releaseGroupId })
+            const cover = await fetchCoverArt({ releaseId: rel.id, releaseGroupId: rel.releaseGroupId }, coverSizeSuffix(config.coverArtSize))
             if (cover) {
               await addEmbeddedArt(filePath, cover.data, cover.mimeType, 3, config.bins)
               hasArt = true

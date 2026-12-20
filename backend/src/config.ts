@@ -42,6 +42,12 @@ export interface Config {
   folderImageCountsAsCover: boolean
   /** The name cover art is saved under as a folder image; the extension follows the image's format. */
   folderArtFileName: string
+  /** The cover art step's "also save as a folder image" box starts ticked. */
+  saveArtToFolder: boolean
+  /** Accepting a reviewed match adds the release's front cover to tracks without one. */
+  fetchArtOnAccept: boolean
+  /** The Cover Art Archive size downloaded for embedding: 'original' or the longest side in pixels. */
+  coverArtSize: 'original' | '1200' | '500'
   /** Lowest level stored in the event log: debug, info, warn or error. */
   logLevel: 'debug' | 'info' | 'warn' | 'error'
 }
@@ -120,6 +126,9 @@ const DEFAULTS: Config = {
   healthChecks: normalizeHealthChecks(undefined),
   folderImageCountsAsCover: false,
   folderArtFileName: 'cover.jpg',
+  saveArtToFolder: false,
+  fetchArtOnAccept: true,
+  coverArtSize: '1200',
 }
 
 function configPath(): string {
