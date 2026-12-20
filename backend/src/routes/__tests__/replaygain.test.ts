@@ -25,12 +25,28 @@ test('POST /api/library/replaygain runs once per folder and re-reads the files',
   assert.deepEqual(rescanned, [a, b])
 })
 
-test('POST /api/inbox/replaygain runs once over all the files', async () => {
+test('POST /api/library/replaygain runs once per album when a folder holds several', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const a1 = await flacFile(join(env.library, 'Mixed', 'a1.flac'), { albumartist: 'X', album: 'One' })
+  const b1 = await flacFile(join(env.library, 'Mixed', 'b1.flac'), { albumartist: 'X', album: 'Two' })
+  const a2 = await flacFile(join(env.library, 'Mixed', 'a2.flac'), { albumartist: 'X', album: 'One' })
+  const runs: string[][] = []
+  const app = await routeApp(replayGainRoutes, { runReplayGain: async paths => { runs.push(paths) }, rescanFile: async () => {} })
+  const res = await app.inject({ method: 'POST', url: '/api/library/replaygain', payload: { paths: [a1, b1, a2] } })
+  assert.deepEqual(res.json(), { ok: true })
+  assert.deepEqual(runs, [[a1, a2], [b1]])
+})
+
+test('POST /api/inbox/replaygain runs once per album', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const a1 = await flacFile(join(env.inbox, 'Flat', 'a1.flac'), { album: 'One' })
+  const b1 = await flacFile(join(env.inbox, 'Flat', 'b1.flac'), { album: 'Two' })
+  const a2 = await flacFile(join(env.inbox, 'Flat', 'a2.flac'), { album: 'One' })
+  const c1 = await flacFile(join(env.inbox, 'Other', 'c1.flac'), { album: 'One' })
   const runs: string[][] = []
   const app = await routeApp(replayGainRoutes, { runReplayGain: async paths => { runs.push(paths) } })
-  const files = [join(env.inbox, 'A', '01.flac'), join(env.inbox, 'B', '01.flac')]
-  assert.deepEqual((await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: files } })).json(), { ok: true })
-  assert.deepEqual(runs, [files])
+  assert.deepEqual((await app.inject({ method: 'POST', url: '/api/inbox/replaygain', payload: { paths: [a1, b1, a2, c1] } })).json(), { ok: true })
+  assert.deepEqual(runs, [[a1, a2], [b1], [c1]])
 })
 
 test('a failed rsgain run is a 500 naming the folder', async () => {

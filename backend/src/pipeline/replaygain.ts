@@ -1,6 +1,8 @@
 import fs from 'fs/promises'
 import path from 'path'
 import { isSupportedAudio } from '../audioFormats.js'
+import { driverFor } from '../drivers/index.js'
+import { fileIdentifiers } from './process.js'
 import { runTool, timeoutForFiles, REPLAYGAIN_BASE_MS, REPLAYGAIN_MS_PER_MB } from '../runTool.js'
 
 export async function runReplayGain(
@@ -24,47 +26,95 @@ export async function runReplayGain(
   await runTool(rsgainBin, args, { timeoutMs, maxBuffer: 16 * 1024 * 1024, file: path.dirname(filePaths[0]), logTimeout: false, signal: null })
 }
 
+type Tags = Record<string, unknown>
+
+function firstStr(tags: Tags, key: string): string {
+  const v = tags[key]
+  if (v == null) return ''
+  return String(Array.isArray(v) ? (v[0] ?? '') : v)
+}
+
 /**
- * Library ReplayGain batch: which files to scan together, keyed by folder.
- * Album gain depends on every track of the album, so with scope "missing" a
- * folder with any track lacking ReplayGain is rescanned as a whole.
+ * Splits files into albums for album gain: same folder, album artist and
+ * album, like refetch. A folder in a flat inbox can hold several albums.
+ * Only the album artist tag is used (not the track artist), so a compilation
+ * without one stays one album. Within an album name, tracks tagged with
+ * different MusicBrainz release IDs are different releases; when there is
+ * only one release ID, tracks without one (still under review) belong to it.
+ * Files with no tags fall back to one group per folder.
+ */
+export function groupByAlbum(files: Array<{ path: string; tags: Tags }>): string[][] {
+  const byName = new Map<string, Array<{ path: string; releaseId: string }>>()
+  for (const f of files) {
+    const key = [path.dirname(f.path), firstStr(f.tags, 'albumartist'), firstStr(f.tags, 'album')].join('\u0000')
+    if (!byName.has(key)) byName.set(key, [])
+    byName.get(key)!.push({ path: f.path, releaseId: fileIdentifiers(f.tags).releaseIds[0] ?? '' })
+  }
+  const groups: string[][] = []
+  for (const tracks of byName.values()) {
+    const releases = new Set(tracks.map(t => t.releaseId).filter(Boolean))
+    if (releases.size <= 1) { groups.push(tracks.map(t => t.path)); continue }
+    const byRelease = new Map<string, string[]>()
+    for (const t of tracks) {
+      if (!byRelease.has(t.releaseId)) byRelease.set(t.releaseId, [])
+      byRelease.get(t.releaseId)!.push(t.path)
+    }
+    groups.push(...byRelease.values())
+  }
+  return groups
+}
+
+function parseTags(json: string): Tags {
+  try { return JSON.parse(json || '{}') as Tags } catch { return {} }
+}
+
+/**
+ * Library ReplayGain batch: which files to scan together, one group per
+ * album. Album gain depends on every track of the album, so with scope
+ * "missing" an album with any track lacking ReplayGain is rescanned as a whole.
  */
 export function libraryReplayGainGroups(
   rows: Array<{ path: string; tags_json: string }>,
   scope: 'missing' | 'all',
-): Map<string, string[]> {
-  const byDir = new Map<string, string[]>()
-  const needsScan = new Set<string>()
-  for (const r of rows) {
-    const dir = path.dirname(r.path)
-    if (!byDir.has(dir)) byDir.set(dir, [])
-    byDir.get(dir)!.push(r.path)
-    if (scope === 'all') { needsScan.add(dir); continue }
-    let tags: Record<string, unknown> = {}
-    try { tags = JSON.parse(r.tags_json || '{}') as Record<string, unknown> } catch { /* treat as missing */ }
-    if (tags.replaygain_track_gain == null || tags.replaygain_track_gain === '') needsScan.add(dir)
-  }
-  for (const dir of [...byDir.keys()]) if (!needsScan.has(dir)) byDir.delete(dir)
-  return byDir
+): string[][] {
+  const tagsByPath = new Map(rows.map(r => [r.path, parseTags(r.tags_json)]))
+  const groups = groupByAlbum(rows.map(r => ({ path: r.path, tags: tagsByPath.get(r.path)! })))
+  if (scope === 'all') return groups
+  return groups.filter(g => g.some(p => {
+    const gain = tagsByPath.get(p)!.replaygain_track_gain
+    return gain == null || gain === ''
+  }))
+}
+
+/** Reads a file's tags, or {} when it can't be read. */
+export type ReadTags = (filePath: string) => Promise<Tags>
+
+async function readTagsOrEmpty(readTags: ReadTags, filePath: string): Promise<Tags> {
+  try { return await readTags(filePath) } catch { return {} }
+}
+
+/** These files split into albums (see groupByAlbum), reading their tags. */
+export async function albumGroupsOf(paths: string[], readTags: ReadTags = p => driverFor(p).readTags(p)): Promise<string[][]> {
+  const files = await Promise.all(paths.map(async p => ({ path: p, tags: await readTagsOrEmpty(readTags, p) })))
+  return groupByAlbum(files)
 }
 
 /**
- * Batch jobs: which files to scan together for album gain, keyed by folder.
- * Every audio file in the folder is included, not only the files processed
- * now: tracks still under review, or that arrived in an earlier watcher poll,
- * belong to the same album and must share its album gain.
+ * Batch jobs: which files to scan together for album gain, one group per
+ * album. Every audio file of the album in the folder is included, not only
+ * the files processed now: tracks still under review, or that arrived in an
+ * earlier watcher poll, belong to the same album and must share its album
+ * gain. Other albums in the same folder are left out.
  */
-export async function albumGainGroups(paths: string[]): Promise<Map<string, string[]>> {
-  const byDir = new Map<string, string[]>()
+export async function albumGainGroups(paths: string[], readTags: ReadTags = p => driverFor(p).readTags(p)): Promise<string[][]> {
+  const all = new Set<string>()
   for (const dir of new Set(paths.map(p => path.dirname(p)))) {
     let names: string[] = []
     try { names = await fs.readdir(dir) } catch { /* fall back to the given files */ }
-    const audio = names
-      .filter(n => !n.startsWith('.') && isSupportedAudio(n))
-      .sort()
-      .map(n => path.join(dir, n))
-    const given = paths.filter(p => path.dirname(p) === dir)
-    byDir.set(dir, [...new Set([...audio, ...given])].sort())
+    for (const n of names) if (!n.startsWith('.') && isSupportedAudio(n)) all.add(path.join(dir, n))
+    for (const p of paths) if (path.dirname(p) === dir) all.add(p)
   }
-  return byDir
+  const given = new Set(paths)
+  const groups = await albumGroupsOf([...all].sort(), readTags)
+  return groups.filter(g => g.some(p => given.has(p)))
 }
