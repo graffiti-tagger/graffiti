@@ -6,6 +6,7 @@ import { addEmbeddedArt } from '../art.js'
 import { driverFor } from '../drivers/index.js'
 import { getDb, getTagPrefs, getTrackByPath, TrackRow } from '../db.js'
 import { computeHealth } from './health.js'
+import { toLogicalTags } from '../tagKeys.js'
 import { makeRateLimiter } from './process.js'
 import { rescanFile } from '../scanner.js'
 import type { Config } from '../config.js'
@@ -102,8 +103,8 @@ export function groupByAlbum(tracks: TrackRow[]): AlbumGroup[] {
 
   for (const t of tracks) {
     let tags: Record<string, unknown> = {}
-    try { tags = JSON.parse(t.tags_json || '{}') } catch { /* keep empty */ }
-    const releaseId = firstStr(tags, 'musicbrainz_releaseid') ?? firstStr(tags, 'musicbrainz_albumid') ?? null
+    try { tags = toLogicalTags(JSON.parse(t.tags_json || '{}')) } catch { /* keep empty */ }
+    const releaseId = firstStr(tags, 'musicbrainz_releaseid') ?? null
     const albumartist = t.albumartist || t.artist || 'Unknown Artist'
     const album = t.album || 'Unknown Album'
 

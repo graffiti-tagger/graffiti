@@ -7,7 +7,7 @@ import {
   getTagPrefs, upsertTagPrefs, deleteTagPrefs,
   insertPendingSubmissions, getPendingSubmissions, hasPathInQueue,
   resolveSubmissions, updateSubmissionsChecked, removeStaleSubmissions,
-  getLibraryTree, trackToApiRow, getUnhealthyAlbums, getTagsJsonByPaths,
+  getLibraryTree, trackToApiRow, getUnhealthyAlbums, getTagsJsonByPaths, rereadTagsOnce,
 } from '../db.js'
 import type { Database } from 'better-sqlite3'
 
@@ -502,10 +502,27 @@ describe('db — trackToApiRow', () => {
     assert.ok(typeof api.id === 'number')
   })
 
-  test('musicbrainz_albumid maps to musicbrainz_releaseid (Picard legacy alias)', () => {
+  test('musicbrainz_albumid (Picard\'s name) maps to musicbrainz_releaseid', () => {
     upsertTrack(db, makeTrack({ tags_json: JSON.stringify({ musicbrainz_albumid: 'legacy-uuid' }) }))
     const row = getTrackByPath(db, makeTrack().path)!
     const api = trackToApiRow(row)
     assert.equal(api.musicbrainz_releaseid, 'legacy-uuid')
+  })
+})
+
+describe('db — tag names changed: files are read again', () => {
+  beforeEach(() => { db = makeTestDb() })
+
+  test('every track is read again at the next scan, once', () => {
+    upsertTrack(db, makeTrack({ path: '/music/a.flac' }))
+    upsertTrack(db, makeTrack({ path: '/music/b.mp3', format: 'mp3' }))
+    rereadTagsOnce(db)
+    assert.equal(getTrackByPath(db, '/music/a.flac')?.file_mtime, null)
+    assert.equal(getTrackByPath(db, '/music/b.mp3')?.file_mtime, null)
+
+    // A later scan stores the mtime again; later starts leave it alone
+    upsertTrack(db, makeTrack({ path: '/music/a.flac' }))
+    rereadTagsOnce(db)
+    assert.equal(getTrackByPath(db, '/music/a.flac')?.file_mtime, 1700000000)
   })
 })

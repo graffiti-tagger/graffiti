@@ -19,7 +19,7 @@ import { getDb, getAllTracks, getLibraryTree, getTagsJsonByPaths, getUnhealthyAl
 import { scanLibrary, rebuildLibrary, rescanFile, refreshFixedTracks } from './scanner.js'
 import { applyTrackQuery } from './trackQuery.js'
 import { deleteLibraryFiles } from './libraryDelete.js'
-import { toFileKeys, toLogicalTags } from './tagKeys.js'
+import { toLogicalTags } from './tagKeys.js'
 import { generateFingerprint } from './fingerprint.js'
 import { SUPPORTED_FORMATS_TEXT, UnsupportedFormatError, unsupportedFormatMessage } from './audioFormats.js'
 import { runTool, ToolTimeoutError, VERSION_TIMEOUT_MS } from './runTool.js'
@@ -490,14 +490,9 @@ async function start() {
       }
       try {
         const driver = driverFor(filePath)
-        // Vorbis comments (FLAC, OGG) are free-form names: write each edit to the
-        // name the file already uses for it, to avoid duplicate tags.
-        const ext = path.extname(filePath).toLowerCase()
-        const writes = ext === '.flac' || ext === '.ogg'
-          ? toFileKeys(req.body, await driver.readTags(filePath))
-          : req.body
-        await driver.writeTags(filePath, writes)
-        log.info('tags', 'Tags written', { path: filePath, details: { keys: Object.keys(writes) } })
+        // The driver writes each key under its standard name for the format
+        await driver.writeTags(filePath, req.body)
+        log.info('tags', 'Tags written', { path: filePath, details: { keys: Object.keys(req.body) } })
         await rescanFile(filePath, driver)
       } catch (err) {
         throw HttpError.wrap(err, 'tags', { message: 'Tags not written', path: filePath })
