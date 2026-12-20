@@ -125,7 +125,7 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
                   <div style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)' }}>Loading…</div>
                 ) : issues.length === 0 ? (
                   <div style={{ fontSize: 11, color: 'var(--green)', display: 'flex', alignItems: 'center', gap: 5 }}>
-                    <span>✓</span> All mandatory tags present
+                    <span>✓</span> No issues
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -133,10 +133,10 @@ const FixDialog = ({ paths, scope, albumName, onClose }) => {
                       const allMissing = issue.missing === issue.total
                       const color = allMissing ? 'var(--pink)' : 'var(--yellow)'
                       return (
-                        <div key={issue.key} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div key={issue.key} title={issue.hint} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <span style={{ color, fontSize: 10, flexShrink: 0 }}>●</span>
                           <span style={{ fontSize: 12, flex: 1, color: 'var(--ink-2)', minWidth: 0, overflowWrap: 'anywhere' }}>
-                            {issue.key === 'cover_art' ? 'Cover Art' : <TagName tagKey={issue.key} hintId={tagHintId('issue', issue.key)} />}
+                            {issue.kind && issue.kind !== 'missing_tag' ? (issue.label ?? issue.key) : <TagName tagKey={issue.key} hintId={tagHintId('issue', issue.key)} />}
                           </span>
                           <span style={{ fontSize: 10, fontFamily: 'var(--f-mono)', color: 'var(--ink-4)', flexShrink: 0 }}>
                             {issue.missing}{issue.total > 1 ? `/${issue.total}` : ''}

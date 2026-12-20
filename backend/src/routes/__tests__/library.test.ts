@@ -182,7 +182,9 @@ test('recompute-health and health-issues', async t => {
   assert.ok(recompute.updated >= 1)
   const issues = (await app.inject(post('/api/library/health-issues', { paths: [file] }))).json()
   assert.equal(issues.total, 1)
-  assert.deepEqual(issues.issues.find((i: { key: string }) => i.key === 'genre'), { key: 'genre', missing: 1, total: 1 })
+  assert.deepEqual(issues.issues.find((i: { key: string }) => i.key === 'genre'), {
+    key: 'genre', kind: 'missing_tag', missing: 1, total: 1, hint: 'Refetch from MusicBrainz or edit the tag.',
+  })
   assert.deepEqual((await app.inject(post('/api/library/health-issues', { paths: [] }))).json().total, 0)
 })
 
@@ -203,9 +205,38 @@ test('health-issues lists exactly what the stored score counts as missing', asyn
   const app = await routeApp(libraryRoutes)
   const issues = (await app.inject(post('/api/library/health-issues', { paths: ['/m/rg.flac', '/m/not-indexed.flac'] }))).json()
   // Before, ReplayGain and the recording ID were listed too, though the score counted them
-  assert.deepEqual(issues, { issues: [{ key: 'cover_art', missing: 1, total: 1 }], total: 1 })
+  assert.deepEqual(issues, { issues: [{ key: 'cover_art', kind: 'missing_art', missing: 1, total: 1, label: 'Front cover', hint: 'Refetch to download the cover, or add an image.' }], total: 1 })
   assert.equal(getTrackByPath(db, '/m/rg.flac')!.health_score, 75)
   await writeConfig(config)
+})
+
+test('health-summary and health-checks', async () => {
+  const db = getDb()
+  db.prepare('DELETE FROM tracks').run()
+  const config = await readConfig()
+  await writeConfig({ ...config, tagSettings: { title: 'mandatory' } })
+  const add = (path: string, tags: Record<string, string>) => upsertTrack(db, {
+    path, format: 'flac', file_size: 1, file_mtime: 1, file_birthtime: 1, title: tags.title ?? null, artist: null,
+    albumartist: 'A', album: 'Al', tracknumber: null, discnumber: null, date: null, genre: null,
+    duration: '3:00', tags_json: JSON.stringify(tags), health_score: tags.title ? 100 : 50, has_cover_art: 0, picture_types: '[]',
+  })
+  add('/m/a.flac', { title: 'T', replaygain_album_gain: '-7 dB' })
+  add('/m/b.flac', { title: 'T', replaygain_album_gain: '-6 dB' })
+  add('/m/c.flac', {})
+  const app = await routeApp(libraryRoutes)
+  assert.deepEqual((await app.inject({ url: '/api/library/health-summary' })).json(),
+    { tracks: 3, checked: 3, passing: 0, passingPercent: 0, albums: 1, albumsWithIssues: 1 })
+  const issues = (await app.inject(post('/api/library/health-issues', { paths: ['/m/a.flac', '/m/b.flac', '/m/c.flac'] }))).json()
+  assert.deepEqual(issues.issues.map((i: { kind: string; missing: number }) => [i.kind, i.missing]), [['album_gain_differs', 3], ['missing_tag', 1]])
+  assert.equal(issues.issues[0].hint, 'Run ReplayGain (rsgain) on the whole album.')
+  const albums = (await app.inject({ url: '/api/library/albums?unhealthy=1' })).json()
+  assert.deepEqual(albums.albums[0].issues.map((i: { key: string; count: number }) => [i.key, i.count]), [['album_gain_differs', 3], ['title', 1]])
+  const checks = (await app.inject({ url: '/api/library/health-checks' })).json()
+  assert.equal(checks.art[0].key, 'cover_art')
+  assert.deepEqual(checks.integrity.map((c: { id: string; stage: string }) => [c.id, c.stage]), [['decode', 'process'], ['fake_lossless', 'process'], ['track_length', 'health']])
+  assert.equal(checks.album[0].id, 'album_gain_differs')
+  await writeConfig(config)
+  db.prepare('DELETE FROM tracks').run()
 })
 
 test('health-issues refuses invalid input', async () => {

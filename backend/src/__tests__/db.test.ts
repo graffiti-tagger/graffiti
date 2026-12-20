@@ -1,3 +1,4 @@
+import { healthPolicy } from '../pipeline/health.js'
 import { test, describe, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { makeTestDb } from './helpers.js'
@@ -69,38 +70,57 @@ describe('db — upsertTrack / getTrackByPath', () => {
   })
 })
 
+const defaults = { title: 'mandatory', artist: 'mandatory', albumartist: 'mandatory', album: 'mandatory', tracknumber: 'mandatory', date: 'mandatory', cover_art: 'mandatory' } as const
+const policy = healthPolicy({ tagSettings: defaults })
+
 describe('db — getUnhealthyAlbums', () => {
   beforeEach(() => { db = makeTestDb() })
 
   test('returns empty array when no tracks', () => {
-    assert.deepEqual(getUnhealthyAlbums(db), [])
+    assert.deepEqual(getUnhealthyAlbums(db, policy), [])
   })
 
   test('excludes albums at 100% health', () => {
     upsertTrack(db, makeTrack({ path: '/a/1.flac', albumartist: 'A', album: 'Full Health', health_score: 100, has_cover_art: 1, tags_json: '{"title":"T","artist":"A","album":"Full Health","tracknumber":"1","date":"2020"}' }))
-    const result = getUnhealthyAlbums(db)
+    const result = getUnhealthyAlbums(db, policy)
     assert.equal(result.length, 0)
   })
 
   test('includes albums below 100% health with rollup counts', () => {
     upsertTrack(db, makeTrack({ path: '/a/1.flac', albumartist: 'A', album: 'Sick', health_score: 71, has_cover_art: 0, duration: null, genre: null, tracknumber: null, discnumber: null, tags_json: '{"title":"T","artist":"A","album":"Sick"}' }))
     upsertTrack(db, makeTrack({ path: '/a/2.flac', albumartist: 'A', album: 'Sick', health_score: 100, has_cover_art: 1, duration: '3:00', genre: 'Rock', tracknumber: '2', discnumber: '1', tags_json: '{"title":"T2","artist":"A","album":"Sick","tracknumber":"2","date":"2020"}' }))
-    const result = getUnhealthyAlbums(db)
+    const result = getUnhealthyAlbums(db, policy)
     assert.equal(result.length, 1)
     assert.equal(result[0].album, 'Sick')
     assert.equal(result[0].health_score, 71)
     assert.equal(result[0].n_tracks, 2)
-    assert.equal(result[0].missing_cover, 1)
-    assert.equal(result[0].missing_duration, 1)
-    assert.equal(result[0].missing_genre, 1)
-    assert.equal(result[0].missing_tracknumber, 1)
-    assert.equal(result[0].missing_discnumber, 1)
+    assert.equal(result[0].tracks_with_art, 1)
+    // One count per failing check of the policy, not fixed columns
+    assert.deepEqual(result[0].issues, [
+      { key: 'albumartist', kind: 'missing_tag', count: 2 },
+      { key: 'tracknumber', kind: 'missing_tag', count: 1 },
+      { key: 'date', kind: 'missing_tag', count: 1 },
+      { key: 'cover_art', kind: 'missing_art', label: 'Front cover', count: 1 },
+    ])
+  })
+
+  test('the checks follow the policy: genre mandatory, track length, album gain', () => {
+    const tags = (n: number, gain?: string) => JSON.stringify({ title: 'T', artist: 'A', albumartist: 'A', album: 'Gain', tracknumber: String(n), date: '2020', ...(gain ? { replaygain_album_gain: gain } : {}) })
+    upsertTrack(db, makeTrack({ path: '/g/1.flac', albumartist: 'A', album: 'Gain', health_score: 100, has_cover_art: 1, picture_types: '[3]', duration: '3:00', tags_json: tags(1, '-7 dB') }))
+    upsertTrack(db, makeTrack({ path: '/g/2.flac', albumartist: 'A', album: 'Gain', health_score: 100, has_cover_art: 1, picture_types: '[3]', duration: '0:00', tags_json: tags(2, '-6 dB') }))
+    const genre = healthPolicy({ tagSettings: { ...defaults, genre: 'mandatory' } })
+    const [album] = getUnhealthyAlbums(db, genre)
+    assert.deepEqual(album.issues.map(i => [i.key, i.count]), [['genre', 2], ['album_gain_differs', 2], ['track_length', 1]])
+    // Album checks are SQL over album_gain, so an album at 100% is still listed
+    assert.equal(album.health_score, 100)
+    const off = healthPolicy({ tagSettings: defaults, healthChecks: { album: { album_gain_differs: { enabled: false } } } })
+    assert.deepEqual(getUnhealthyAlbums(db, off), [])
   })
 
   test('separates null albumartist rows by their track artist', () => {
     upsertTrack(db, makeTrack({ path: '/a/1.flac', artist: 'Artist A', albumartist: null, album: 'Same Title', health_score: 60, has_cover_art: 0 }))
     upsertTrack(db, makeTrack({ path: '/b/1.flac', artist: 'Artist B', albumartist: null, album: 'Same Title', health_score: 70, has_cover_art: 0 }))
-    const result = getUnhealthyAlbums(db)
+    const result = getUnhealthyAlbums(db, policy)
     assert.equal(result.length, 2)
     assert.deepEqual(result.map(row => row.albumartist).sort(), ['Artist A', 'Artist B'])
     assert.ok(result.every(row => row.n_tracks === 1))
@@ -109,7 +129,7 @@ describe('db — getUnhealthyAlbums', () => {
   test('groups by albumartist + album, worst health wins', () => {
     upsertTrack(db, makeTrack({ path: '/a/1.flac', albumartist: 'A', album: 'Same', health_score: 100, has_cover_art: 1, tags_json: '{"title":"T","artist":"A","album":"Same","tracknumber":"1","date":"2020"}' }))
     upsertTrack(db, makeTrack({ path: '/a/2.flac', albumartist: 'A', album: 'Same', health_score: 43, has_cover_art: 0, duration: null, tags_json: '{"title":"T2","artist":"A","album":"Same","tracknumber":"2"}' }))
-    const result = getUnhealthyAlbums(db)
+    const result = getUnhealthyAlbums(db, policy)
     assert.equal(result.length, 1)
     assert.equal(result[0].health_score, 43)
     assert.equal(result[0].n_tracks, 2)
@@ -523,7 +543,7 @@ describe('db — tags found in files are listed in the tag schema', () => {
     db.pragma('user_version = 1')
     rereadTagsOnce(db)
     assert.equal(getTrackByPath(db, '/music/a.flac')?.file_mtime, null)
-    assert.equal(db.pragma('user_version', { simple: true }), 3)
+    assert.equal(db.pragma('user_version', { simple: true }), 4)
   })
 
   test('databases read before every ID3 frame and M4A atom was a tag are read again once', () => {
@@ -531,7 +551,7 @@ describe('db — tags found in files are listed in the tag schema', () => {
     db.pragma('user_version = 2')
     rereadTagsOnce(db)
     assert.equal(getTrackByPath(db, '/music/a.mp3')?.file_mtime, null)
-    assert.equal(db.pragma('user_version', { simple: true }), 3)
+    assert.equal(db.pragma('user_version', { simple: true }), 4)
     // Once only
     db.prepare("UPDATE tracks SET file_mtime = 5 WHERE path = '/music/a.mp3'").run()
     rereadTagsOnce(db)

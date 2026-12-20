@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, describe, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { BINS, hasBin, makeSilentFlac } from './helpers.js'
+import { BINS, execFileP, hasBin, makeSilentFlac, makeSilentMp3 } from './helpers.js'
 
 // Point the DB singleton at a temp dir unique to this test file
 const dbDir = join(tmpdir(), `gt-scanner-db-${Date.now()}`)
@@ -15,6 +15,10 @@ import { queryEvents } from '../eventLog.js'
 import { rescanFile, scanLibrary, rebuildLibrary } from '../scanner.js'
 import { TagDrivers } from '../drivers/index.js'
 import { mkdirSync, symlinkSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { addEmbeddedArt } from '../art.js'
+import { getHealthSummary } from '../db.js'
+import { healthPolicy } from '../pipeline/health.js'
 
 mkdirSync(dbDir, { recursive: true })
 
@@ -307,5 +311,32 @@ describe('scan problems in the event log', () => {
     const event = queryEvents(getDb(), { source: 'scan' }).events.find(e => e.path === link)
     assert.equal(event?.level, 'warn')
     assert.match(event!.message, /ENOENT/)
+  })
+})
+
+describe('scan stores what health needs', () => {
+  test('picture types, lengths and album gain from real files; health follows them', async () => {
+    if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return
+    const dir = join(tmpLib, 'health')
+    mkdirSync(dir, { recursive: true })
+    const png = join(dir, 'c.png')
+    await execFileP(BINS.ffmpeg, ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:s=4x4', '-frames:v', '1', png])
+    const tags = (n: number, gain: string) => ({ title: `T${n}`, artist: 'A', albumartist: 'A', album: 'Al', tracknumber: String(n), date: '2001', replaygain_album_gain: gain })
+    const flac = join(dir, '1.flac')
+    await makeSilentFlac(flac, 2)
+    await driver.writeTags(flac, tags(1, '-7.5 dB'))
+    await addEmbeddedArt(flac, await readFile(png), 'image/png', 4, { metaflac: BINS.metaflac })
+    const mp3 = join(dir, '2.mp3')
+    await makeSilentMp3(mp3, 2)
+    await driver.writeTags(mp3, tags(2, '-7.50 dB'))
+    await addEmbeddedArt(mp3, await readFile(png), 'image/png', 3, { metaflac: BINS.metaflac })
+
+    await scanLibrary(dir, driver)
+    const row = (p: string) => getDb().prepare('SELECT picture_types, duration, has_cover_art, album_gain, health_score FROM tracks WHERE path = ?').get(p) as Record<string, unknown>
+    // A back cover only: some art, but no front cover
+    assert.deepEqual(row(flac), { picture_types: '[4]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 88 })
+    assert.deepEqual(row(mp3), { picture_types: '[3]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 100 })
+    const summary = getHealthSummary(getDb(), healthPolicy({ tagSettings: { cover_art: 'mandatory' } }))
+    assert.deepEqual(summary, { tracks: 2, checked: 2, passing: 1, passingPercent: 50, albums: 1, albumsWithIssues: 1 })
   })
 })

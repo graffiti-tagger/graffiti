@@ -1,6 +1,7 @@
 // Track aggregates for the Dashboard and the unhealthy album lists, in SQL.
 // The Dashboard used to compute these in the browser from every track; the
 // oracle below is that code, so the SQL must give the same answers.
+import { healthPolicy } from '../pipeline/health.js'
 import { test, describe, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { makeTestDb } from './helpers.js'
@@ -115,6 +116,8 @@ function seedMixed(db: Db, size = 400, blanks = true) {
   }
 }
 
+const P = healthPolicy({})
+
 describe('getLibraryStats', () => {
   let db: Db
   beforeEach(() => { db = makeTestDb() })
@@ -122,7 +125,7 @@ describe('getLibraryStats', () => {
   test('gives what the Dashboard computed from every track', () => {
     seedMixed(db)
     const tracks = queryTracks(db, {}).rows as ApiRow[]
-    const { libraryPath, ...stats } = getLibraryStats(db, '/lib')
+    const { libraryPath, ...stats } = getLibraryStats(db, '/lib', P)
     assert.equal(libraryPath, '/lib')
     assert.deepEqual(stats, oracle(tracks))
   })
@@ -131,13 +134,13 @@ describe('getLibraryStats', () => {
     for (let size = 1; size <= 40; size += 3) {
       db = makeTestDb()
       seedMixed(db, size)
-      const { libraryPath: _, ...stats } = getLibraryStats(db, '')
+      const { libraryPath: _, ...stats } = getLibraryStats(db, '', P)
       assert.deepEqual(stats, oracle(queryTracks(db, {}).rows as ApiRow[]), `size ${size}`)
     }
   })
 
   test('an empty library has no tracks', () => {
-    const stats = getLibraryStats(db, '')
+    const stats = getLibraryStats(db, '', P)
     assert.equal(stats.tracks, 0)
     assert.deepEqual(stats.unhealthyAlbums, [])
   })
@@ -145,7 +148,7 @@ describe('getLibraryStats', () => {
   test('lists the ten worst albums but counts all of them', () => {
     for (let i = 0; i < 12; i++) upsertTrack(db, track(i, { albumartist: 'Artist', album: `Album ${i}`, health_score: 50 + i }))
     upsertTrack(db, track(99, { albumartist: 'Artist', album: 'Healthy', health_score: 100 }))
-    const stats = getLibraryStats(db, '')
+    const stats = getLibraryStats(db, '', P)
     assert.equal(stats.unhealthyAlbumCount, 12)
     assert.equal(stats.unhealthyAlbums.length, 10)
     assert.equal(stats.unhealthyAlbums[0].album, 'Album 0', 'worst first')
@@ -163,7 +166,7 @@ describe('getUnhealthyAlbumTracks', () => {
     upsertTrack(db, track(4, { artist: 'C', album: null, health_score: 10 }))
     upsertTrack(db, track(5, { albumartist: '', artist: 'D', album: 'Z', health_score: 10 }))
     // Grouped as the unhealthy album list groups them: a blank album artist is kept
-    assert.deepEqual(getUnhealthyAlbumTracks(db), [
+    assert.deepEqual(getUnhealthyAlbumTracks(db, P), [
       { path: '/music/0005.flac', albumartist: '', album: 'Z' },
       { path: '/music/0002.flac', albumartist: 'B', album: 'X' },
       { path: '/music/0001.flac', albumartist: 'B', album: 'X' },
@@ -182,7 +185,7 @@ describe('getUnhealthyAlbumTracks', () => {
     }
     const keys = new Set([...byAlbum].filter(([, ts]) => { const h = avgHealth(ts); return h !== null && h < 100 }).map(([k]) => k))
     const expected = tracks.filter(t => keys.has(`${t.albumartist || t.artist}\u0000${t.album}`)).map(t => t.path)
-    const got = getUnhealthyAlbumTracks(db).map(t => t.path)
+    const got = getUnhealthyAlbumTracks(db, P).map(t => t.path)
     assert.ok(expected.length > 0 && expected.length < tracks.length)
     assert.deepEqual([...got].sort(), [...expected].sort())
   })
@@ -213,12 +216,19 @@ describe('album health', () => {
       if (health !== null && trackHealth(tags, art === 1, ts).missing.length) unhealthy.add(`${albumartist}\u0000${album}`)
       upsertTrack(db, track(n, { albumartist, album, tags_json: tagsJson, has_cover_art: art, health_score: health }))
     }
+    // Album "Three" by E is complete but its album gain differs: it has issues too
+    for (const [n, gain] of [[301, '-7 dB'], [302, '-6 dB']] as const) {
+      const tags = { title: 'T', DATE: '2001', replaygain_track_gain: '0 dB', replaygain_album_gain: gain }
+      upsertTrack(db, track(n, { albumartist: 'E', album: 'Three', tags_json: JSON.stringify(tags), has_cover_art: 1, health_score: computeHealth(JSON.stringify(tags), true, ts) }))
+    }
+    unhealthy.add('E\u0000Three')
+    const P = healthPolicy({ tagSettings: ts })
     const key = (a: { albumartist: string; album: string }) => `${a.albumartist}\u0000${a.album}`
-    assert.ok(unhealthy.size > 0 && unhealthy.size < 12)
-    assert.deepEqual(new Set(getUnhealthyAlbums(db).map(key)), unhealthy)
-    const stats = getLibraryStats(db, '')
+    assert.ok(unhealthy.size > 1 && unhealthy.size < 13)
+    assert.deepEqual(new Set(getUnhealthyAlbums(db, P).map(key)), unhealthy)
+    const stats = getLibraryStats(db, '', P)
     assert.equal(stats.unhealthyAlbumCount, unhealthy.size)
-    assert.deepEqual(new Set(getUnhealthyAlbumTracks(db).map(key)), unhealthy)
+    assert.deepEqual(new Set(getUnhealthyAlbumTracks(db, P).map(key)), unhealthy)
   })
 })
 

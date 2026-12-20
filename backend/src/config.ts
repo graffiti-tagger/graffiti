@@ -3,6 +3,7 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { errorDetails, log } from './eventLog.js'
+import { normalizeHealthChecks, type HealthChecks } from './pipeline/health.js'
 
 export interface Config {
   libraryPath: string
@@ -32,7 +33,10 @@ export interface Config {
   replaygainStandard: 'r128' | 'legacy'
   acoustidConfidenceThreshold: number
   fakeLosslessDetection: boolean
+  /** Tag policy: tags, and art types (cover_art, art_*), each mandatory, optional or ignored. */
   tagSettings?: Record<string, 'mandatory' | 'optional' | 'ignored'>
+  /** Health checks other than tags and art: integrity and album checks (see pipeline/health.ts). */
+  healthChecks?: HealthChecks
   /** Lowest level stored in the event log: debug, info, warn or error. */
   logLevel: 'debug' | 'info' | 'warn' | 'error'
 }
@@ -104,7 +108,11 @@ const DEFAULTS: Config = {
     acoustid_id:     'optional',
     acoustid_fingerprint: 'ignored',
     encoder:         'optional',
+    // Art types other than the front cover (cover_art) are not checked
+    // unless set Mandatory; leaving them out means the same, so saved
+    // configs need no migration.
   },
+  healthChecks: normalizeHealthChecks(undefined),
 }
 
 function configPath(): string {
@@ -228,6 +236,8 @@ export async function readConfig(options: { strict?: boolean } = {}): Promise<Co
   if (saved && typeof saved === 'object') {
     const obj = saved as Record<string, unknown>
     migrateTagSettings(obj); migratePathTemplate(obj); dropRemovedSettings(obj)
+    // Checks added later, or missing parameters, get their defaults
+    obj.healthChecks = normalizeHealthChecks(obj.healthChecks)
     return { ...DEFAULTS, ...obj } as Config
   }
   return { ...DEFAULTS }

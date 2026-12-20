@@ -3,6 +3,9 @@ import { errorDetails, log } from '../eventLog.js'
 export type TagValue = string | string[]
 export type TagMap = Record<string, TagValue>
 
+/** Picture types in order, repeats removed. */
+export const uniqueTypes = (types: number[]): number[] => [...new Set(types)]
+
 /** A value's non-empty strings, in order. */
 export const tagValues = (value: TagValue | undefined): string[] =>
   (value === undefined ? [] : Array.isArray(value) ? value : [value]).filter(v => v !== '')
@@ -31,6 +34,12 @@ export interface ITagDriver {
   /** Deletes these tags from the file (names compared case-insensitively). */
   removeTags(filePath: string, keys: string[]): Promise<void>
   readFileInfo(filePath: string): Promise<FileInfo>
+  /**
+   * The picture types embedded in the file (ID3 APIC / FLAC PICTURE
+   * numbering: 3 front cover, 4 back cover...), in file order, repeats
+   * removed. [] when it has none.
+   */
+  readPictureTypes(filePath: string): Promise<number[]>
   /** Files whose tags can't be read are logged and left out of the map. */
   readTagsBatch(filePaths: string[]): Promise<Map<string, TagMap>>
   readDurationsBatch(filePaths: string[]): Promise<Map<string, string | null>>
@@ -45,6 +54,10 @@ export abstract class BaseTagDriver implements ITagDriver {
   abstract writeTags(filePath: string, tags: TagMap): Promise<void>
   abstract removeTags(filePath: string, keys: string[]): Promise<void>
   abstract readFileInfo(filePath: string): Promise<FileInfo>
+
+  async readPictureTypes(_filePath: string): Promise<number[]> {
+    return []
+  }
 
   async readTagsBatch(filePaths: string[]): Promise<Map<string, TagMap>> {
     const CONCURRENCY = 8

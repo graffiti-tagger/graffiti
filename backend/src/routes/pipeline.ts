@@ -1,5 +1,6 @@
 // The jobs that stream their progress as server-sent events: processing
 // (inbox), Fix (library), refetch albums, and removing ignored tags.
+import { isArtKey } from '../pipeline/health.js'
 import type { FastifyPluginAsync, FastifyReply } from 'fastify'
 import { getAllTracks } from '../db.js'
 import type { ProcessEvent } from '../pipeline/process.js'
@@ -54,7 +55,8 @@ export const pipelineRoutes: FastifyPluginAsync<PipelineRouteDeps> = async (app,
     const config = await deps.config()
     const ts = config.tagSettings ?? {}
     const ignoredKeys = Object.entries(ts)
-      .filter(([k, v]) => v === 'ignored' && k !== 'cover_art')
+      // Art types are not tags: ignoring one removes nothing
+      .filter(([k, v]) => v === 'ignored' && !isArtKey(k))
       .map(([k]) => k)
 
     if (ignoredKeys.length === 0) {

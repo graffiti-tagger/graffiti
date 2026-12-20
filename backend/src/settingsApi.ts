@@ -1,4 +1,5 @@
 import type { Config } from './config.js'
+import { healthChecksProblem } from './pipeline/health.js'
 
 /** A PUT /api/settings body that can't be saved (400). */
 export class SettingsError extends Error {}
@@ -46,6 +47,9 @@ export function settingsFromUpdate(body: unknown, stored: Config): Config {
     const problem = binsProblem(update.bins)
     if (problem) throw new SettingsError(problem)
   }
+
+  const checksProblem = healthChecksProblem(update.healthChecks)
+  if (checksProblem) throw new SettingsError(checksProblem)
 
   const sent: Partial<RedactedMusicbrainz> = update.musicbrainz && typeof update.musicbrainz === 'object' ? update.musicbrainz : {}
   const mb: Record<string, unknown> = { ...stored.musicbrainz, ...sent }

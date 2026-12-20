@@ -2,7 +2,8 @@
 import { copyFile, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
-import { BaseTagDriver, type FileInfo, type TagMap } from './ITagDriver.js'
+import { BaseTagDriver, uniqueTypes, type FileInfo, type TagMap } from './ITagDriver.js'
+import { extractAllFlacArt } from '../art.js'
 import type { VorbisKeyTable } from './standardTags.js'
 import { fromVorbis, parseFlacCommentList, parseVorbisComments, toVorbis, vorbisRemoveNames } from './vorbisComments.js'
 import { batchTimeout, byFolder, DEFAULT_BINS, extOf, formatDuration, MAX_BUFFER } from './cliTools.js'
@@ -90,6 +91,10 @@ export class FlacDriver extends BaseTagDriver {
       }
     } catch { /* leave duration undefined */ }
     return { path: filePath, format: 'flac', duration }
+  }
+
+  override async readPictureTypes(filePath: string): Promise<number[]> {
+    return uniqueTypes((await extractAllFlacArt(filePath)).map(a => a.pictureType))
   }
 
   // --- Batch overrides: one metaflac call per folder ---

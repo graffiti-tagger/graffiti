@@ -4,7 +4,7 @@ import { customName } from './drivers/standardTags.js'
 import { alternateOf, defaultLabel, ID_HOLDS, tagStorage, type TagStorage } from './tagNames.js'
 import { formatKeysOf, getMappingRows, keyTablesFromRows, mergedInto } from './tagMappings.js'
 import { ensureEventTable } from './eventLog.js'
-import { ALBUM_BELOW_FULL_HEALTH_SQL } from './pipeline/health.js'
+import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, albumCheckFailsSql, albumGainOf, albumHasIssuesSql, issueLabel, storedTrackHealth, type HealthPolicy, type IssueKind } from './pipeline/health.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -93,30 +93,20 @@ function migrate(db: Database.Database): void {
       PRIMARY KEY (vocab_key, value)
     );
 
+    -- Replaced by queries built from the health policy (see pipeline/health.ts)
     DROP VIEW IF EXISTS v_albums_below_full_health;
-    CREATE VIEW v_albums_below_full_health AS
-    SELECT
-      COALESCE(albumartist, artist, 'Unknown Artist') AS albumartist,
-      COALESCE(album, 'Unknown Album') AS album,
-      MIN(date) AS date,
-      MIN(genre) AS genre,
-      MIN(health_score) AS health_score,
-      COUNT(*) AS n_tracks,
-      SUM(CASE WHEN has_cover_art = 0 THEN 1 ELSE 0 END) AS missing_cover,
-      SUM(CASE WHEN duration IS NULL THEN 1 ELSE 0 END) AS missing_duration,
-      SUM(CASE WHEN genre IS NULL THEN 1 ELSE 0 END) AS missing_genre,
-      SUM(CASE WHEN tracknumber IS NULL THEN 1 ELSE 0 END) AS missing_tracknumber,
-      SUM(CASE WHEN discnumber IS NULL THEN 1 ELSE 0 END) AS missing_discnumber
-    FROM tracks
-    GROUP BY COALESCE(albumartist, artist, 'Unknown Artist'), COALESCE(album, 'Unknown Album')
-    HAVING ${ALBUM_BELOW_FULL_HEALTH_SQL}
-    ORDER BY health_score ASC;
   `)
   // Additive migrations for existing databases
   ensureEventTable(db)
   try { db.exec(`ALTER TABLE tracks ADD COLUMN file_birthtime INTEGER`) } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE tracks ADD COLUMN health_score INTEGER`) } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE tracks ADD COLUMN has_cover_art INTEGER`) } catch { /* already exists */ }
+  // Picture types as a JSON list; NULL until the file is read again (see rowFacts)
+  try { db.exec(`ALTER TABLE tracks ADD COLUMN picture_types TEXT`) } catch { /* already exists */ }
+  try {
+    db.exec(`ALTER TABLE tracks ADD COLUMN album_gain TEXT`)
+    fillAlbumGain(db)
+  } catch { /* already exists */ }
   // Indexes supporting grid filter/sort and health rollups.
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tracks_health ON tracks (health_score)`) } catch { /* ignore */ }
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks (genre COLLATE NOCASE)`) } catch { /* ignore */ }
@@ -127,14 +117,16 @@ function migrate(db: Database.Database): void {
   rereadTagsOnce(db)
 }
 
-// Raised each time the drivers start reading tags under different keys
-const TAG_READ_VERSION = 3
+// Raised each time the drivers start reading tags under different keys, or
+// the scan starts storing more of what they read
+const TAG_READ_VERSION = 4
 
 /**
  * The drivers read each of Graffiti's keys from the name Picard uses
  * (MUSICBRAINZ_TRACKID in FLAC and OGG), and a tag under any other name as a
  * tag of its own ("name:musicbrainz_recordingid"). Version 3 adds every
- * other ID3 text frame ("name:tenc") and M4A atom ("name:soal"). tags_json from earlier
+ * other ID3 text frame ("name:tenc") and M4A atom ("name:soal"). Version 4
+ * stores picture types, and the length of MP3, Ogg and M4A files. tags_json from earlier
  * scans may hold other keys, or lack those tags, so the next scan reads every
  * file again. Runs once per database for each TAG_READ_VERSION (user_version).
  */
@@ -166,6 +158,10 @@ export interface TrackRow {
   scanned_at: number
   health_score?: number | null
   has_cover_art?: number | null  // 0/1/NULL(=unchecked)
+  /** Embedded picture types, a JSON list; NULL: not read since the column was added. */
+  picture_types?: string | null
+  /** Written by upsertTrack: the ReplayGain album gain as albumGainOf gives it. */
+  album_gain?: string | null
   /** Written by upsertTrack for queryTracks; see gridColumns. */
   grid_text?: string | null
   grid_fold?: string | null
@@ -173,17 +169,17 @@ export interface TrackRow {
 
 export function upsertTrack(
   db: Database.Database,
-  track: Omit<TrackRow, 'id' | 'scanned_at' | 'grid_text' | 'grid_fold'>
+  track: Omit<TrackRow, 'id' | 'scanned_at' | 'grid_text' | 'grid_fold' | 'album_gain'>
 ): void {
   db.prepare(`
     INSERT INTO tracks
       (path, format, file_size, file_mtime, file_birthtime, title, artist, albumartist,
        album, tracknumber, discnumber, date, genre, duration, tags_json,
-       health_score, has_cover_art, grid_text, grid_fold)
+       health_score, has_cover_art, picture_types, album_gain, grid_text, grid_fold)
     VALUES
       (@path, @format, @file_size, @file_mtime, @file_birthtime, @title, @artist, @albumartist,
        @album, @tracknumber, @discnumber, @date, @genre, @duration, @tags_json,
-       @health_score, @has_cover_art, @grid_text, @grid_fold)
+       @health_score, @has_cover_art, @picture_types, @album_gain, @grid_text, @grid_fold)
     ON CONFLICT(path) DO UPDATE SET
       format         = excluded.format,
       file_size      = excluded.file_size,
@@ -201,10 +197,12 @@ export function upsertTrack(
       tags_json      = excluded.tags_json,
       health_score   = excluded.health_score,
       has_cover_art  = excluded.has_cover_art,
+      picture_types  = excluded.picture_types,
+      album_gain     = excluded.album_gain,
       grid_text      = excluded.grid_text,
       grid_fold      = excluded.grid_fold,
       scanned_at     = unixepoch()
-  `).run({ ...track, ...gridColumns(track) })
+  `).run({ picture_types: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track) })
   listFileTags(db, track.tags_json)
 }
 
@@ -453,11 +451,10 @@ export interface UnhealthyAlbum {
   genre: string | null
   health_score: number
   n_tracks: number
-  missing_cover: number
-  missing_duration: number
-  missing_genre: number
-  missing_tracknumber: number
-  missing_discnumber: number
+  /** Tracks with any embedded picture. */
+  tracks_with_art: number
+  /** Each check the album fails: tracks failing it (for album checks, all its tracks). Most first. */
+  issues: Array<{ key: string; kind: IssueKind; label?: string; count: number }>
 }
 
 export interface TagDefinitionRecord {
@@ -842,11 +839,51 @@ export function blockedReadOnlyKeys(db: Database.Database, keys: string[]): stri
   return keys.filter(k => readOnly.has(logicalTagKey(k)))
 }
 
-export function getUnhealthyAlbums(db: Database.Database): UnhealthyAlbum[] {
-  const rows = db.prepare(
-    'SELECT * FROM v_albums_below_full_health'
-  ).all() as UnhealthyAlbum[]
-  return rows
+// Albums with issues under the health policy, grouped as albumIdentity groups them
+function unhealthyAlbumsSql(policy: HealthPolicy): string {
+  return `
+    SELECT
+      ${ALBUM_ARTIST_SQL} AS albumartist,
+      ${ALBUM_TITLE_SQL} AS album,
+      MIN(date) AS date,
+      MIN(genre) AS genre,
+      MIN(health_score) AS health_score,
+      COUNT(*) AS n_tracks,
+      SUM(CASE WHEN has_cover_art = 1 THEN 1 ELSE 0 END) AS tracks_with_art,
+      ${albumCheckFailsSql(policy)} AS album_check_fails
+    FROM tracks
+    GROUP BY ${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}
+    HAVING ${albumHasIssuesSql(policy)}`
+}
+
+/** Albums with issues, lowest health first, with a count per failing check. */
+export function getUnhealthyAlbums(db: Database.Database, policy: HealthPolicy): UnhealthyAlbum[] {
+  const albums = db.prepare(`${unhealthyAlbumsSql(policy)} ORDER BY health_score ASC`).all() as Array<Omit<UnhealthyAlbum, 'issues'> & { album_check_fails: number }>
+  const tracks = db.prepare(`
+    SELECT t.*, ${ALBUM_ARTIST_SQL} AS group_artist, ${ALBUM_TITLE_SQL} AS group_album FROM tracks AS t
+    WHERE (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL}) IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(policy)}))
+  `).all() as Array<TrackRow & { group_artist: string; group_album: string }>
+  const counts = new Map<string, Map<string, { kind: IssueKind; count: number }>>()
+  const keyOf = (artist: string, album: string) => `${artist}\u0000${album}`
+  for (const t of tracks) {
+    const k = keyOf(t.group_artist, t.group_album)
+    if (!counts.has(k)) counts.set(k, new Map())
+    const album = counts.get(k)!
+    for (const issue of storedTrackHealth(t, policy).issues) {
+      const c = album.get(issue.key) ?? { kind: issue.kind, count: 0 }
+      c.count++
+      album.set(issue.key, c)
+    }
+  }
+  return albums.map(({ album_check_fails, ...a }) => {
+    const byCheck = counts.get(keyOf(a.albumartist, a.album)) ?? new Map()
+    if (album_check_fails) {
+      // The only album check so far; others will each need their own column
+      byCheck.set('album_gain_differs', { kind: 'album_gain_differs', count: a.n_tracks })
+    }
+    const issues = [...byCheck].map(([key, c]) => ({ key, kind: c.kind, ...issueLabel({ kind: c.kind, key }), count: c.count })).sort((x, y) => y.count - x.count)
+    return { ...a, issues }
+  })
 }
 
 // Translate the driver keys stored in tags_json (replaygain_track_gain...) to
@@ -964,6 +1001,18 @@ export function gridColumns(track: GridSource): { grid_text: string; grid_fold: 
   }
   addFold('dur', track.duration ?? '')
   return { grid_text: JSON.stringify(text), grid_fold: JSON.stringify(fold) }
+}
+
+/** The album gain column for a track's tags_json. */
+export function albumGainOfJson(tagsJson: string | null): string | null {
+  try { return albumGainOf(JSON.parse(tagsJson || '{}')) } catch { return null }
+}
+
+/** Writes album_gain for tracks indexed before it existed. */
+function fillAlbumGain(db: Database.Database): void {
+  const rows = db.prepare('SELECT id, tags_json FROM tracks').all() as Array<{ id: number; tags_json: string }>
+  const update = db.prepare('UPDATE tracks SET album_gain = ? WHERE id = ?')
+  db.transaction(() => { for (const row of rows) update.run(albumGainOfJson(row.tags_json), row.id) })()
 }
 
 /** Writes grid_text and grid_fold for tracks indexed before they existed. */
@@ -1137,7 +1186,8 @@ export interface LibraryStats {
 const STATS_TABLE = `
   CREATE TEMP TABLE library_stats (
     pos INTEGER PRIMARY KEY, path TEXT, fmt TEXT, who TEXT, album TEXT, secs INTEGER, bytes INTEGER,
-    genre TEXT, date TEXT, file_birthtime INTEGER, scanned_at INTEGER, health_score INTEGER
+    genre TEXT, date TEXT, file_birthtime INTEGER, scanned_at INTEGER, health_score INTEGER,
+    album_tag TEXT, album_gain TEXT
   );
   INSERT INTO library_stats
   SELECT ROW_NUMBER() OVER (ORDER BY ${LIBRARY_ORDER}),
@@ -1152,16 +1202,16 @@ const STATS_TABLE = `
       ELSE CAST(duration AS INTEGER) * 60
     END,
     COALESCE(file_size, 0), COALESCE(genre, ''), COALESCE(date, ''),
-    file_birthtime, scanned_at, health_score
+    file_birthtime, scanned_at, health_score, album, album_gain
   FROM tracks;
   CREATE INDEX temp.library_stats_album ON library_stats (who, album, pos);`
 
-export function getLibraryStats(db: Database.Database, libraryPath: string): LibraryStats {
+export function getLibraryStats(db: Database.Database, libraryPath: string, policy: HealthPolicy): LibraryStats {
   db.exec('DROP TABLE IF EXISTS temp.library_stats')
   try {
     return db.transaction(() => {
       db.exec(STATS_TABLE)
-      return libraryStats(db, libraryPath)
+      return libraryStats(db, libraryPath, policy)
     })()
   } finally {
     db.exec('DROP TABLE IF EXISTS temp.library_stats')
@@ -1170,7 +1220,7 @@ export function getLibraryStats(db: Database.Database, libraryPath: string): Lib
 
 // Ties keep library order (pos), as the Dashboard's stable sorts did. A
 // group's first track is the one at its MIN(pos).
-function libraryStats(db: Database.Database, libraryPath: string): LibraryStats {
+function libraryStats(db: Database.Database, libraryPath: string, policy: HealthPolicy): LibraryStats {
   const all = <T>(sql: string, ...params: unknown[]) => db.prepare(sql).all(...params) as T[]
 
   const totals = all<{ tracks: number; artists: number; albums: number; totalSecs: number; totalBytes: number }>(`
@@ -1222,7 +1272,7 @@ function libraryStats(db: Database.Database, libraryPath: string): LibraryStats 
   const unhealthy = all<{ albumartist: string; album: string; path: string; avgHealth: number }>(`
     SELECT a.who AS albumartist, a.album, f.path, CAST(a.total * 1.0 / a.checked AS INTEGER) AS avgHealth FROM (
       SELECT who, album, MIN(pos) AS first, SUM(health_score) AS total, COUNT(health_score) AS checked,
-        ${ALBUM_BELOW_FULL_HEALTH_SQL} AS below
+        ${albumHasIssuesSql(policy, 'album_tag')} AS below
       FROM library_stats GROUP BY who, album
     ) AS a JOIN library_stats AS f ON f.pos = a.first
     WHERE a.below
@@ -1240,15 +1290,51 @@ function libraryStats(db: Database.Database, libraryPath: string): LibraryStats 
  * The tracks of the albums in getUnhealthyAlbums, in library order, with the
  * album artist and album they are listed under there.
  */
-export function getUnhealthyAlbumTracks(db: Database.Database): Array<{ path: string; albumartist: string; album: string }> {
+export function getUnhealthyAlbumTracks(db: Database.Database, policy: HealthPolicy): Array<{ path: string; albumartist: string; album: string }> {
   return db.prepare(`
     SELECT path,
-      COALESCE(albumartist, artist, 'Unknown Artist') AS albumartist,
-      COALESCE(album, 'Unknown Album') AS album
+      ${ALBUM_ARTIST_SQL} AS albumartist,
+      ${ALBUM_TITLE_SQL} AS album
     FROM tracks
-    WHERE (COALESCE(albumartist, artist, 'Unknown Artist'), COALESCE(album, 'Unknown Album'))
-      IN (SELECT albumartist, album FROM v_albums_below_full_health)
+    WHERE (${ALBUM_ARTIST_SQL}, ${ALBUM_TITLE_SQL})
+      IN (SELECT albumartist, album FROM (${unhealthyAlbumsSql(policy)}))
     ORDER BY ${LIBRARY_ORDER}`).all() as Array<{ path: string; albumartist: string; album: string }>
+}
+
+export interface HealthSummary {
+  /** Tracks in the index. */
+  tracks: number
+  /** Tracks with a health score (all but those never scored). */
+  checked: number
+  /** Checked tracks that pass every check: score 100 and no album check failing on their album. */
+  passing: number
+  /** passing / checked, 0-100 with one decimal; null when nothing is checked. */
+  passingPercent: number | null
+  albums: number
+  /** Albums with any issue: the Health badge. */
+  albumsWithIssues: number
+}
+
+/** The Health page's headline numbers. */
+export function getHealthSummary(db: Database.Database, policy: HealthPolicy): HealthSummary {
+  const row = db.prepare(`
+    WITH albums AS (
+      SELECT ${ALBUM_ARTIST_SQL} AS aa, ${ALBUM_TITLE_SQL} AS al,
+        ${albumCheckFailsSql(policy)} AS album_fails,
+        ${albumHasIssuesSql(policy)} AS has_issues
+      FROM tracks GROUP BY aa, al
+    )
+    SELECT
+      (SELECT COUNT(*) FROM tracks) AS tracks,
+      (SELECT COUNT(health_score) FROM tracks) AS checked,
+      (SELECT COUNT(*) FROM (SELECT ${ALBUM_ARTIST_SQL} AS aa, ${ALBUM_TITLE_SQL} AS al, health_score FROM tracks) AS t
+        JOIN albums AS a ON a.aa = t.aa AND a.al = t.al
+        WHERE t.health_score = 100 AND NOT a.album_fails) AS passing,
+      (SELECT COUNT(*) FROM albums) AS albums,
+      (SELECT COUNT(*) FROM albums WHERE has_issues) AS albumsWithIssues
+  `).get() as Omit<HealthSummary, 'passingPercent'>
+  const passingPercent = row.checked ? Math.round(row.passing / row.checked * 1000) / 10 : null
+  return { ...row, passingPercent }
 }
 
 /**

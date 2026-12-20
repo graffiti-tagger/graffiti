@@ -11,6 +11,7 @@ import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
 import {
   fetchHealthSummary, fetchAlbumIssues, issueLabel, issueTotals, albumsWithIssue, mapLimit,
 } from '../data/health.js'
+import { ignoredTagCount } from './healthPolicy.js'
 
 // One place for library health: the headline, the albums with issues (and
 // one album's detail), the library-wide tools, and a link to the event log.
@@ -280,7 +281,7 @@ export default function HealthView({ onAddMusic }) {
   }, [load])
 
   const mandatory = tagSettings && Object.entries(tagSettings).filter(([, v]) => v === 'mandatory').map(([k]) => k)
-  const ignoredCount = tagSettings && Object.values(tagSettings).filter(v => v === 'ignored').length
+  const ignoredCount = tagSettings && ignoredTagCount(tagSettings)
   const totals = issueTotals(issuesByAlbum)
   const albums = summary ? albumsWithIssue(summary.albums, issuesByAlbum, pick) : []
   const openAlbum = summary?.albums.find(a => a.key === openKey) ?? null

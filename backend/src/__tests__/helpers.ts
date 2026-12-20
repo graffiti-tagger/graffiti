@@ -130,6 +130,8 @@ const SCHEMA_SQL = `
     scanned_at       INTEGER DEFAULT (unixepoch()),
     health_score     INTEGER,
     has_cover_art    INTEGER,
+    picture_types    TEXT,
+    album_gain       TEXT,
     grid_text        TEXT,
     grid_fold        TEXT
   );
@@ -171,23 +173,6 @@ const SCHEMA_SQL = `
     PRIMARY KEY (vocab_key, value)
   );
 
-  CREATE VIEW v_albums_below_full_health AS
-  SELECT
-    COALESCE(albumartist, artist, 'Unknown Artist') AS albumartist,
-    COALESCE(album, 'Unknown Album') AS album,
-    MIN(date) AS date,
-    MIN(genre) AS genre,
-    MIN(health_score) AS health_score,
-    COUNT(*) AS n_tracks,
-    SUM(CASE WHEN has_cover_art = 0 THEN 1 ELSE 0 END) AS missing_cover,
-    SUM(CASE WHEN duration IS NULL THEN 1 ELSE 0 END) AS missing_duration,
-    SUM(CASE WHEN genre IS NULL THEN 1 ELSE 0 END) AS missing_genre,
-    SUM(CASE WHEN tracknumber IS NULL THEN 1 ELSE 0 END) AS missing_tracknumber,
-    SUM(CASE WHEN discnumber IS NULL THEN 1 ELSE 0 END) AS missing_discnumber
-  FROM tracks
-  GROUP BY COALESCE(albumartist, artist, 'Unknown Artist'), COALESCE(album, 'Unknown Album')
-  HAVING MIN(health_score) < 100
-  ORDER BY health_score ASC;
 `
 
 /** Create a fully-migrated in-memory SQLite database for testing. */

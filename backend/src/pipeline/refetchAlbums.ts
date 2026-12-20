@@ -5,7 +5,7 @@ import { addEmbeddedArt } from '../art.js'
 import { driverFor } from '../drivers/index.js'
 import { updateTags } from '../tagWriter.js'
 import { getDb, getTagPrefs, getTrackByPath, TrackRow } from '../db.js'
-import { computeHealth } from './health.js'
+import { healthPolicy, rowFacts, trackHealth } from './health.js'
 import { fileIdentifiers } from './process.js'
 import { rescanFile } from '../scanner.js'
 import type { Config } from '../config.js'
@@ -192,7 +192,7 @@ export async function refetchAlbums(
   // the current album's files are written; an album being written finishes.
   const signal = currentSignal()
   const db = getDb()
-  const ts = config.tagSettings ?? {}
+  const ts = healthPolicy(config)
   const creds = musicbrainzCredentials(config)
 
   // Load current DB rows for all paths
@@ -375,11 +375,9 @@ export async function refetchAlbums(
             if (release.releaseGroupId) changes.musicbrainz_releasegroupid = release.releaseGroupId
             Object.assign(merged, changes)
 
-            const tagsJson = JSON.stringify(merged)
-
             // Health before (from existing DB row)
-            const hasCoverArtBefore = t.has_cover_art === 1
-            const healthBefore = computeHealth(t.tags_json, hasCoverArtBefore, ts)
+            const facts = rowFacts(t)
+            const healthBefore = trackHealth(JSON.parse(t.tags_json || '{}'), facts, ts).score
             result.healthBefore = Math.min(result.healthBefore, healthBefore)
 
             if (!dryRun) {
@@ -398,8 +396,12 @@ export async function refetchAlbums(
             }
 
             // Health after
-            const hasCoverArtAfter = (dryRun && coverFetched) || coverEmbeddedPaths.has(t.path) || t.has_cover_art === 1
-            const healthAfter = computeHealth(tagsJson, hasCoverArtAfter, ts)
+            // A fetched cover is embedded as the front cover
+            const coverAdded = (dryRun && coverFetched) || coverEmbeddedPaths.has(t.path)
+            const factsAfter = coverAdded
+              ? { ...facts, hasCoverArt: true, pictureTypes: facts.pictureTypes && [...facts.pictureTypes, 3] }
+              : facts
+            const healthAfter = trackHealth(merged, factsAfter, ts).score
             result.healthAfter = Math.min(result.healthAfter, healthAfter)
 
             nWritten++
