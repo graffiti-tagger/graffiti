@@ -1,4 +1,5 @@
 // Settings, the app version and the external tools' status.
+import { setTagFormats } from '../tagFormats.js'
 import type { FastifyPluginAsync } from 'fastify'
 import type { Config } from '../config.js'
 import { getVersion } from '../version.js'
@@ -68,6 +69,7 @@ export const settingsRoutes: FastifyPluginAsync<SettingsRouteDeps> = async (app,
     }
     await deps.saveConfig(next)
     deps.applyBins(next.bins)
+    setTagFormats(next.tagFormats)
     // What was saved, compared with what was there (secrets show as "changed" only)
     const changes = settingsChanges(before, await deps.config())
     const logChanges = () => {

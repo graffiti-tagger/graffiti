@@ -332,9 +332,9 @@ describe('scan stores what health needs', () => {
 
     await scanLibrary(dir, driver)
     const row = (p: string) => getDb().prepare('SELECT picture_types, duration, has_cover_art, album_gain, health_score FROM tracks WHERE path = ?').get(p) as Record<string, unknown>
-    // A back cover only: some art, but no front cover. 1 of 8 checks fails
-    // (7 tags and art, track length; FLAC MD5 set is info, so not scored)
-    assert.deepEqual(row(flac), { picture_types: '[4]', duration: '0:02', has_cover_art: 0, album_gain: '-7.50 dB', health_score: 88 })
+    // A back cover only: some art, but no front cover. 1 of 9 checks fails
+    // (7 tags and art, track length, tag formats; FLAC MD5 set is info, so not scored)
+    assert.deepEqual(row(flac), { picture_types: '[4]', duration: '0:02', has_cover_art: 0, album_gain: '-7.50 dB', health_score: 89 })
     assert.deepEqual(row(mp3), { picture_types: '[3]', duration: '0:02', has_cover_art: 1, album_gain: '-7.50 dB', health_score: 100 })
     const summary = getHealthSummary(getDb(), healthPolicy({ tagSettings: { cover_art: 'mandatory' } }))
     assert.deepEqual(summary, { tracks: 2, checked: 2, passing: 1, passingPercent: 50, albums: 1, albumsWithIssues: 1 })
@@ -357,7 +357,7 @@ describe('a cover image in the album folder', () => {
       const row = () => getDb().prepare('SELECT has_folder_cover, health_score FROM tracks WHERE path = ?').get(flac) as Record<string, unknown>
 
       await scanLibrary(join(tmpLib, 'folder-cover'), driver)
-      assert.deepEqual(row(), { has_folder_cover: 0, health_score: 88 })
+      assert.deepEqual(row(), { has_folder_cover: 0, health_score: 89 })
 
       // Named after the album: a cover by the conventions. The audio is unchanged.
       await writeFile(join(dir, 'revolver.JPG'), 'x')
@@ -367,7 +367,7 @@ describe('a cover image in the album folder', () => {
       await rm(join(dir, 'revolver.JPG'))
       await writeFile(join(dir, 'back.jpg'), 'x')
       await rescanFile(flac, driver)
-      assert.deepEqual(row(), { has_folder_cover: 0, health_score: 88 })
+      assert.deepEqual(row(), { has_folder_cover: 0, health_score: 89 })
     } finally {
       process.env.GT_CONFIG_DIR = savedConfigDir
       if (savedConfigDir === undefined) delete process.env.GT_CONFIG_DIR
@@ -422,5 +422,31 @@ describe('scan runs the structure checks', () => {
       if (configDir === undefined) delete process.env.GT_CONFIG_DIR
       else process.env.GT_CONFIG_DIR = configDir
     }
+  })
+})
+
+describe('the tag format check at scan', () => {
+  test('finds ID3 on a FLAC file; an unchanged file scanned before the check gets it on the next scan', async t => {
+    if (!(await hasBin(BINS.metaflac)) || !(await hasBin(BINS.ffmpeg))) return t.skip('metaflac or ffmpeg missing')
+    const { id3Tag } = await import('./tagFixtures.js')
+    const { textFrame } = await import('../drivers/id3Tag.js')
+    const { storedTrackHealth } = await import('../pipeline/health.js')
+    const dir = join(tmpLib, 'tagformats')
+    mkdirSync(dir, { recursive: true })
+    const f = join(dir, '1.flac')
+    await makeSilentFlac(f, 1)
+    await writeFile(f, Buffer.concat([id3Tag(3, [textFrame(3, 'TIT2', ['x'])]), await readFile(f)]))
+    await scanLibrary(dir, driver)
+    const get = () => getDb().prepare('SELECT * FROM tracks WHERE path = ?').get(f) as { integrity_json: string; health_score: number }
+    const issues = () => storedTrackHealth(get() as never, healthPolicy({ tagSettings: {} })).issues.map(i => [i.key, i.detail])
+    assert.deepEqual(issues(), [['tag_formats', 'ID3v2.3 tag before the FLAC data']])
+    // As stored by a version without the check
+    const json = JSON.parse(get().integrity_json)
+    delete json.structure.tagLayout
+    getDb().prepare('UPDATE tracks SET integrity_json = ?, health_score = 100 WHERE path = ?').run(JSON.stringify(json), f)
+    assert.deepEqual(issues(), [])
+    await scanLibrary(dir, driver)
+    assert.deepEqual(issues(), [['tag_formats', 'ID3v2.3 tag before the FLAC data']])
+    assert.ok(get().health_score < 100)
   })
 })

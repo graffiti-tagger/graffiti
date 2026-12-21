@@ -10,6 +10,7 @@ import { healthPolicy, type TrackFacts } from './health.js'
 import { checksOfProbe, probeWanted, type Probes } from './integrityChecks.js'
 import { decodeFacts, ToolMissingError } from './decodeCheck.js'
 import { structureFacts } from './structureChecks.js'
+import { currentTagFormats } from '../tagFormats.js'
 
 export interface IntegrityResult {
   ok: boolean
@@ -70,7 +71,7 @@ export async function checkIntegrity(filePath: string, bins: Bins, healthChecks?
     const settings = policy.checks.integrity[check.id]
     if (check.id === 'decode' || !settings?.enabled || !check.applies(facts)) continue
     const hit = check.test(facts, settings)
-    if (hit) warnings.push(`${check.label}: ${hit}`)
+    if (hit) warnings.push(`${check.issueTitle}: ${hit}`)
   }
   warnings.push(...await structureWarnings(filePath, policy, healthChecks))
   return { ok: true, warnings }
@@ -82,16 +83,16 @@ async function structureWarnings(filePath: string, policy: ReturnType<typeof hea
   const on = (id: string) => policy.checks.integrity[id]?.enabled === true
   let probes: Probes
   try {
-    probes = { structure: { size: 0, mtime: 0, at: Date.now(), ...(await structureFacts(filePath, { mp3: on('mp3_crc'), flacMd5: on('flac_md5'), m4a: on('m4a_structure') })) } }
+    probes = { structure: { size: 0, mtime: 0, at: Date.now(), ...(await structureFacts(filePath, { mp3: on('mp3_crc'), flacMd5: on('flac_md5'), m4a: on('m4a_structure'), tagFormats: on('tag_formats') })) } }
   } catch {
     return []
   }
-  const facts: TrackFacts = { pictureTypes: null, probes }
+  const facts: TrackFacts = { pictureTypes: null, probes, tagFormats: currentTagFormats() }
   const out: string[] = []
   for (const check of checksOfProbe('structure')) {
     if (!on(check.id) || !check.applies(facts)) continue
     const hit = check.test(facts, policy.checks.integrity[check.id])
-    if (hit) out.push(`${check.label}: ${hit}`)
+    if (hit) out.push(`${check.issueTitle}: ${hit}`)
   }
   return out
 }

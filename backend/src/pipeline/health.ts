@@ -4,6 +4,7 @@ import { toLogicalTags } from '../tagKeys.js'
 import { HEALTH_INTEGRITY_CHECKS, INTEGRITY_CHECKS, currentProbes, type CheckCost, type Probes, type Severity } from './integrityChecks.js'
 import { DUPLICATE_TRACKS, duplicateSets, normalTitle, withoutCopySuffix, type DuplicateKeys } from './duplicates.js'
 import { MISSING_TRACKS, SURPLUS_TRACKS, releaseCheck, releaseFactsOf } from './releaseTracks.js'
+import { normalizeTagFormats, type TagFormatPrefs } from '../tagFormats.js'
 
 export { durationSeconds, TRACK_LENGTH } from './integrityChecks.js'
 
@@ -98,6 +99,8 @@ export interface TrackFacts {
   probes?: Probes
   /** The track's tags by logical key; trackHealth sets them for the integrity checks. */
   tags?: Record<string, unknown>
+  /** The tag formats the user prefers (config.tagFormats); trackHealth sets them for the tag format check. */
+  tagFormats?: TagFormatPrefs
 }
 export const ALBUM_GAIN_DIFFERS = 'album_gain_differs'
 export { DUPLICATE_TRACKS, MISSING_TRACKS, SURPLUS_TRACKS }
@@ -196,15 +199,21 @@ export interface HealthPolicy {
   checks: HealthChecks
   /** A cover image in the album's folder (folderCoverRank in art.ts) counts as the front cover. */
   folderCover: boolean
+  /** The tag formats wanted in each kind of file (tagFormats.ts). */
+  tagFormats: TagFormatPrefs
 }
 
 /** The health policy in a config. */
-export function healthPolicy(config: { tagSettings?: TagSettings; healthChecks?: unknown; folderImageCountsAsCover?: boolean }): HealthPolicy {
-  return { tagSettings: config.tagSettings ?? {}, checks: normalizeHealthChecks(config.healthChecks), folderCover: config.folderImageCountsAsCover === true }
+export function healthPolicy(config: { tagSettings?: TagSettings; healthChecks?: unknown; folderImageCountsAsCover?: boolean; tagFormats?: unknown }): HealthPolicy {
+  return {
+    tagSettings: config.tagSettings ?? {}, checks: normalizeHealthChecks(config.healthChecks),
+    folderCover: config.folderImageCountsAsCover === true, tagFormats: normalizeTagFormats(config.tagFormats),
+  }
 }
 
 const asPolicy = (p: HealthPolicy | TagSettings): HealthPolicy =>
-  isHealthPolicy(p) ? p : { tagSettings: p, checks: normalizeHealthChecks(undefined), folderCover: false }
+  isHealthPolicy(p) ? { ...p, tagFormats: p.tagFormats ?? normalizeTagFormats(undefined) }
+    : { tagSettings: p, checks: normalizeHealthChecks(undefined), folderCover: false, tagFormats: normalizeTagFormats(undefined) }
 const isHealthPolicy = (p: HealthPolicy | TagSettings): p is HealthPolicy =>
   typeof (p as HealthPolicy).tagSettings === 'object' && typeof (p as HealthPolicy).checks === 'object'
 
@@ -328,7 +337,7 @@ export function trackHealth(fileTags: Record<string, unknown>, facts: boolean | 
       failing.push({ kind: 'missing_tag', key })
     }
   }
-  const withTags: TrackFacts = { ...known, tags }
+  const withTags: TrackFacts = { ...known, tags, tagFormats: policy.tagFormats }
   for (const check of HEALTH_INTEGRITY_CHECKS) {
     const settings = policy.checks.integrity[check.id]
     if (!settings?.enabled || !check.applies(withTags)) continue
@@ -671,13 +680,13 @@ export function issueLabel(issue: { kind: IssueKind; key: string }): { label?: s
   const art = ART_BY_KEY.get(issue.key)
   if (issue.kind === 'missing_art' && art) return { label: art.label, pictureType: art.pictureTypes[0] }
   const check = INTEGRITY_CHECKS.find(c => c.id === issue.key)
-  return check ? { label: check.label, severity: check.severity } : { label: checkLabel(issue.key) }
+  return check ? { label: check.issueTitle, severity: check.severity } : { label: checkLabel(issue.key) }
 }
 
 /** A label for a check (tags use their own names; this gives the key back for them). */
 export function checkLabel(key: string): string {
   return ART_BY_KEY.get(key)?.label
-    ?? INTEGRITY_CHECKS.find(c => c.id === key)?.label
+    ?? INTEGRITY_CHECKS.find(c => c.id === key)?.issueTitle
     ?? ALBUM_CHECKS.find(c => c.id === key)?.label
     ?? key
 }

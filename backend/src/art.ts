@@ -95,7 +95,7 @@ async function readFlacPicturesOrThrow(filePath: string): Promise<Array<{ blockN
 
 // --- MP3 (ID3v2) parser ---
 
-function parseApicFrame(frame: Buffer, v22: boolean): ArtImage | null {
+export function parseApicFrame(frame: Buffer, v22: boolean): ArtImage | null {
   let i = 0
   const encoding = frame[i++]
 

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url'
 import { readConfig } from './config.js'
 import { getVersion } from './version.js'
 import { initDrivers } from './drivers/index.js'
+import { setTagFormats } from './tagFormats.js'
 import { getDb } from './db.js'
 import { applyStoredMappings } from './tagMappings.js'
 import { SUPPORTED_FORMATS_TEXT } from './audioFormats.js'
@@ -25,6 +26,7 @@ async function start() {
   const ownershipProblems = applyPuidPgid()
   const config = await readConfig()
   initDrivers(config.bins)
+  setTagFormats(config.tagFormats)
   // The user's per-format tag names (Settings → Tags, "Same tag as…")
   applyStoredMappings(getDb())
   setLogLevel(config.logLevel)

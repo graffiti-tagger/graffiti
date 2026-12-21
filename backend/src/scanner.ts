@@ -8,7 +8,7 @@ import { computeHealth, hasFrontCover, healthPolicy, storedTrackHealth, type Hea
 import { trackIgnores } from './healthIgnores.js'
 import { folderCoverRank, listFolderImages, type FolderImage } from './art.js'
 import { currentProbes, integrityCheckOn, probeWanted, withProbe } from './pipeline/integrityChecks.js'
-import { structureFacts, type StructureWanted } from './pipeline/structureChecks.js'
+import { structureFacts, tagLayoutFacts, type StructureWanted } from './pipeline/structureChecks.js'
 import { errorDetails, log } from './eventLog.js'
 import { isSupportedAudio } from './audioFormats.js'
 import { CancelledError, currentSignal, isCancelled } from './cancel.js'
@@ -158,6 +158,7 @@ function structureWanted(healthChecks: unknown): StructureWanted | null {
     mp3: integrityCheckOn('mp3_crc', healthChecks),
     flacMd5: integrityCheckOn('flac_md5', healthChecks),
     m4a: integrityCheckOn('m4a_structure', healthChecks),
+    tagFormats: integrityCheckOn('tag_formats', healthChecks),
   }
 }
 
@@ -174,6 +175,27 @@ async function withStructure(filePath: string, json: string | null, size: number
   } catch (err) {
     log.warn('scan', `Structure check failed: ${(err as Error).message}`, { path: filePath, details: errorDetails(err) })
     return withProbe(json, 'structure', null)
+  }
+}
+
+/**
+ * Adds the tag blocks to an unchanged file's structure result when it has
+ * none (results from before the tag format check), and its health with
+ * them. Reads only the file's first and last bytes.
+ */
+async function addTagLayout(row: TrackRow, policy: HealthPolicy): Promise<void> {
+  const structure = currentProbes(row.integrity_json, row.file_size, row.file_mtime).structure
+  if (!structure || structure.tagLayout) return
+  try {
+    const tagLayout = await tagLayoutFacts(row.path)
+    if (!tagLayout) return
+    const record = { ...structure, tagLayout }
+    const json = withProbe(row.integrity_json, 'structure', record)
+    const db = getDb()
+    db.prepare('UPDATE tracks SET integrity_json = ?, health_score = ? WHERE path = ?')
+      .run(json, storedTrackHealth({ ...row, integrity_json: json }, policy, trackIgnores(db, row.path)).score, row.path)
+  } catch (err) {
+    log.warn('scan', `Tag formats not read: ${(err as Error).message}`, { path: row.path, details: errorDetails(err) })
   }
 }
 
@@ -306,6 +328,7 @@ async function scan(libraryPath: string, driver: ITagDriver, force: boolean, onP
 
       if (!force && existing && existing.file_mtime === mtime) {
         result.skipped++
+        if (wantedStructure?.tagFormats) await addTagLayout(existing, policy)
       } else {
         toScan.push(dirFiles[i])
       }

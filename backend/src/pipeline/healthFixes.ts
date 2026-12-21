@@ -1,4 +1,5 @@
 import { COVER_ART, DUPLICATE_TRACKS, MISSING_TRACKS, SURPLUS_TRACKS, type IssueKind } from './health.js'
+import { TAG_FORMATS } from './integrityChecks.js'
 
 // What fixes each health issue, defined once. Each issue kind gets the fix
 // that addresses it and nothing else:
@@ -22,12 +23,16 @@ import { COVER_ART, DUPLICATE_TRACKS, MISSING_TRACKS, SURPLUS_TRACKS, type Issue
 //   (splitReleases.ts), after a preview of every move.
 // - missing: track numbers of the release with no file. For information:
 //   nothing fixes it here; the user can ignore it.
+// - tag_formats: tag formats other than the user's preference (ID3 on FLAC,
+//   ID3v2.3 where 2.4 is wanted...). Their values are moved to the preferred
+//   formats and the others removed (convertTagFormats.ts), after a preview
+//   of every field and conflict, and a confirmation.
 // Any issue can also be ignored (healthIgnores.ts); that is not a fix.
 // The health-issues route sends each issue's fix, actions and hint, and the
 // groups, so the Health page, the album drawer, the Library album page and
 // the Fix dialog all act on this mapping.
 
-export type FixId = 'musicbrainz' | 'art' | 'replaygain' | 'manual' | 'duplicates' | 'surplus' | 'missing' | 'file'
+export type FixId = 'musicbrainz' | 'art' | 'replaygain' | 'manual' | 'duplicates' | 'surplus' | 'missing' | 'tag_formats' | 'file'
 
 export type FixAction =
   | 'musicbrainz' // look the album up on MusicBrainz and pick the release
@@ -44,6 +49,7 @@ export type FixAction =
   | 'move_surplus' // per file: move it to the holding folder, once confirmed
   | 'retag_surplus' // per file: the release picker for that track
   | 'split_releases' // a folder that mixes releases: one folder per release, previewed and confirmed
+  | 'convert_tag_formats' // move the values to the preferred tag formats, previewed and confirmed
 
 /**
  * The tags a MusicBrainz release fills: what the release picker writes
@@ -76,6 +82,8 @@ export function issueFix(issue: { kind: IssueKind; key: string }): FixId {
       return 'surplus'
     case MISSING_TRACKS:
       return 'missing'
+    case TAG_FORMATS:
+      return 'tag_formats'
     default:
       return 'file'
   }
@@ -94,6 +102,7 @@ const FIX_ACTIONS: Record<Exclude<FixId, 'file'>, FixAction[]> = {
   duplicates: ['review_duplicates'],
   surplus: ['keep_surplus', 'move_surplus', 'retag_surplus'],
   missing: [],
+  tag_formats: ['convert_tag_formats'],
 }
 
 /** What can be done about an issue, the main action first. */
@@ -135,6 +144,8 @@ export function issueHint(issue: { kind: IssueKind; key: string }): string {
       return 'For each file: keep it, move it to the holding folder, or retag it with another release.'
     case 'missing':
       return 'For information: these tracks have no file. Ignore it if you don\'t want them.'
+    case 'tag_formats':
+      return 'Move the values to the tag formats you prefer, then remove the others. You see every field and conflict before anything is written.'
     default:
       return INTEGRITY_HINTS[issue.kind] ?? 'Check the file, then replace or re-rip it.'
   }
@@ -150,7 +161,7 @@ export interface FixGroup {
   note?: string
 }
 
-const ORDER: FixId[] = ['duplicates', 'surplus', 'musicbrainz', 'art', 'replaygain', 'manual', 'missing', 'file']
+const ORDER: FixId[] = ['duplicates', 'surplus', 'musicbrainz', 'art', 'replaygain', 'manual', 'tag_formats', 'missing', 'file']
 
 export const NO_RELEASE_ID_NOTE = 'The tracks have no MusicBrainz release ID, so the Cover Art Archive can\'t be searched by it. '
   + 'Use another track\'s art, a folder image or a file; or find the release on MusicBrainz, only to get its ID.'

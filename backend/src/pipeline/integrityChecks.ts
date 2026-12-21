@@ -15,6 +15,7 @@ import type { CheckDefinition, CheckSettings, TrackFacts } from './health.js'
 import type { DecodeFacts } from './decodeCheck.js'
 import type { StructureFacts } from './structureChecks.js'
 import type { CutoffResult } from './spectrum.js'
+import { DEFAULT_TAG_FORMATS, formatChanges } from '../tagFormats.js'
 
 export type ProbeId = 'structure' | 'decode' | 'spectrum' | 'acoustid' | 'musicbrainz'
 
@@ -63,6 +64,8 @@ export type Severity = 'error' | 'warning' | 'info'
 
 export interface HealthIntegrityCheck extends CheckDefinition {
   stage: 'health'
+  /** The issue's title where a track fails it: the problem, not the check's name ("Decode errors", not "Decodes cleanly"). */
+  issueTitle: string
   /** The probe whose result it judges; none: facts from the scan (track length). */
   probe?: ProbeId
   /** How to read a hit: error (damaged), warning (may be damaged, or odd), info. */
@@ -93,6 +96,7 @@ const firstTag = (facts: TrackFacts, key: string): string => {
 const fmtSec = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`
 
 export const TRACK_LENGTH = 'track_length'
+export const TAG_FORMATS = 'tag_formats'
 
 /** Per-track costs, measured on 4-minute tracks (seconds). */
 export const DECODE_SEC_PER_TRACK: [number, number] = [0.2, 0.8]
@@ -112,6 +116,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: TRACK_LENGTH,
     stage: 'health',
+    issueTitle: 'Track length unknown or too short',
     label: 'Track length',
     description: 'Flags tracks whose length is unknown, zero or below the minimum. These are often damaged or cut short.',
     severity: 'error',
@@ -130,6 +135,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: 'mp3_crc',
     stage: 'health',
+    issueTitle: 'MP3 audio does not match its CRC',
     probe: 'structure',
     label: 'MP3 LAME tag CRC',
     description: 'Checks MP3 audio against the CRC that LAME and ffmpeg write in the file. A mismatch means a damaged or cut-short file, or one changed by a tool such as mp3gain, so it is a warning.',
@@ -146,6 +152,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: 'flac_md5',
     stage: 'health',
+    issueTitle: 'No FLAC MD5',
     probe: 'structure',
     label: 'FLAC MD5 set',
     description: 'Flags FLAC files with no MD5 of the audio in STREAMINFO. Without it a full decode can find broken frames but cannot prove the audio is what was encoded.',
@@ -159,6 +166,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: 'm4a_structure',
     stage: 'health',
+    issueTitle: 'Damaged M4A structure',
     probe: 'structure',
     label: 'M4A structure',
     description: 'Walks the boxes of M4A files: each must fit in the file, the index (moov) must be there and point inside the file. Catches files cut short.',
@@ -170,8 +178,28 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
     test: facts => facts.probes!.structure!.m4a ?? null,
   },
   {
+    id: TAG_FORMATS,
+    stage: 'health',
+    issueTitle: 'Tag formats don\'t match your preference',
+    probe: 'structure',
+    label: 'Tag formats',
+    description: 'Flags files whose tag formats differ from your preference (Settings → Tags → Tag formats). By default: ID3 or APEv2 tags on FLAC and Ogg files, which are not part of either format; '
+      + 'MP3 files with an ID3v2 version other than 2.4, or with ID3v1 or APEv2 tags. The fix moves their values to the formats you prefer.',
+    severity: 'warning',
+    cost: { tier: 'fast', text: 'Fast, during scan: reads the first and last bytes of each new or changed file.' },
+    defaults: { enabled: true },
+    params: [],
+    applies: facts => facts.probes?.structure?.tagLayout !== undefined,
+    test: facts => {
+      const layout = facts.probes!.structure!.tagLayout!
+      const reasons = formatChanges(layout.container, layout.blocks, facts.tagFormats ?? DEFAULT_TAG_FORMATS).reasons
+      return reasons.length ? reasons.join('; ') : null
+    },
+  },
+  {
     id: 'decode',
     stage: 'health',
+    issueTitle: 'Decode errors',
     probe: 'decode',
     label: 'Decodes cleanly',
     description: 'Decodes the whole file. FLAC is tested with flac -t, which also checks the MD5 of the audio; other formats with ffmpeg.',
@@ -190,6 +218,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: 'length_mismatch',
     stage: 'health',
+    issueTitle: 'Header length differs from the audio',
     probe: 'decode',
     label: 'Header length matches the audio',
     description: 'Compares the length the file header gives with the length of the audio that decodes. A shorter audio length usually means the file was cut short.',
@@ -209,6 +238,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: 'silent',
     stage: 'health',
+    issueTitle: 'Silent audio',
     probe: 'decode',
     label: 'Silent audio',
     description: 'Flags files whose loudest sample is below the threshold: silence, or near it.',
@@ -227,6 +257,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: 'fake_24bit',
     stage: 'health',
+    issueTitle: 'Fake 24-bit',
     probe: 'decode',
     label: 'Fake 24-bit',
     description: 'Flags 24-bit files whose samples use only 16 bits: a 16-bit source padded with zeros.',
@@ -243,6 +274,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: 'fake_lossless',
     stage: 'health',
+    issueTitle: 'Possibly fake lossless',
     probe: 'spectrum',
     label: 'Fake lossless',
     description: 'Looks for a steep high-frequency cutoff in lossless files, the mark of a lossy source (MP3, AAC). A hit means possibly lossy-sourced: check its spectrogram. Lossy encoders that keep the full band (some AAC at 256 kbps) are not caught.',
@@ -261,6 +293,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: 'acoustid_recording',
     stage: 'health',
+    issueTitle: 'AcoustID disagrees with the recording ID',
     probe: 'acoustid',
     label: 'AcoustID agrees with the recording ID',
     description: 'Fingerprints tracks tagged with a MusicBrainz recording ID and looks the audio up on AcoustID. Flags tracks whose audio AcoustID links only to other recordings: a wrong tag, or the wrong audio. Run from Health.',
@@ -282,6 +315,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
   {
     id: 'musicbrainz_length',
     stage: 'health',
+    issueTitle: 'Length differs from MusicBrainz',
     probe: 'musicbrainz',
     label: 'Length matches MusicBrainz',
     description: 'Compares each track\'s length with the track length on its MusicBrainz release, within max(seconds, percent). Informational: releases differ, but a much shorter file may be cut short (the only way to catch a cut-short Ogg file). Run from Health.',
@@ -326,6 +360,14 @@ export function integrityCheckOn(id: string, healthChecks: unknown): boolean {
 export const probeWanted = (probe: ProbeId, healthChecks: unknown): boolean =>
   checksOfProbe(probe).some(c => integrityCheckOn(c.id, healthChecks))
 
+/**
+ * A decode result from before flac's warnings were told apart from its
+ * errors: its "error" is flac's warning about an ID3v2 tag. It no longer
+ * counts, so the next decode run checks the file again.
+ */
+const staleDecode = (id: string, rec: ProbeRecord) =>
+  id === 'decode' && /WARNING, ID3v2 tag found/.test(String((rec as DecodeRecord).error ?? ''))
+
 /** The probe results that still describe the file (same size and mtime as the row). */
 export function currentProbes(json: string | null | undefined, size: number | null | undefined, mtime: number | null | undefined): Probes {
   if (!json) return {}
@@ -334,7 +376,7 @@ export function currentProbes(json: string | null | undefined, size: number | nu
   if (!all || typeof all !== 'object') return {}
   const out: Record<string, ProbeRecord> = {}
   for (const [id, rec] of Object.entries(all)) {
-    if (rec && typeof rec === 'object' && rec.size === size && rec.mtime === mtime) out[id] = rec
+    if (rec && typeof rec === 'object' && rec.size === size && rec.mtime === mtime && !staleDecode(id, rec)) out[id] = rec
   }
   return out as Probes
 }

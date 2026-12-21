@@ -2,6 +2,7 @@
 // limit, so a hung process can't stall a batch job forever. The limits are
 // generous on purpose: the aim is "never forever", not "fast".
 import { execFile, spawn } from 'child_process'
+import { createReadStream } from 'fs'
 import { stat } from 'fs/promises'
 import path from 'path'
 // From node:timers, not the global: some tests replace globalThis.setTimeout.
@@ -162,6 +163,8 @@ export interface SpawnToolOptions {
   allowFailure?: boolean
   signal?: AbortSignal | null
   killGraceMs?: number
+  /** Bytes [start, end) of a file, sent to the tool's stdin. */
+  stdinRange?: { file: string; start: number; end: number }
 }
 
 /**
@@ -180,7 +183,15 @@ export function spawnTool(bin: string, args: string[], opts: SpawnToolOptions): 
     let stderr = ''
     let outcome: 'cancelled' | 'timeout' | null = null
     let killTimer: ReturnType<typeof setTimeout> | undefined
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(bin, args, { stdio: [opts.stdinRange ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
+    if (opts.stdinRange && child.stdin) {
+      const { file, start, end } = opts.stdinRange
+      // The tool may stop reading early (an error): its exit says what happened
+      child.stdin.on('error', () => {})
+      const input = createReadStream(file, { start, end: end - 1 })
+      input.on('error', err => { child.kill('SIGKILL'); finish(() => reject(err)) })
+      input.pipe(child.stdin)
+    }
     const stop = () => {
       child.kill('SIGTERM')
       killTimer = setTimeout(() => child.kill('SIGKILL'), grace)
@@ -188,12 +199,12 @@ export function spawnTool(bin: string, args: string[], opts: SpawnToolOptions): 
     const onAbort = () => { if (!outcome) { outcome = 'cancelled'; stop() } }
     const timer = setTimeout(() => { if (!outcome) { outcome = 'timeout'; stop() } }, opts.timeoutMs)
     signal?.addEventListener('abort', onAbort, { once: true })
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout!.on('data', (chunk: Buffer) => {
       if (opts.onStdout) {
         try { opts.onStdout(chunk) } catch (err) { child.kill('SIGKILL'); finish(() => reject(err)) }
       } else if (stdout.length < 4 * 1024 * 1024) stdout += chunk.toString('utf8')
     })
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr!.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8')
       if (stderr.length > 1024 * 1024) stderr = stderr.slice(-1024 * 1024)
     })

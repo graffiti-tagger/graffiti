@@ -2,6 +2,7 @@ import type { Config } from './config.js'
 import path from 'path'
 import { healthChecksProblem } from './pipeline/health.js'
 import { IMAGE_EXTS } from './art.js'
+import { normalizeTagFormats, tagFormatsProblem } from './tagFormats.js'
 
 /** A PUT /api/settings body that can't be saved (400). */
 export class SettingsError extends Error {}
@@ -83,6 +84,8 @@ export function settingsFromUpdate(body: unknown, stored: Config): Config {
 
   const checksProblem = healthChecksProblem(update.healthChecks)
   if (checksProblem) throw new SettingsError(checksProblem)
+  const formatsProblem = tagFormatsProblem(update.tagFormats)
+  if (formatsProblem) throw new SettingsError(formatsProblem)
 
   const sent: Partial<RedactedMusicbrainz> = update.musicbrainz && typeof update.musicbrainz === 'object' ? update.musicbrainz : {}
   const mb: Record<string, unknown> = { ...stored.musicbrainz, ...sent }
@@ -94,5 +97,8 @@ export function settingsFromUpdate(body: unknown, stored: Config): Config {
     delete mb[`${key}Set`]
   }
 
-  return { ...stored, ...update, musicbrainz: mb as Config['musicbrainz'], bins: update.bins ?? stored.bins }
+  return {
+    ...stored, ...update, musicbrainz: mb as Config['musicbrainz'], bins: update.bins ?? stored.bins,
+    ...(update.tagFormats !== undefined ? { tagFormats: normalizeTagFormats({ ...stored.tagFormats, ...update.tagFormats }) } : {}),
+  }
 }
