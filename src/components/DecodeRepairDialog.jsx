@@ -31,7 +31,7 @@ function FilePlan({ plan }) {
           <>
             {plan.loss && <span role="note" style={{ color: 'var(--yellow)' }}>Audio lost: {plan.loss.text}</span>}
             {plan.originalKept && plan.mode !== 'salvage' && (
-              <span role="note" style={{ color: 'var(--ink-3)' }}>The metadata is rebuilt, so the original is kept in the holding folder either way.</span>
+              <span role="note" style={{ color: 'var(--ink-3)' }}>The metadata is rewritten, so the original is kept in the holding folder either way.</span>
             )}
             <ul style={{ margin: 0, paddingLeft: 18 }}>{plan.changes.map(c => <li key={c}>{c}</li>)}</ul>
             {plan.kept?.length > 0 && (

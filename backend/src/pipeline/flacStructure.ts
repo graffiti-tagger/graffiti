@@ -238,10 +238,10 @@ function pictureProblem(body: Buffer): string | number | null {
 
 interface BlockCheck { problem: string | null; vendor?: string; comments?: string[]; natural?: number; commentsComplete?: boolean }
 
-function blockProblem(type: number, body: Buffer, seenStreamInfo: boolean): BlockCheck {
+function blockProblem(type: number, body: Buffer, seenStreamInfo: boolean, total = 0): BlockCheck {
   switch (type) {
     case 0: return { problem: seenStreamInfo ? 'a second STREAMINFO' : parseStreamInfo(body) ? null : 'damaged' }
-    case 3: return { problem: body.length % 18 === 0 ? null : 'damaged: its length is not a whole number of seek points' }
+    case 3: return { problem: seekTableProblem(body, total) }
     case 4: return parseVorbisComment(body)
     case 5: return { problem: body.length >= 396 ? null : 'damaged: too short' }
     // Bytes after the image, inside the block's length, are kept with it
@@ -425,7 +425,7 @@ function walkBlocks(buf: Buffer, streamStart: number, natural: boolean): BlockWa
     if (n === 0 && (type !== 0 || length !== 34)) { problem = 'the first block is not STREAMINFO'; break }
     // Not a block: the chain went wrong before here
     if (type === 127 || (n > 0 && type === 0)) { problem = `block ${n + 1} is not a metadata block`; break }
-    let check = blockProblem(type, buf.subarray(p + 4, Math.min(buf.length, p + 4 + length)), streamInfo !== null)
+    let check = blockProblem(type, buf.subarray(p + 4, Math.min(buf.length, p + 4 + length)), streamInfo !== null, streamInfo?.totalSamples ?? 0)
     let lengthFixed = false
     if (natural && check.natural !== undefined) {
       const declaredLength = length
@@ -472,25 +472,35 @@ function strictCuesheet(body: Buffer): boolean {
   return p === body.length
 }
 
-/** Whether a block body is exactly a block of this type: parses to its last byte, nothing left over. */
-function strictBody(type: number, body: Buffer): boolean {
+/**
+ * What is wrong with a seek table, or null: whole seek points, their
+ * samples rising and inside the stream (total: STREAMINFO's, 0 unknown),
+ * their offsets not falling, placeholders only at the end.
+ */
+function seekTableProblem(body: Buffer, total: number): string | null {
+  if (body.length % 18 !== 0) return 'damaged: its length is not a whole number of seek points'
+  let last = -1
+  let lastOffset = -1
+  let placeholders = false
+  for (let i = 0; i < body.length; i += 18) {
+    const hi = body.readUInt32BE(i)
+    const lo = body.readUInt32BE(i + 4)
+    if (hi === 0xffffffff && lo === 0xffffffff) { placeholders = true; continue }
+    const sample = hi * 2 ** 32 + lo
+    const offset = body.readUInt32BE(i + 8) * 2 ** 32 + body.readUInt32BE(i + 12)
+    if (placeholders || sample <= last || (total > 0 && sample >= total) || offset < lastOffset) return 'damaged: its seek points are not in order or point past the audio'
+    last = sample
+    lastOffset = offset
+  }
+  return null
+}
+
+/** Whether a block body is exactly a block of this type: parses to its last byte, nothing left over. total: STREAMINFO's sample count. */
+export function strictBody(type: number, body: Buffer, total = 0): boolean {
   switch (type) {
     case 1: return body.every(b => b === 0)
     case 2: return body.length >= 4 && body.subarray(0, 4).every(b => b >= 0x20 && b < 0x7f)
-    case 3: {
-      if (body.length % 18 !== 0) return false
-      let last = -1
-      let placeholders = false
-      for (let i = 0; i < body.length; i += 18) {
-        const hi = body.readUInt32BE(i)
-        const lo = body.readUInt32BE(i + 4)
-        if (hi === 0xffffffff && lo === 0xffffffff) { placeholders = true; continue }
-        const sample = hi * 2 ** 32 + lo
-        if (placeholders || sample <= last) return false
-        last = sample
-      }
-      return true
-    }
+    case 3: return seekTableProblem(body, total) === null
     case 4: return parseVorbisComment(body).problem === null
     case 5: return strictCuesheet(body)
     case 6: return pictureProblem(body) === null && body.readUInt32BE(0) <= 20
@@ -499,12 +509,12 @@ function strictBody(type: number, body: Buffer): boolean {
 }
 
 /** The block at p if it is a whole, valid block ending by `to`: its type and body length. */
-function strictBlock(buf: Buffer, p: number, to: number): { type: number; length: number } | null {
+function strictBlock(buf: Buffer, p: number, to: number, total = 0): { type: number; length: number } | null {
   if (p + 4 > to) return null
   const type = buf[p] & 0x7f
   const length = buf.readUIntBE(p + 1, 3)
   if (type < 1 || type > 6 || p + 4 + length > to) return null
-  return strictBody(type, buf.subarray(p + 4, p + 4 + length)) ? { type, length } : null
+  return strictBody(type, buf.subarray(p + 4, p + 4 + length), total) ? { type, length } : null
 }
 
 /**
@@ -514,13 +524,13 @@ function strictBlock(buf: Buffer, p: number, to: number): { type: number; length
  * field may be what is wrong). Such a block is not to be taken into a
  * damaged block next to it.
  */
-function innerBlock(buf: Buffer, from: number, to: number): boolean {
+export function innerBlock(buf: Buffer, from: number, to: number, total = 0): boolean {
   for (let q = from; q + 4 < to; q++) {
     const type = buf[q] & 0x7f
     if (type < 3 || type > 6) continue
     const length = buf.readUIntBE(q + 1, 3)
     if (length === 0) continue
-    if (strictBlock(buf, q, to)) return true
+    if (strictBlock(buf, q, to, total)) return true
     const rest = buf.subarray(q + 4, to)
     if (type === 4) { const c = parseVorbisComment(rest); if (c.comments.length && (c.problem === null || c.natural !== undefined)) return true }
     if (type === 6 && rest.length >= 32 && rest.readUInt32BE(0) <= 20 && typeof pictureProblem(rest) !== 'string') return true
@@ -536,14 +546,11 @@ interface MetadataScan { blocks: MetaBlock[]; problems: string[]; unexplained: A
  * of its type and the next block starts where it ends. Where that fails the
  * blocks are damaged up to the next block checked to its last byte from
  * which valid blocks run exactly to the first frame. The damaged stretch is
- * then one block (its header says which) whose length field is wrong: kept
- * with the right length when its body is valid or every comment in it
- * reads, a seek table named as dropped. Anything else (an application block
- * or picture that does not parse, comments that cannot all be read,
- * another block inside the stretch, bytes that are no block) is
- * unexplained: the repair refuses the file.
+ * kept only when it is exactly one block of the type its header says (its
+ * length field was wrong), or zeros. Anything else is unexplained, and the
+ * repair refuses the file: nothing is recovered, guessed or dropped here.
  */
-function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
+function scanMetadata(buf: Buffer, from: number, to: number, total: number): MetadataScan {
   const blocks: MetaBlock[] = []
   const problems: string[] = []
   const unexplainedSpans: MetadataScan['unexplained'] = []
@@ -558,7 +565,7 @@ function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
       const known = tilesMemo.get(q)
       if (known !== undefined) { ok = known; break }
       seen.push(q)
-      const b = strictBlock(buf, q, to)
+      const b = strictBlock(buf, q, to, total)
       if (!b) break
       q += 4 + b.length
     }
@@ -566,15 +573,15 @@ function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
     return ok
   }
   const name = (type: number) => BLOCK_NAMES[type] ?? `type ${type}`
-  const resyncAt = (q: number) => { const b = strictBlock(buf, q, to); return b !== null && RESYNC_TYPES.has(b.type) && b.length > 0 }
+  const resyncAt = (q: number) => { const b = strictBlock(buf, q, to, total); return b !== null && RESYNC_TYPES.has(b.type) && b.length > 0 }
   let p = from
   while (p < to) {
-    const b = strictBlock(buf, p, to)
+    const b = strictBlock(buf, p, to, total)
     const end = b ? p + 4 + b.length : -1
     // Padding, a seek table, comments and a picture are checked to their
     // last byte; an application block or a cue sheet only loosely, so the
     // next block must start where one of those ends
-    if (b && (STRICT_TYPES.has(b.type) || end === to || strictBlock(buf, end, to))) {
+    if (b && (STRICT_TYPES.has(b.type) || end === to || strictBlock(buf, end, to, total))) {
       blocks.push({ type: b.type, name: name(b.type), offset: p, length: b.length, problem: null })
       p = end
       continue
@@ -610,23 +617,12 @@ function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
     // Padding is taken only when it is zeros to its last byte
     if (r - p < 4 || !(RESYNC_TYPES.has(type) || type === 1)) { unexplained('are not a metadata block that can be read'); continue }
     // Another block inside the stretch: it would be taken in, or lost
-    if (innerBlock(buf, p + 4, r)) { unexplained(`hold more than one block (a ${name(type)} block and another)`); continue }
+    if (innerBlock(buf, p + 4, r, total)) { unexplained(`hold more than one block (a ${name(type)} block and another)`); continue }
     const body = buf.subarray(p + 4, r)
     const length = body.length
-    const wrongLength = `its length field was wrong (${declaredLength} bytes, the block has ${length})`
-    if (strictBody(type, body)) {
-      blocks.push({ type, name: name(type), offset: p, length, problem: wrongLength, lengthFixed: true })
-    } else if (type === 4) {
-      // Comments: kept only when every one of them reads, to the last byte
-      const { natural, ...parsed } = parseVorbisComment(body)
-      if (natural !== undefined || parsed.commentsComplete === false || parsed.comments.length === 0) { unexplained('are a VORBIS_COMMENT block whose comments cannot all be read'); continue }
-      blocks.push({ type, name: name(type), offset: p, length, ...parsed, problem: parsed.problem ?? wrongLength })
-    } else if (type === 3) {
-      blocks.push({ type, name: name(type), offset: p, length, problem: `damaged, and ${wrongLength}` })
-    } else {
-      unexplained(`are a ${name(type)} block that does not parse`)
-      continue
-    }
+    // Kept only when the stretch is exactly a block of its type: then only its length field was wrong
+    if (!strictBody(type, body, total)) { unexplained(`are a ${name(type)} block that does not parse`); continue }
+    blocks.push({ type, name: name(type), offset: p, length, problem: `its length field was wrong (${declaredLength} bytes, the block has ${length})`, lengthFixed: true })
     problems.push(`the ${name(type)} block's length field is wrong`)
     p = r
   }
@@ -700,7 +696,7 @@ export function readFlacLayout(buf: Buffer): FlacLayout {
       layout.blocks = declared.blocks
       layout.metadataProblem = declared.problem ?? 'the metadata block lengths do not line up with the first audio frame'
     } else {
-      const scan = scanMetadata(buf, streamStart + 8 + 34, audioStart)
+      const scan = scanMetadata(buf, streamStart + 8 + 34, audioStart, si.totalSamples)
       layout.blocks = [declared.blocks[0], ...scan.blocks]
       layout.metadataUnexplained = scan.unexplained
       layout.metadataProblem = scan.problems.join('; ') || declared.problem || 'the metadata block lengths do not line up with the first audio frame'

@@ -114,7 +114,7 @@ test('bytes in the metadata that no block accounts for: refused, nothing changed
 
 test('rebuilt metadata always keeps the original: a repair with no holding folder is refused', async t => {
   const f = await setup(t); if (!f) return
-  const lib = await library(await readFile(f.badComment))
+  const lib = await library(await readFile(f.badBlockLength))
   const plan = await planRepair(lib.file, 'lossless')
   assert.equal(plan.originalKept, true)
   await assert.rejects(repairFile(lib.file, 'lossless', { bins, expect: { size: plan.size, mtime: plan.mtime, token: plan.token! }, keep: null }), /keeps the original/)

@@ -56,7 +56,7 @@ export const DECODE_CAUSES: Record<DecodeCause, CauseInfo> = {
     title: 'Damaged metadata (tags, pictures or seek table)',
     explanation: 'A metadata block at the start of the file is damaged or its length is wrong. Metadata is separate from the audio frames, which are usually untouched.',
     audio: 'intact', action: 'repair', repairable: true, salvage: false,
-    actionText: 'Repair: the metadata blocks are rebuilt from what can be read; the audio frames are kept byte for byte. The preview lists any tag or picture that cannot be kept.',
+    actionText: 'Repair corrects wrong length fields and the last-block flag and keeps every block byte for byte; only a damaged seek table or padding is dropped (players seek without it). A damaged tag block, picture, application block or cue sheet is never dropped or rebuilt: the preview refuses it; replace the file, or repair it by hand.',
   },
   md5_unset: {
     title: 'No MD5 of the audio',

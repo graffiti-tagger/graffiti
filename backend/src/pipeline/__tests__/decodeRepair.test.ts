@@ -151,28 +151,29 @@ test('a swap that fails after the original was copied to the holding folder says
   assert.deepEqual(await readdir(join(lib.root, 'Artist', 'Album')), ['track.flac'])
 })
 
-test('lossless repairs: damaged metadata is rebuilt, the audio is unchanged', async t => {
+test('lossless repairs: a wrong length field is corrected, every block kept byte for byte; a damaged tag block is refused', async t => {
   const f = await setup(t); if (!f) return
   const pcmGood = await pcmHash(f.good, BINS.ffmpeg)
-  for (const src of [f.badComment, f.badBlockLength]) {
-    const lib = await library(src)
-    const plan = await planRepair(lib.file, 'lossless')
-    assert.equal(plan.refused, null, src)
-    // Rebuilt metadata always keeps the original
-    await assert.rejects(repair(lib.file, 'lossless', lib.root, lib.holding, false), /keeps the original/)
-    const result = await repair(lib.file, 'lossless', lib.root, lib.holding)
-    assert.ok(result.heldAt)
-    assert.equal(await flacTest(lib.file), '', src)
-    assert.equal(await pcmHash(lib.file, BINS.ffmpeg), pcmGood, src)
-    const { stdout } = await execFileP(BINS.metaflac, ['--export-tags-to=-', lib.file])
-    // Every comment is kept
-    assert.match(stdout, /TITLE=Meanest Man\nARTIST=Test Artist\nALBUM=Test Album/, src)
-    const { stdout: pics } = await execFileP(BINS.metaflac, ['--list', '--block-type=PICTURE', lib.file])
-    assert.match(pics, /type: 6 \(PICTURE\)/, src)
-  }
-  const comment = await planRepair((await library(f.badComment)).file, 'lossless')
-  assert.ok(comment.changes.some(c => /Rebuild the tag block .*3 comments kept/.test(c)), comment.changes.join(' | '))
-  assert.deepEqual(comment.dropped, [])
+  const lib = await library(f.badBlockLength)
+  const plan = await planRepair(lib.file, 'lossless')
+  assert.equal(plan.refused, null)
+  assert.ok(plan.changes.some(c => /Correct the length field of the VORBIS_COMMENT block/.test(c)), plan.changes.join(' | '))
+  assert.deepEqual(plan.dropped, [])
+  // Rebuilt metadata always keeps the original
+  await assert.rejects(repair(lib.file, 'lossless', lib.root, lib.holding, false), /keeps the original/)
+  const result = await repair(lib.file, 'lossless', lib.root, lib.holding)
+  assert.ok(result.heldAt)
+  assert.equal(await flacTest(lib.file), '')
+  assert.equal(await pcmHash(lib.file, BINS.ffmpeg), pcmGood)
+  // The good file's metadata, byte for byte
+  const good = await readFile(f.good)
+  const out = await readFile(lib.file)
+  assert.equal(sha(out), sha(good))
+  // A comment block that does not parse is never rebuilt: refused, the file left alone
+  const bad = await library(f.badComment)
+  const before = sha(await readFile(bad.file))
+  assert.match((await planRepair(bad.file, 'lossless')).refused ?? '', /VORBIS_COMMENT block is damaged/)
+  assert.equal(sha(await readFile(bad.file)), before)
 })
 
 test('damaged or missing audio is never repaired as lossless; the file is left alone', async t => {
