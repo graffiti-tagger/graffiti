@@ -1,9 +1,8 @@
 // Repairs for FLAC files the full decode flags (decodeErrors.ts). Two kinds:
 // - lossless: the audio frames are kept byte for byte; only what is around
-//   them changes: junk before or after the stream is removed, damaged
-//   metadata blocks are rebuilt from what can be read, an unset MD5 is
-//   filled from the decoded audio. Refused when any audio frame is damaged
-//   or missing.
+//   them changes: zeros after the audio are removed, damaged metadata
+//   blocks are rebuilt from what can be read, an unset MD5 is filled from
+//   the decoded audio. Refused when any audio frame is damaged or missing.
 // - salvage (opt-in, loses audio): the whole frames are kept byte for byte,
 //   each damaged stretch becomes silence and a file cut short ends at its
 //   last whole frame. The preview names how much audio is lost, and where.
@@ -24,11 +23,17 @@
 // original is copied to the holding folder first: always for a salvage or
 // rebuilt metadata, otherwise unless the user chose not to.
 //
-// Tag data is never removed. Tag blocks of other formats around the stream
-// (ID3v2 in front; APEv2, ID3v1, Lyrics3 after the audio) are not junk: both
-// kinds of repair keep them byte for byte, and only bytes no format claims
-// are removed. Moving their values into the FLAC's own tags is the tag
-// format fix's job ("Move to standard tags"), not this one's.
+// Tag data is never removed, and when in doubt the repair refuses. In front
+// of the stream everything from an ID3v2 tag at the start up to "fLaC" is
+// kept as it is; nothing before "fLaC" is ever removed. After the audio,
+// tag blocks flush to the end are kept byte for byte and only zeros are
+// removed: any other bytes there are refused, as they may be tags. Moving
+// tag values into the FLAC's own tags is the tag format fix's job ("Move to
+// standard tags"), not this one's. Metadata is only rebuilt when every
+// byte of it is a block or a named loss; the new stream's blocks, comments
+// and pictures must read back as intended (metaflac, and Graffiti's own
+// readers), and the original's bytes are hashed again just before the
+// rename.
 import fs from 'fs/promises'
 import { createReadStream } from 'fs'
 import { isDeepStrictEqual } from 'util'
