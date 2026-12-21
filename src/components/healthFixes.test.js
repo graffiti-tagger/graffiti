@@ -91,8 +91,9 @@ test('Re-check covers the files that fail the group\'s checks, and only those ch
   assert.deepEqual(log, ['/api/library/health-issues', '/api/integrity/recheck'])
 })
 
-test('spectrogram is shown per file, not as a group button', () => {
+test('spectrogram, repair and salvage are shown per file, not as group buttons', () => {
   assert.deepEqual(groupButtons({ actions: ['recheck', 'spectrogram', 'open_library'] }), ['recheck', 'open_library'])
+  assert.deepEqual(groupButtons({ actions: ['recheck', 'repair_file', 'salvage_file', 'open_library'] }), ['recheck', 'open_library'])
 })
 
 test('directFix and fixButtonLabel: ReplayGain or art straight away when that is all there is', () => {
@@ -119,7 +120,7 @@ test('musicBrainzCanFix: only issues a lookup fills', () => {
 
 test('every fix and action the server can send has a title and a label', () => {
   for (const fix of ['musicbrainz', 'art', 'replaygain', 'manual', 'duplicates', 'file']) assert.ok(FIX_INFO[fix]?.title, fix)
-  for (const a of ['musicbrainz', 'art', 'find_release', 'replaygain', 'edit_tags', 'recheck', 'spectrogram', 'review_match', 'open_library', 'review_duplicates']) {
+  for (const a of ['musicbrainz', 'art', 'find_release', 'replaygain', 'edit_tags', 'recheck', 'spectrogram', 'review_match', 'open_library', 'review_duplicates', 'repair_file', 'salvage_file']) {
     assert.ok(ACTION_LABEL[a], a)
   }
 })
