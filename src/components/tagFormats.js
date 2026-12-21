@@ -75,9 +75,13 @@ export function withTagFormat(prefs, path, value) {
 export const previewTagFormats = (sendJSON, paths, conflict) =>
   sendJSON('/api/library/tag-formats/preview', 'POST', { paths, conflict })
 
-/** Converts the files, as a job: runJob is jobClient.run. Resolves with { converted, unchanged, failed }. */
-export const convertTagFormats = (runJob, paths, conflict, opts) =>
-  runJob('/api/library/tag-formats', { paths, conflict, confirmed: true }, opts)
+/**
+ * Converts the files, as a job: runJob is jobClient.run. allowLoss: also
+ * convert files whose unmovable data would be lost (else they are skipped).
+ * Resolves with { converted, unchanged, skipped, failed }.
+ */
+export const convertTagFormats = (runJob, paths, conflict, allowLoss, opts) =>
+  runJob('/api/library/tag-formats', { paths, conflict, allowLoss: !!allowLoss, confirmed: true }, opts)
 
 const PICTURE_TYPES = { 0: 'other picture', 3: 'front cover', 4: 'back cover', 6: 'media picture', 8: 'artist picture' }
 const sizeText = bytes => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
@@ -88,9 +92,17 @@ export const fileName = p => p.split('/').pop() ?? p
 /** Fields both tags hold with different values: the conflict setting decides them. */
 export const conflicts = file => (file.fields ?? []).filter(f => f.current && shown(f.current) !== shown(f.value))
 
+/** Files with data that can't be moved: skipped, unless the run accepts losing it. */
+export const lossFiles = files => files.filter(f => !f.problem && f.notMoved?.length)
+
+/** The files a run converts. */
+export const willConvert = (files, allowLoss) => files.filter(f => !f.problem && (allowLoss || !f.notMoved?.length))
+
 /** What converting a file does, one line per step. Kept values and conflicts are listed apart (conflicts()). */
-export function fileSteps(file) {
+export function fileSteps(file, allowLoss = false) {
   if (file.problem) return [`Can't convert: ${file.problem}`]
+  const lost = file.notMoved ?? []
+  if (lost.length && !allowLoss) return [`Skipped: has data that can't be moved: ${lost.join(', ')}`]
   const steps = []
   if (file.remove?.length) steps.push(`Remove ${file.remove.join(', ')}`)
   if (file.id3v2Version) steps.push(`Write as ID3v2.${file.id3v2Version}`)
@@ -104,20 +116,27 @@ export function fileSteps(file) {
     steps.push(`${p.action === 'add' ? 'Add' : 'Replace'} ${PICTURE_TYPES[p.pictureType] ?? `picture type ${p.pictureType}`} (${sizeText(p.bytes)})`)
   }
   for (const l of file.id3v1Losses ?? []) steps.push(`ID3v1 cuts ${l.key} to "${l.stored}"`)
-  if (file.notMoved?.length) steps.push(`Not moved, removed with their tag: ${file.notMoved.join(', ')}`)
+  if (lost.length) steps.push(`Will be lost: ${lost.join(', ')}`)
   return steps
 }
 
-/** The question asked before converting. */
-export function confirmText(files) {
-  const n = files.filter(f => !f.problem).length
-  return `Convert the tags of ${plural(n, 'file')}? Each file is rewritten to a new copy, checked (audio unchanged, tags read back) and only then put in place of the original.`
+/** The question asked before converting: what is lost, when the run accepts that. */
+export function confirmText(files, allowLoss = false) {
+  const n = willConvert(files, allowLoss).length
+  let text = `Convert the tags of ${plural(n, 'file')}? Each file is rewritten to a new copy, checked (audio unchanged, tags read back) and only then put in place of the original.`
+  const losing = allowLoss ? lossFiles(files) : []
+  if (losing.length) {
+    const list = losing.slice(0, 10).map(f => `${fileName(f.path)} (${f.notMoved.join(', ')})`).join('\n')
+    text += `\n\n${plural(losing.length, 'file')} ${losing.length === 1 ? 'loses' : 'lose'} data that can't be moved: ${list}${losing.length > 10 ? `\n…and ${losing.length - 10} more` : ''}`
+  }
+  return text
 }
 
 /** The run's result in a line. */
 export function resultSummary(r) {
   const parts = [`Converted ${plural(r?.converted?.length ?? 0, 'file')}`]
   if (r?.unchanged) parts.push(`${r.unchanged} already matched`)
+  if (r?.skipped?.length) parts.push(`${r.skipped.length} skipped: ${r.skipped.length === 1 ? 'has' : 'have'} data that can't be moved`)
   const failed = r?.failed ?? []
   if (failed.length) parts.push(`${failed.length} not converted: ${fileName(failed[0].path)}: ${failed[0].error}`)
   return parts.join('; ')

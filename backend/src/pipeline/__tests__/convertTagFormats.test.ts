@@ -39,11 +39,23 @@ const apic = (type: number, data: Buffer): Id3Frame => {
   return { id: 'APIC', flags: Buffer.alloc(2), stored: body, body }
 }
 const priv = (): Id3Frame => { const b = Buffer.from('com.example\0secret'); return { id: 'PRIV', flags: Buffer.alloc(2), stored: b, body: b } }
+const frame = (id: string, body: Buffer): Id3Frame => ({ id, flags: Buffer.alloc(2), stored: body, body })
+/** POPM: an email, a rating 0-255 and a play counter. */
+const popm = (email: string, rating: number, count?: number) => {
+  const counter = count === undefined ? Buffer.alloc(0) : Buffer.alloc(4)
+  if (count !== undefined) counter.writeUInt32BE(count)
+  return frame('POPM', Buffer.concat([Buffer.from(`${email}\0`, 'latin1'), Buffer.from([rating]), counter]))
+}
+const pcnt = (count: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(count); return frame('PCNT', b) }
 
 interface Made { dir: string; base: string; png: Buffer; dirty: string }
 
-/** A FLAC file (native TITLE) with an ID3v2.3 tag in front and an ID3v1 tag at the end. */
-async function makeDirtyFlac(): Promise<Made> {
+/**
+ * A FLAC file (native TITLE) with an ID3v2.3 tag in front and an ID3v1 tag
+ * at the end. Its ratings and play count (POPM) have a standard place in
+ * Vorbis comments; extra frames (PRIV) don't.
+ */
+async function makeDirtyFlac(extra: Id3Frame[] = []): Promise<Made> {
   const dir = await mkdtemp(join(tmpdir(), 'gt-tagformats-'))
   const base = join(dir, 'base.flac')
   await ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-ac', '2', base)
@@ -54,7 +66,8 @@ async function makeDirtyFlac(): Promise<Made> {
   const v2 = id3Tag(3, [
     textFrame(3, 'TIT2', ['White Riot']), textFrame(3, 'TPE1', ['The Clash']), textFrame(3, 'TALB', ['The Clash']),
     textFrame(3, 'TRCK', ['1/14']), describedFrame(3, 'TXXX', 'CUSTOM', 'custom value'), textFrame(3, 'TENC', ['some encoder']),
-    apic(3, png), priv(),
+    apic(3, png), popm('users@musicbrainz.org', 204, 42), popm('', 255),
+    ...extra,
   ])
   const v1 = buildId3v1({ title: 'White Riot', artist: 'The Clash', genre: 'Punk', date: '1977' }).bytes
   const dirty = join(dir, '1-01 White Riot.flac')
@@ -82,7 +95,12 @@ test('FLAC with ID3v2 and ID3v1: the preview lists the fields, the conflict and 
     // The title is in both: the native one stays by default
     assert.deepEqual(byKey.title, { key: 'title', value: ['White Riot'], from: 'ID3v2.3', current: ['White Riot (Remastered)'], action: 'keep' })
     assert.deepEqual(plan.pictures.map(p => [p.pictureType, p.action]), [[3, 'add']])
-    assert.deepEqual(plan.notMoved, ['PRIV (ID3v2.3)'])
+    // Ratings and play counts go where Picard and Quod Libet keep them
+    assert.deepEqual(byKey['rating:users@musicbrainz.org'].value, ['0.8'])
+    assert.deepEqual(byKey['playcount:users@musicbrainz.org'].value, ['42'])
+    assert.deepEqual(byKey.rating.value, ['1.0'])
+    assert.deepEqual(plan.notMoved, [])
+    assert.equal(plan.skipped, undefined)
   } finally { await rm(m.dir, { recursive: true, force: true }) }
 })
 
@@ -107,6 +125,12 @@ test('FLAC with ID3v2 and ID3v1: converted, audio unchanged, every value moved, 
     assert.equal(tags.tenc, 'some encoder')
     assert.equal(tags.genre, 'Punk')
     assert.equal(tags.date, '1977')
+    assert.equal(tags['rating:users@musicbrainz.org'], '0.8')
+    assert.equal(tags['playcount:users@musicbrainz.org'], '42')
+    const raw = (await execFileP(BINS.metaflac, ['--export-tags-to=-', m.dirty])).stdout
+    assert.match(raw, /^RATING:users@musicbrainz\.org=0\.8$/im)
+    assert.match(raw, /^PLAYCOUNT:users@musicbrainz\.org=42$/im)
+    assert.match(raw, /^RATING=1\.0$/im)
     const art = await extractAllFlacArt(m.dirty)
     assert.equal(art.length, 1)
     assert.equal(art[0].pictureType, 3)
@@ -114,6 +138,50 @@ test('FLAC with ID3v2 and ID3v1: converted, audio unchanged, every value moved, 
     assert.deepEqual(await workFiles(m.dir), [])
     // Converted: nothing left to do
     assert.deepEqual((await planTagFormats(m.dirty, ctx(m.dirty))).reasons, [])
+  } finally { await rm(m.dir, { recursive: true, force: true }) }
+})
+
+test('FLAC with data no Vorbis comment can hold: skipped by default, unchanged; converted only when its loss is accepted', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  const m = await makeDirtyFlac([priv(), pcnt(7), frame('GEOB', Buffer.from('\0application/x-foo\0f.bin\0desc\0data'))])
+  try {
+    const original = await readFile(m.dirty)
+    const plan = await planTagFormats(m.dirty, ctx(m.dirty))
+    assert.deepEqual(plan.notMoved, ['PRIV (ID3v2.3)', 'GEOB (ID3v2.3)'])
+    assert.equal(plan.skipped, "Skipped: has data that can't be moved")
+    // PCNT has a place: playcount
+    assert.deepEqual(plan.fields.find(f => f.key === 'playcount')!.value, ['7'])
+    const done = await convertTagFormats(m.dirty, await expectedOf(m.dirty), ctx(m.dirty))
+    assert.equal(done.skipped, "Skipped: has data that can't be moved")
+    assert.ok((await readFile(m.dirty)).equals(original), 'a skipped file is not touched')
+    assert.deepEqual(await workFiles(m.dir), [])
+
+    const lossy = { ...ctx(m.dirty), allowLoss: true }
+    assert.equal((await planTagFormats(m.dirty, lossy)).skipped, undefined)
+    const converted = await convertTagFormats(m.dirty, await expectedOf(m.dirty), lossy)
+    assert.deepEqual(converted.notMoved, ['PRIV (ID3v2.3)', 'GEOB (ID3v2.3)'])
+    assert.deepEqual((await readTagLayout(m.dirty))!.blocks, [])
+    assert.equal((await drivers.readTags(m.dirty)).playcount, '7')
+  } finally { await rm(m.dir, { recursive: true, force: true }) }
+})
+
+test('APEv2 items that are not text are unmovable too', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  const m = await makeDirtyFlac()
+  try {
+    // A binary APE item (flag bits 1) after the FLAC data
+    const value = Buffer.from([1, 2, 3])
+    const head = Buffer.alloc(8); head.writeUInt32LE(value.length, 0); head.writeUInt32LE(2, 4)
+    const body = Buffer.concat([head, Buffer.from('Blob\0', 'latin1'), value])
+    const ape = apeBlock([['Artist', 'A']])
+    const footer = ape.subarray(ape.length - 32)
+    const withBlob = (b: Buffer) => { const c = Buffer.from(b); c.writeUInt32LE(c.readUInt32LE(12) + body.length, 12); c.writeUInt32LE(2, 16); return c }
+    const block = Buffer.concat([withBlob(ape.subarray(0, 32)), ape.subarray(32, ape.length - 32), body, withBlob(footer)])
+    const flac = await readFile(m.base)
+    await writeFile(m.dirty, Buffer.concat([flac, block]))
+    const plan = await planTagFormats(m.dirty, ctx(m.dirty))
+    assert.deepEqual(plan.notMoved, ['Blob (APEv2)'])
+    assert.equal(plan.skipped, "Skipped: has data that can't be moved")
   } finally { await rm(m.dir, { recursive: true, force: true }) }
 })
 

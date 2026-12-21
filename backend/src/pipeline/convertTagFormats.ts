@@ -7,9 +7,10 @@
 //
 // A field with a value in both keeps the main format's, unless the
 // preference says otherwise; the preview lists those conflicts. Custom
-// frames (TXXX...) become custom fields. Pictures keep their type. Binary
-// frames no format here can hold (PRIV, POPM, GEOB on a FLAC file) are listed
-// as not moved.
+// frames (TXXX...) become custom fields. Pictures keep their type. Ratings
+// and play counts (POPM, PCNT) become RATING and PLAYCOUNT comments. Frames
+// no format here can hold (PRIV, GEOB on a FLAC file) are listed as not
+// moved, and the file is skipped unless the user accepts losing them.
 //
 // The audio must come through untouched. The new file is built as a work
 // file in the same folder; before it replaces the original:
@@ -82,11 +83,15 @@ export interface FilePlan {
   pictures: PictureChange[]
   /** What an ID3v1 tag being written can't hold in full. */
   id3v1Losses: Id3v1Loss[]
-  /** Items no format here can hold, which go with their block ("PRIV", "POPM"). */
+  /** Items no format here can hold, which would go with their block ("PRIV (ID3v2.3)"). */
   notMoved: string[]
   /** Why the file can't be converted. */
   problem?: string
+  /** Set when the file is left alone because converting it would lose notMoved. */
+  skipped?: string
 }
+
+export const SKIPPED = "Skipped: has data that can't be moved"
 
 export interface ConvertContext {
   prefs: TagFormatPrefs
@@ -94,6 +99,8 @@ export interface ConvertContext {
   /** The tag driver for the file's format. */
   driver: ITagDriver
   bins: { metaflac: string; flac: string; ffmpeg: string; vorbiscomment?: string; AtomicParsley?: string }
+  /** Convert files even when data with no place in the main format (notMoved) would be lost. Off: such files are skipped. */
+  allowLoss?: boolean
 }
 
 interface Built {
@@ -112,6 +119,50 @@ const RANK = { id3v2: 0, apev2: 1, id3v1: 2 }
 
 const asList = (v: TagValue | undefined) => tagValues(v)
 
+// Ratings and play counts. ID3 keeps them in POPM (an email naming whose
+// they are, a rating 0-255, a play counter) and PCNT. Vorbis comments keep
+// them as Quod Libet's spec says, which Picard follows: RATING:<email> (or
+// RATING with no email) holding a number from 0 to 1, and PLAYCOUNT:<email>.
+// Picard reads a RATING of any precision (it rounds to its star steps), so
+// the rating is written in full (rating / 255) rather than rounded to stars:
+// nothing of it is lost.
+
+/** A play counter: big-endian, 4 bytes or more. null when unreadable. */
+function counter(b: Buffer): string | null {
+  if (b.length === 0) return null
+  let n = 0n
+  for (const byte of b) n = (n << 8n) | BigInt(byte)
+  return n.toString()
+}
+
+/** Python's str() of a float: "1.0", "0.8", "0.7686274509803922". */
+const pyFloat = (n: number) => Number.isInteger(n) ? `${n}.0` : String(n)
+
+/** A POPM frame as Vorbis comments; null when it can't be read. */
+export function popmTags(body: Buffer): TagMap | null {
+  const end = body.indexOf(0)
+  if (end < 0 || end + 1 >= body.length) return null
+  const email = body.toString('latin1', 0, end)
+  // Vorbis comment names: 0x20-0x7D, no "="
+  if (/[^\x20-\x7d]|=/.test(email)) return null
+  const suffix = email ? `:${email}` : ''
+  const tags: TagMap = {}
+  const rating = body[end + 1]
+  if (rating > 0) tags[`rating${suffix}`] = pyFloat(rating / 255)
+  if (body.length > end + 2) {
+    const count = counter(body.subarray(end + 2))
+    if (count === null) return null
+    if (count !== '0') tags[`playcount${suffix}`] = count
+  }
+  return tags
+}
+
+/** A PCNT frame (a play counter with no owner) as PLAYCOUNT. */
+export function pcntTags(body: Buffer): TagMap | null {
+  const count = counter(body)
+  return count === null ? null : { playcount: count }
+}
+
 /** The values and pictures of a block to remove. */
 async function readSource(filePath: string, block: TagBlock, keys: KeyTables): Promise<Source> {
   const bytes = await readBlock(filePath, block)
@@ -129,6 +180,13 @@ async function readSource(filePath: string, block: TagBlock, keys: KeyTables): P
     if (f.id === 'APIC' && f.body) {
       const img = parseApicFrame(f.body, false)
       if (img) { pictures.push(img); continue }
+    }
+    if ((f.id === 'POPM' || f.id === 'PCNT') && f.body) {
+      const moved = f.id === 'POPM' ? popmTags(f.body) : pcntTags(f.body)
+      if (moved) {
+        for (const [k, v] of Object.entries(moved)) if (tags[k] === undefined) tags[k] = v
+        continue
+      }
     }
     const asTag = isId3TextId(f.id) || isId3UrlId(f.id) || ['TXXX', 'WXXX', 'COMM', 'USLT'].includes(f.id)
       || (f.id === 'UFID' && f.body !== null && f.body.toString('latin1', 0, 22) === 'http://musicbrainz.org')
@@ -251,6 +309,9 @@ async function build(filePath: string, ctx: ConvertContext): Promise<Built> {
     else if (hasV1 && wantV1) plan.id3v1 = 'update'
     if (plan.id3v1) plan.id3v1Losses = buildId3v1({ ...main.tags, ...write }).losses
   }
+  // Data with no place in the main format would go with its block: such a
+  // file is left alone unless the user accepted that loss for this run
+  if (plan.notMoved.length && !ctx.allowLoss) plan.skipped = SKIPPED
   return { plan, layout, changes, write, pictures }
 }
 
@@ -442,7 +503,7 @@ export function convertTagFormats(filePath: string, expected: { size: number; mt
     const built = await build(filePath, ctx)
     const { plan, layout, changes } = built
     if (plan.problem) throw new Error(plan.problem)
-    if (!plan.reasons.length || !layout) return plan
+    if (!plan.reasons.length || !layout || plan.skipped) return plan
     const work = workName(filePath)
     try {
       const ranges = changes.remove.map(i => [layout.blocks[i].start, layout.blocks[i].end] as [number, number])

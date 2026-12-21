@@ -6,7 +6,7 @@ import { setupEnv, routeApp, finishedJob, canTagFlac } from './routeHelpers.js'
 import { tagFormatsRoutes } from '../tagFormats.js'
 import { BINS, makeSilentFlac } from '../../__tests__/helpers.js'
 import { id3Tag } from '../../__tests__/tagFixtures.js'
-import { textFrame } from '../../drivers/id3Tag.js'
+import { textFrame, type Id3Frame } from '../../drivers/id3Tag.js'
 import { buildId3v1, readTagLayout } from '../../drivers/tagBlocks.js'
 import { driverFor } from '../../drivers/index.js'
 import { rescanFile } from '../../scanner.js'
@@ -18,13 +18,13 @@ after(() => env.cleanup())
 const post = (url: string, payload?: unknown) => ({ method: 'POST' as const, url, payload: payload as object })
 
 /** A FLAC file in the library with an ID3v2 tag in front and ID3v1 at the end, scanned. */
-async function dirtyFlac(name: string): Promise<string> {
+async function dirtyFlac(name: string, extra: Id3Frame[] = []): Promise<string> {
   const dir = join(env.library, 'A', 'B')
   await mkdir(dir, { recursive: true })
   const f = join(dir, name)
   await makeSilentFlac(f)
   await driverFor(f).writeTags(f, { title: 'Native' })
-  await writeFile(f, Buffer.concat([id3Tag(3, [textFrame(3, 'TPE1', ['ID3 Artist']), textFrame(3, 'TIT2', ['ID3 Title'])]), await readFile(f), buildId3v1({ title: 'ID3 Title' }).bytes]))
+  await writeFile(f, Buffer.concat([id3Tag(3, [textFrame(3, 'TPE1', ['ID3 Artist']), textFrame(3, 'TIT2', ['ID3 Title']), ...extra]), await readFile(f), buildId3v1({ title: 'ID3 Title' }).bytes]))
   await rescanFile(f, driverFor(f))
   return f
 }
@@ -51,7 +51,7 @@ test('tag formats: candidates, preview, and the conversion as a job', async t =>
 
   const job = await finishedJob(await app.inject(post('/api/library/tag-formats', { paths: [f], confirmed: true })))
   assert.equal(job.kind, 'tag-formats')
-  assert.deepEqual(job.result, { converted: [f], unchanged: 0, failed: [] })
+  assert.deepEqual(job.result, { converted: [f], unchanged: 0, skipped: [], failed: [] })
   assert.deepEqual((await readTagLayout(f))!.blocks, [])
   const tags = await driverFor(f).readTags(f)
   assert.equal(tags.artist, 'ID3 Artist')
@@ -77,4 +77,26 @@ test('tag formats: a file changed since the scan is refused and left alone', asy
   assert.match(result.failed[0].error, /changed since it was scanned/)
   assert.ok((await readFile(f)).equals(changed))
   assert.match(job.warning!, /1 file not converted/)
+})
+
+test('tag formats: a file with data that can\'t be moved is skipped unless the run accepts losing it', async t => {
+  if (!(await canTagFlac()) || !BINS.flac) return t.skip('metaflac, ffmpeg or flac missing')
+  const body = Buffer.from('com.example\0secret')
+  const f = await dirtyFlac('3.flac', [{ id: 'PRIV', flags: Buffer.alloc(2), stored: body, body }])
+  const original = await readFile(f)
+  const app = await routeApp(tagFormatsRoutes)
+
+  const preview = (await app.inject(post('/api/library/tag-formats/preview', { paths: [f] }))).json()
+  assert.equal(preview.files[0].skipped, "Skipped: has data that can't be moved")
+  assert.deepEqual(preview.files[0].notMoved, ['PRIV (ID3v2.3)'])
+  const lossy = (await app.inject(post('/api/library/tag-formats/preview', { paths: [f], allowLoss: true }))).json()
+  assert.equal(lossy.files[0].skipped, undefined)
+
+  const job = await finishedJob(await app.inject(post('/api/library/tag-formats', { paths: [f], confirmed: true })))
+  assert.deepEqual(job.result, { converted: [], unchanged: 0, skipped: [{ path: f, reason: "Skipped: has data that can't be moved", items: ['PRIV (ID3v2.3)'] }], failed: [] })
+  assert.ok((await readFile(f)).equals(original))
+
+  const job2 = await finishedJob(await app.inject(post('/api/library/tag-formats', { paths: [f], confirmed: true, allowLoss: true })))
+  assert.deepEqual((job2.result as { converted: string[] }).converted, [f])
+  assert.deepEqual((await readTagLayout(f))!.blocks, [])
 })
