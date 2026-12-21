@@ -85,6 +85,19 @@ export class OggDriver extends BaseTagDriver {
     await this.writeComments(filePath, { ...comments, [PICTURE]: [...kept, buildFlacPicture(image).toString('base64')] })
   }
 
+  /** The METADATA_BLOCK_PICTURE blocks, as stored (FLAC PICTURE blocks). */
+  async readPictureBlocks(filePath: string): Promise<Buffer[]> {
+    return pictureValues(await this.readComments(filePath)).map(v => Buffer.from(v, 'base64'))
+  }
+
+  /** Adds these pictures after those there; nothing is replaced. */
+  async addPictures(filePath: string, images: PictureImage[]): Promise<void> {
+    if (!images.length) return
+    const comments = await this.readComments(filePath)
+    const kept = pictureValues(comments)
+    await this.writeComments(filePath, { ...comments, [PICTURE]: [...kept, ...images.map(i => buildFlacPicture(i).toString('base64'))] })
+  }
+
   async removePictures(filePath: string): Promise<void> {
     const comments = await this.readComments(filePath)
     if (!(PICTURE in comments)) return

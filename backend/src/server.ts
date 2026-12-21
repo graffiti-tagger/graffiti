@@ -18,6 +18,7 @@ import { folderProblems } from './folderAccess.js'
 import { createApp } from './app.js'
 import { appDeps, registerRoutes, reportSymlinked } from './routes/index.js'
 import { startAcoustIDQueueChecks } from './acoustidQueue.js'
+import { removeStaleWorkFiles } from './workFile.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT ?? 3001)
@@ -51,6 +52,12 @@ async function start() {
   await registerRoutes(app, appDeps())
 
   startAcoustIDQueueChecks()
+
+  // Work files a crash left behind (tag writes, the tag format fix): an
+  // hour old is past any write still running. In the background.
+  void removeStaleWorkFiles([config.libraryPath, config.inboxPath].filter((p): p is string => !!p), 3600_000)
+    .then(removed => { if (removed.length) log.info('system', `Removed ${removed.length} work file${removed.length === 1 ? '' : 's'} left by an interrupted write`, { details: { files: removed } }) })
+    .catch(err => log.warn('system', `Could not look for leftover work files: ${(err as Error).message}`))
 
   startInboxWatcher(
     readConfig,

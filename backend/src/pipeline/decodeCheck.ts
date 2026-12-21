@@ -93,8 +93,12 @@ export async function decodeFacts(filePath: string, bins: DecodeBins): Promise<D
  */
 async function audioRange(filePath: string): Promise<{ start: number; end: number } | null> {
   try {
-    const layout = await readTagLayout(filePath)
-    if (!layout || layout.container === 'mp3') return null
+    // Only for a file that is what its extension says: ffmpeg and flac are
+    // asked about the file as named
+    const ext = path.extname(filePath).toLowerCase()
+    const named = ext === '.flac' ? 'flac' : ['.ogg', '.oga', '.opus'].includes(ext) ? 'ogg' : null
+    const layout = named ? await readTagLayout(filePath) : null
+    if (!layout || layout.container !== named || layout.problem) return null
     const tail = layout.blocks.filter(b => b.at === 'end')
     return tail.length ? { start: 0, end: Math.min(...tail.map(b => b.start)) } : null
   } catch {

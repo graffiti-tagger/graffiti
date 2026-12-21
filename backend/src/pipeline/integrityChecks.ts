@@ -26,6 +26,8 @@ export interface ProbeRecord {
   mtime: number
   /** When it was probed (ms). */
   at: number
+  /** The result can't be trusted (read before a fix): the file is to be checked again. */
+  recheck?: true
 }
 export type StructureRecord = ProbeRecord & StructureFacts
 export type DecodeRecord = ProbeRecord & DecodeFacts
@@ -210,6 +212,7 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
     applies: facts => facts.probes?.decode !== undefined,
     test: facts => {
       const d = facts.probes!.decode!
+      if (d.recheck) return 'Needs a new decode check: the stored result is from an older version that misread flac\'s warnings'
       if (d.error) return `Decode error: ${d.error}`
       if (d.md5 === 'mismatch') return 'The audio does not match the MD5 stored in the file'
       return null
@@ -362,8 +365,10 @@ export const probeWanted = (probe: ProbeId, healthChecks: unknown): boolean =>
 
 /**
  * A decode result from before flac's warnings were told apart from its
- * errors: its "error" is flac's warning about an ID3v2 tag. It no longer
- * counts, so the next decode run checks the file again.
+ * errors: its "error" is flac's warning about an ID3v2 tag. What it found
+ * no longer counts, but it is not dropped either (the file would look
+ * checked and clean): it is kept marked for a re-check, which the decode
+ * check reports and the next decode run does.
  */
 const staleDecode = (id: string, rec: ProbeRecord) =>
   id === 'decode' && /WARNING, ID3v2 tag found/.test(String((rec as DecodeRecord).error ?? ''))
@@ -376,7 +381,8 @@ export function currentProbes(json: string | null | undefined, size: number | nu
   if (!all || typeof all !== 'object') return {}
   const out: Record<string, ProbeRecord> = {}
   for (const [id, rec] of Object.entries(all)) {
-    if (rec && typeof rec === 'object' && rec.size === size && rec.mtime === mtime && !staleDecode(id, rec)) out[id] = rec
+    if (!rec || typeof rec !== 'object' || rec.size !== size || rec.mtime !== mtime) continue
+    out[id] = staleDecode(id, rec) ? { size: rec.size, mtime: rec.mtime, at: rec.at, recheck: true } : rec
   }
   return out as Probes
 }

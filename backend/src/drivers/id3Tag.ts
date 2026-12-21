@@ -228,7 +228,7 @@ export function buildId3File(file: Buffer, tag: Id3Tag): Buffer {
 const UTF16_BOM = Buffer.from([0xff, 0xfe])
 
 /** Encodes text in UTF-8 (v2.4) or UTF-16 (v2.3), as the encoding byte and the bytes. */
-function encode(version: Id3Version, s: string): { enc: number; bytes: Buffer } {
+export function encode(version: Id3Version, s: string): { enc: number; bytes: Buffer } {
   if (version === 4) return { enc: 3, bytes: Buffer.from(s, 'utf8') }
   // v2.3 has one BOM for the whole string; each NUL-separated part gets its own
   return { enc: 1, bytes: Buffer.concat(s.split('\0').flatMap((part, i) => [
@@ -267,7 +267,7 @@ export const ownerFrame = (id: string, owner: string, data: Buffer): Id3Frame =>
   newFrame(id, Buffer.concat([Buffer.from(`${owner}\0`, 'latin1'), data]))
 
 /** Decodes an encoded string; keeps NUL separators. */
-function decode(enc: number, b: Buffer): string {
+export function decode(enc: number, b: Buffer): string {
   if (enc === 0) return b.toString('latin1')
   if (enc === 3) return b.toString('utf8')
   // UTF-16: every NUL-separated string may start with its own byte order mark
@@ -287,7 +287,7 @@ function decode(enc: number, b: Buffer): string {
 }
 
 /** Splits b after its first encoded NUL: [before, after]. */
-function splitAtNul(enc: number, b: Buffer): [Buffer, Buffer] {
+export function splitAtNul(enc: number, b: Buffer): [Buffer, Buffer] {
   const step = enc === 1 || enc === 2 ? 2 : 1
   for (let i = 0; i + step <= b.length; i += step) {
     if (b[i] === 0 && (step === 1 || b[i + 1] === 0)) return [b.subarray(0, i), b.subarray(i + step)]

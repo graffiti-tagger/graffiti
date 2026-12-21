@@ -130,14 +130,36 @@ test('full decode: a FLAC file with ID3v2 in front and ID3v1 and APEv2 at the en
   assert.ok((await decodeFacts(tagged, bins)).error || (await decodeFacts(tagged, bins)).md5 === 'mismatch')
 })
 
-test('a stored decode result whose "error" was flac\'s ID3v2 warning no longer counts', () => {
+test('full decode: damage at the end is found even under a forged APEv2 footer', async t => {
+  const why = await fixturesProblem(); if (why) return t.skip(why)
+  if (!(await hasBin(bins.flac))) return t.skip('flac not found')
+  const { readFile, writeFile } = await import('node:fs/promises')
+  const { apeBlock } = await import('../../__tests__/tagFixtures.js')
+  const f = (await fixtures())!
+  // Garbage over the last 40% of the audio, then an APEv2 footer (no
+  // header) whose size claims all of it: it must not hide the damage
+  const g = Buffer.from(await readFile(f.flac))
+  const from = Math.floor(g.length * 0.6)
+  for (let i = from; i < g.length; i += 7) g[i] ^= 0x55
+  const ape = apeBlock([['Artist', 'X']]).subarray(32)
+  const footer = ape.subarray(ape.length - 32)
+  footer.writeUInt32LE(footer.readUInt32LE(12) + (g.length - from), 12)
+  footer.writeUInt32LE(0, 20)
+  const forged = f.flac.replace(/\.flac$/, '-forged.flac')
+  await writeFile(forged, Buffer.concat([g, ape]))
+  const facts = await decodeFacts(forged, bins)
+  assert.ok(facts.error || facts.md5 === 'mismatch', JSON.stringify(facts))
+})
+
+test('a stored decode result whose "error" was flac\'s ID3v2 warning is marked for a re-check, not dropped', () => {
   const warning = '1-01 White Riot.flac: WARNING, ID3v2 tag found. This is non-standard and strongly discouraged'
   const row = (error: string) => ({
     tags_json: '{}', picture_types: '[3]', duration: '4:00', file_size: 1, file_mtime: 1,
     integrity_json: JSON.stringify({ decode: { ...stamp, error } }),
   })
   const policy = healthPolicy({ tagSettings: {} })
-  assert.deepEqual(storedTrackHealth(row(warning), policy).issues, [])
+  assert.deepEqual(storedTrackHealth(row(warning), policy).issues.map(i => i.key), ['decode'])
+  assert.match(storedTrackHealth(row(warning), policy).issues[0].detail!, /Needs a new decode check/)
   // A real error still counts
   assert.deepEqual(storedTrackHealth(row('invalid residual'), policy).issues.map(i => [i.key, i.detail]), [['decode', 'Decode error: invalid residual']])
 })

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runTool, timeoutForFiles, ToolTimeoutError } from '../runTool.js'
+import { existsSync, readdirSync, readlinkSync } from 'node:fs'
+import { runTool, spawnTool, timeoutForFiles, ToolTimeoutError } from '../runTool.js'
 import { getDb } from '../db.js'
 
 let dir: string
@@ -100,4 +101,19 @@ test('a signal kills the tool and rejects with CancelledError; an aborted signal
   assert.ok(Date.now() - started < 3000)
   assert.equal(alive(pid), false)
   await assert.rejects(runTool(process.execPath, ['-e', ''], { timeoutMs: 5000, signal: ctrl.signal }), CancelledError)
+})
+
+test('spawnTool with stdinRange: the file is closed when the tool exits without reading it all', async t => {
+  if (!existsSync('/proc/self/fd')) return t.skip('no /proc/self/fd')
+  const fdDir = await mkdtemp(join(tmpdir(), 'gt-runtool-fd-'))
+  try {
+    const big = join(fdDir, 'big.bin')
+    await writeFile(big, Buffer.alloc(16 << 20))
+    const opened = () => readdirSync('/proc/self/fd').filter(fd => { try { return readlinkSync(`/proc/self/fd/${fd}`) === big } catch { return false } }).length
+    for (let i = 0; i < 10; i++) {
+      await spawnTool('head', ['-c', '1'], { timeoutMs: 10_000, allowFailure: true, signal: null, stdinRange: { file: big, start: 0, end: 16 << 20 } })
+    }
+    await new Promise(r => setTimeout(r, 100))
+    assert.equal(opened(), 0)
+  } finally { await rm(fdDir, { recursive: true, force: true }) }
 })

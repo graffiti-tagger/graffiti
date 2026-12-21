@@ -12,6 +12,7 @@ import type { PictureImage, TagMap } from './ITagDriver.js'
 import type { VorbisKeyTable } from './standardTags.js'
 import { fromVorbis } from './vorbisComments.js'
 import { normaliseMime } from './flacPicture.js'
+import { parseFrameHeader } from './audioLength.js'
 
 export type BlockKind = 'id3v2' | 'id3v1' | 'apev2'
 export type Container = 'flac' | 'mp3' | 'ogg'
@@ -31,6 +32,8 @@ export interface TagLayout {
   size: number
   /** In file order. */
   blocks: TagBlock[]
+  /** Why the bytes at the end can't be told apart from the audio; no block is given there then. */
+  problem?: string
 }
 
 const CONTAINER_BY_EXT: Record<string, Container> = { '.flac': 'flac', '.mp3': 'mp3', '.ogg': 'ogg' }
@@ -48,6 +51,15 @@ export function id3v2Size(d: Buffer): number {
   return 10 + size + (d[3] === 4 && d[5] & 0x10 ? 10 : 0)
 }
 
+/** Reads byte ranges of a file, or of a file already in memory. */
+export interface ByteSource { size: number; read(at: number, n: number): Promise<Buffer> }
+
+/** A file in memory as a ByteSource. */
+export const bufferSource = (b: Buffer): ByteSource => ({
+  size: b.length,
+  read: async (at, n) => b.subarray(Math.max(0, at), Math.max(0, Math.min(b.length, at + n))),
+})
+
 /**
  * The tag blocks of a file, or null when it is not a file of its container
  * as far as these bytes show (a FLAC file whose data does not start with
@@ -59,49 +71,184 @@ export async function readTagLayout(filePath: string): Promise<TagLayout | null>
   const handle = await fs.open(filePath, 'r')
   try {
     const { size } = await handle.stat()
-    const read = async (at: number, n: number) => {
-      const b = Buffer.alloc(Math.max(0, Math.min(n, size - at)))
-      if (b.length) await handle.read(b, 0, b.length, at)
-      return b
-    }
-    const blocks: TagBlock[] = []
-    let pos = 0
-    // Some taggers stack more than one ID3v2 tag
-    for (let i = 0; i < 4; i++) {
-      const head = await read(pos, 10)
-      const n = id3v2Size(head)
-      if (!n || pos + n > size) break
-      blocks.push({ kind: 'id3v2', at: 'start', start: pos, end: pos + n, version: head[3] })
-      pos += n
-      // An MP3 has one tag of its own; what follows is audio
-      if (container === 'mp3') break
-    }
-    const magic = MAGIC[container]
-    if (magic && (await read(pos, 4)).toString('latin1') !== magic) return null
-    const dataStart = pos
-
-    const tailBlocks: TagBlock[] = []
-    let end = size
-    if (end - 128 >= dataStart && (await read(end - 128, 3)).toString('latin1') === 'TAG') {
-      tailBlocks.unshift({ kind: 'id3v1', at: 'end', start: end - 128, end })
-      end -= 128
-    }
-    if (end - 32 >= dataStart) {
-      const footer = await read(end - 32, 32)
-      if (footer.toString('latin1', 0, 8) === 'APETAGEX') {
-        const tagSize = footer.readUInt32LE(12)
-        const hasHeader = (footer.readUInt32LE(20) & 0x80000000) !== 0
-        const start = end - tagSize - (hasHeader ? 32 : 0)
-        if (tagSize >= 32 && start >= dataStart) {
-          tailBlocks.unshift({ kind: 'apev2', at: 'end', start, end })
-          end = start
-        }
-      }
-    }
-    return { container, size, blocks: [...blocks, ...tailBlocks] }
+    return await tagLayoutOf(container, {
+      size,
+      read: async (at, n) => {
+        const b = Buffer.alloc(Math.max(0, Math.min(n, size - at)))
+        if (b.length) await handle.read(b, 0, b.length, at)
+        return b
+      },
+    })
   } finally {
     await handle.close()
   }
+}
+
+/**
+ * The tag blocks of a file of this container (see readTagLayout).
+ *
+ * The blocks at the end are only taken as tags when they are sure to be:
+ * an APEv2 tag must parse exactly (header and footer agree, every item fits
+ * and the count is right), and the audio must end exactly where the first
+ * block starts (the MPEG frames or the Ogg pages walked from the start land
+ * there, or the last FLAC frame's CRC ends there). "TAG" 128 bytes from the
+ * end can be audio; a damaged APEv2 size would cut audio. When the end can't
+ * be told apart from the audio, no block is given there and `problem` says
+ * why: nothing at the end is ever removed then.
+ */
+export async function tagLayoutOf(container: Container, src: ByteSource): Promise<TagLayout | null> {
+  const { size } = src
+  const blocks: TagBlock[] = []
+  let pos = 0
+  // Some taggers stack more than one ID3v2 tag
+  for (let i = 0; i < 4; i++) {
+    const head = await src.read(pos, 10)
+    const n = id3v2Size(head)
+    if (!n || pos + n > size) break
+    blocks.push({ kind: 'id3v2', at: 'start', start: pos, end: pos + n, version: head[3] })
+    pos += n
+    // An MP3 has one tag of its own; what follows is audio
+    if (container === 'mp3') break
+  }
+  const magic = MAGIC[container]
+  if (magic && (await src.read(pos, 4)).toString('latin1') !== magic) return null
+  const dataStart = pos
+
+  // The readings of the end: with an ID3v1 tag (when "TAG" is there), and without
+  const hasTag = size - 128 >= dataStart && (await src.read(size - 128, 3)).toString('latin1') === 'TAG'
+  const readings = hasTag ? [size - 128, size] : [size]
+  let problem: string | undefined
+  for (const end of readings) {
+    const tail: TagBlock[] = end < size ? [{ kind: 'id3v1', at: 'end', start: end, end: size }] : []
+    let audioEnd = end
+    const ape = await apeAt(src, end, dataStart)
+    if (ape && 'problem' in ape) { problem ??= ape.problem; continue }
+    if (ape) { tail.unshift({ kind: 'apev2', at: 'end', start: ape.start, end }); audioEnd = ape.start }
+    if (!tail.length) return { container, size, blocks }
+    const why = await audioEndProblem(container, src, dataStart, audioEnd)
+    if (!why) return { container, size, blocks: [...blocks, ...tail] }
+    problem ??= why
+  }
+  return { container, size, blocks, problem: problem ?? 'the end of the file could not be read' }
+}
+
+/** An APEv2 tag ending at `end`: its start, or what is wrong with it; null when there is none. */
+async function apeAt(src: ByteSource, end: number, dataStart: number): Promise<{ start: number } | { problem: string } | null> {
+  if (end - 32 < dataStart) return null
+  const footer = await src.read(end - 32, 32)
+  if (footer.toString('latin1', 0, 8) !== 'APETAGEX') return null
+  const tagSize = footer.readUInt32LE(12)
+  const hasHeader = (footer.readUInt32LE(20) & 0x80000000) !== 0
+  const start = end - tagSize - (hasHeader ? 32 : 0)
+  if (tagSize < 32 || start < dataStart) return { problem: 'its APEv2 tag gives a size larger than the file: the tag is damaged' }
+  const { problem } = parseApe(await src.read(start, end - start), hasHeader)
+  return problem ? { problem: `its APEv2 tag is damaged (${problem})` } : { start }
+}
+
+/** Why the audio does not end exactly at `audioEnd`, or null when it does. */
+async function audioEndProblem(container: Container, src: ByteSource, dataStart: number, audioEnd: number): Promise<string | null> {
+  if (container === 'mp3') return mp3EndProblem(await src.read(dataStart, audioEnd - dataStart))
+  if (container === 'ogg') return oggEndProblem(await src.read(dataStart, audioEnd - dataStart))
+  return flacEndProblem(src, dataStart, audioEnd)
+}
+
+const END_PROBLEM = 'the audio does not end where the tags at its end would start, so they can\'t be told apart from it'
+
+/** The MPEG frames, walked from the first: they must end exactly at the end of `d`. */
+function mp3EndProblem(d: Buffer): string | null {
+  // The first frame: a valid header followed by another
+  let i = 0
+  const limit = Math.min(d.length - 4, 64 * 1024)
+  for (; i < limit; i++) {
+    const f = parseFrameHeader(d, i)
+    if (f && (i + f.length === d.length || parseFrameHeader(d, i + f.length))) break
+  }
+  if (i >= limit) return END_PROBLEM
+  while (i < d.length) {
+    const f = parseFrameHeader(d, i)
+    if (!f) return END_PROBLEM
+    i += f.length
+  }
+  return i === d.length ? null : END_PROBLEM
+}
+
+/** The Ogg pages, walked from the first: they must end exactly at the end of `d`. */
+function oggEndProblem(d: Buffer): string | null {
+  let i = 0
+  while (i < d.length) {
+    if (i + 27 > d.length || d.toString('latin1', i, i + 4) !== 'OggS') return END_PROBLEM
+    const segs = d[i + 26]
+    if (i + 27 + segs > d.length) return END_PROBLEM
+    let len = 27 + segs
+    for (let k = 0; k < segs; k++) len += d[i + 27 + k]
+    i += len
+  }
+  return i === d.length ? null : END_PROBLEM
+}
+
+/**
+ * FLAC: the last frame must end exactly at `audioEnd`: a frame header (with
+ * a good CRC-8) whose frame's CRC-16 is the two bytes before `audioEnd`.
+ */
+async function flacEndProblem(src: ByteSource, dataStart: number, audioEnd: number): Promise<string | null> {
+  // Where the audio frames start: after the last metadata block
+  let pos = dataStart + 4
+  for (let n = 0; ; n++) {
+    const hdr = await src.read(pos, 4)
+    if (hdr.length < 4 || n > 10000) return 'its FLAC metadata can\'t be read'
+    pos += 4 + hdr.readUIntBE(1, 3)
+    if (hdr[0] & 0x80) break
+  }
+  if (pos === audioEnd) return null
+  if (pos > audioEnd) return END_PROBLEM
+  const from = Math.max(pos, audioEnd - 4 * 1024 * 1024)
+  const d = await src.read(from, audioEnd - from)
+  let tried = 0
+  for (let p = d.length - 8; p >= 0 && tried < 256; p--) {
+    if (d[p] !== 0xff || (d[p + 1] & 0xfe) !== 0xf8 || !flacFrameHeaderOk(d, p)) continue
+    tried++
+    if (crc16Flac(d, p, d.length - 2) === d.readUInt16BE(d.length - 2)) return null
+  }
+  return END_PROBLEM
+}
+
+const CRC8 = (() => {
+  const t = new Uint8Array(256)
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 0x80 ? ((c << 1) ^ 0x07) & 0xff : (c << 1) & 0xff; t[n] = c }
+  return t
+})()
+const CRC16 = (() => {
+  const t = new Uint16Array(256)
+  for (let n = 0; n < 256; n++) { let c = n << 8; for (let k = 0; k < 8; k++) c = c & 0x8000 ? ((c << 1) ^ 0x8005) & 0xffff : (c << 1) & 0xffff; t[n] = c }
+  return t
+})()
+function crc16Flac(d: Buffer, start: number, end: number): number {
+  let c = 0
+  for (let i = start; i < end; i++) c = ((c << 8) & 0xffff) ^ CRC16[((c >> 8) ^ d[i]) & 0xff]
+  return c
+}
+
+/** Whether a FLAC frame header starts at p: its fields are valid and its CRC-8 matches. */
+function flacFrameHeaderOk(d: Buffer, p: number): boolean {
+  const bs = d[p + 2] >> 4
+  const sr = d[p + 2] & 0xf
+  const ch = d[p + 3] >> 4
+  if (bs === 0 || sr === 0xf || ch > 10 || (d[p + 3] & 1)) return false
+  let i = p + 4
+  const first = d[i]
+  const extra = first < 0x80 ? 0 : (first & 0xe0) === 0xc0 ? 1 : (first & 0xf0) === 0xe0 ? 2 : (first & 0xf8) === 0xf0 ? 3
+    : (first & 0xfc) === 0xf8 ? 4 : (first & 0xfe) === 0xfc ? 5 : first === 0xfe ? 6 : -1
+  if (extra < 0) return false
+  i++
+  for (let k = 0; k < extra; k++, i++) if (i >= d.length || (d[i] & 0xc0) !== 0x80) return false
+  if (bs === 6) i += 1
+  else if (bs === 7) i += 2
+  if (sr === 12) i += 1
+  else if (sr === 13 || sr === 14) i += 2
+  if (i >= d.length) return false
+  let c = 0
+  for (let k = p; k < i; k++) c = CRC8[c ^ d[k]]
+  return c === d[i]
 }
 
 /** Reads a block's bytes. */
@@ -203,33 +350,62 @@ export function buildId3v1(tags: TagMap): { bytes: Buffer; losses: Id3v1Loss[] }
 
 export interface ApeItem { key: string; values: string[]; data?: Buffer }
 
-/** The items of an APEv2 block (header optional, footer required). */
-export function parseApe(block: Buffer): ApeItem[] {
-  const footer = block.subarray(block.length - 32)
-  if (footer.toString('latin1', 0, 8) !== 'APETAGEX') return []
-  const count = footer.readUInt32LE(16)
-  const hasHeader = block.toString('latin1', 0, 8) === 'APETAGEX'
-  let pos = hasHeader ? 32 : 0
-  const end = block.length - 32
+/**
+ * The items of an APEv2 block (header optional, footer required), and what
+ * is wrong with it: the items must fill the space between header and footer
+ * exactly, in the number the footer gives, and header and footer must agree.
+ * hasHeader: the footer's flag, when the caller has read it.
+ */
+export function parseApe(block: Buffer, hasHeader?: boolean): { items: ApeItem[]; problem?: string } {
   const items: ApeItem[] = []
-  for (let i = 0; i < count && pos + 8 < end; i++) {
+  if (block.length < 32) return { items, problem: 'it is too short' }
+  const footer = block.subarray(block.length - 32)
+  if (footer.toString('latin1', 0, 8) !== 'APETAGEX') return { items, problem: 'no footer' }
+  const version = footer.readUInt32LE(8)
+  const size = footer.readUInt32LE(12)
+  const count = footer.readUInt32LE(16)
+  const flags = footer.readUInt32LE(20)
+  if (version !== 1000 && version !== 2000) return { items, problem: `unknown version ${version}` }
+  const header = hasHeader ?? (flags & 0x80000000) !== 0
+  if (block.length !== size + (header ? 32 : 0)) return { items, problem: 'its size does not match' }
+  let pos = 0
+  if (header) {
+    if (block.toString('latin1', 0, 8) !== 'APETAGEX') return { items, problem: 'the header is missing' }
+    if (block.readUInt32LE(8) !== version || block.readUInt32LE(12) !== size || block.readUInt32LE(16) !== count) {
+      return { items, problem: 'the header and footer disagree' }
+    }
+    pos = 32
+  }
+  const end = block.length - 32
+  for (let i = 0; i < count; i++) {
+    if (pos + 8 > end) return { items, problem: `item ${i + 1} of ${count} is missing` }
     const len = block.readUInt32LE(pos)
-    const flags = block.readUInt32LE(pos + 4)
+    const itemFlags = block.readUInt32LE(pos + 4)
     const keyEnd = block.indexOf(0, pos + 8)
-    if (keyEnd < 0 || keyEnd + 1 + len > end) break
+    if (keyEnd < 0 || keyEnd >= end || keyEnd - (pos + 8) < 2 || keyEnd + 1 + len > end) return { items, problem: `item ${i + 1} runs past the tag` }
     const key = block.toString('latin1', pos + 8, keyEnd)
+    if (!/^[\x20-\x7e]+$/.test(key)) return { items, problem: `item ${i + 1} has a bad name` }
     const value = block.subarray(keyEnd + 1, keyEnd + 1 + len)
-    const kind = (flags >> 1) & 3
-    if (kind === 1) items.push({ key, values: [], data: Buffer.from(value) })
-    else items.push({ key, values: value.toString('utf8').split('\0') })
+    const kind = (itemFlags >> 1) & 3
+    if (kind === 0) {
+      const text = value.toString('utf8')
+      if (!Buffer.from(text, 'utf8').equals(value)) return { items, problem: `item ${key} is not UTF-8 text` }
+      items.push({ key, values: text.split('\0') })
+    } else {
+      // Binary data, or an external locator: kept as data
+      items.push({ key, values: [], data: Buffer.from(value) })
+    }
     pos = keyEnd + 1 + len
   }
-  return items
+  if (pos !== end) return { items, problem: `the item count (${count}) does not match the items` }
+  return { items }
 }
 
 // Picard's APEv2 names that differ from its Vorbis names
 const APE_NAMES: Record<string, string> = {
   'album artist': 'ALBUMARTIST',
+  'original artist': 'ORIGINALARTIST',
+  'weblink': 'WEBSITE',
   'mixartist': 'REMIXER',
   'musicbrainz_albumstatus': 'RELEASESTATUS',
   'musicbrainz_albumtype': 'RELEASETYPE',

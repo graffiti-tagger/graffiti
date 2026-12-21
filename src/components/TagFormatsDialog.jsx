@@ -9,14 +9,14 @@ const shown = v => (Array.isArray(v) ? v.join('; ') : String(v ?? ''))
 
 // One file of the preview: its reasons, the steps, and the conflicts with the value each side holds
 function FilePreview({ file, conflict, allowLoss }) {
-  const skipped = !!file.notMoved?.length && !allowLoss
+  const skipped = (!!file.notMoved?.length && !allowLoss) || (!!file.skipped && !file.notMoved?.length)
   const clashes = skipped ? [] : conflicts(file)
   return (
     <li style={{ borderBottom: '1px solid var(--line-soft)', padding: '8px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
       <span className="mono" style={{ fontSize: 11, color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>{fileName(file.path)}</span>
       {file.reasons?.length > 0 && <span style={{ fontSize: 11, color: 'var(--yellow)' }}>{file.reasons.join(' · ')}</span>}
       <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: file.problem ? 'var(--pink)' : skipped ? 'var(--yellow)' : 'var(--ink-3)' }}>
-        {fileSteps(file, allowLoss).map(step => <li key={step} style={step.startsWith('Will be lost') ? { color: 'var(--pink)' } : undefined}>{step}</li>)}
+        {fileSteps(file, allowLoss).map(step => <li key={step} style={step.startsWith('Will be lost') ? { color: 'var(--pink)' } : step.startsWith('Changes:') ? { color: 'var(--yellow)' } : undefined}>{step}</li>)}
       </ul>
       {clashes.length > 0 && !file.problem && (
         <table aria-label={`Conflicts in ${fileName(file.path)}`} style={{ fontSize: 11, marginLeft: 18, borderCollapse: 'collapse' }}>
@@ -60,21 +60,36 @@ export default function TagFormatsDialog({ paths, onClose, onDone }) {
   // Per run, off by default: files whose unmovable data would be lost are skipped
   const [allowLoss, setAllowLoss] = React.useState(false)
 
-  // Read once: the conflict choice only changes which side's value is kept, shown below
+  const [loading, setLoading] = React.useState(true)
+  // The conflict choice the shown preview was made with: the run sends the
+  // preview's fingerprints, which hold the choice, so a new choice is
+  // previewed again (the old preview stays shown meanwhile)
+  const previewed = React.useRef({ paths: null, conflict: null })
   React.useEffect(() => {
+    const last = previewed.current
+    if (last.paths === paths && conflict !== null && last.conflict === conflict) return
     let live = true
-    setPreview(null)
+    if (last.paths !== paths) setPreview(null)
     setError(null)
-    previewTagFormats(sendJSON, paths)
-      .then(p => { if (!live) return; setPreview(p); setConflict(c => c ?? p.prefs?.conflict ?? 'preferred') })
+    setLoading(true)
+    previewTagFormats(sendJSON, paths, conflict ?? undefined)
+      .then(p => {
+        if (!live) return
+        const used = p.prefs?.conflict ?? 'preferred'
+        previewed.current = { paths, conflict: used }
+        setPreview(p)
+        setConflict(used)
+      })
       .catch(e => { if (live) setError(errorMessage(e)) })
+      .finally(() => { if (live) setLoading(false) })
     return () => { live = false }
-  }, [paths])
+  }, [paths, conflict])
 
   const files = preview?.files ?? []
   const ready = files.filter(f => !f.problem)
   const converting = willConvert(files, allowLoss)
   const losing = lossFiles(files)
+  const blocked = files.filter(f => !f.problem && f.skipped && !f.notMoved?.length).length
   const anyConflict = ready.some(f => conflicts(f).length > 0)
   const running = !!job && !result
 
@@ -82,11 +97,12 @@ export default function TagFormatsDialog({ paths, onClose, onDone }) {
     if (!window.confirm(confirmText(files, allowLoss))) return
     setJob({ status: 'running', done: 0, total: ready.length })
     try {
-      const r = await convertTagFormats((url, body, opts) => jobClient.run(url, body, { ...opts, onStart: setJob, onUpdate: setJob }), ready.map(f => f.path), conflict, allowLoss)
+      const r = await convertTagFormats((url, body, opts) => jobClient.run(url, body, { ...opts, onStart: setJob, onUpdate: setJob }), ready, conflict, allowLoss)
       setResult(r)
-      toast(resultSummary(r), { tone: r?.failed?.length || r?.skipped?.length ? 'warn' : 'success', timeout: r?.failed?.length || r?.skipped?.length ? 8000 : undefined })
+      const warn = r?.failed?.length || r?.skipped?.length || r?.rescanFailed?.length
+      toast(resultSummary(r), { tone: warn ? 'warn' : 'success', timeout: warn ? 8000 : undefined })
     } catch (e) {
-      setResult({ converted: [], unchanged: 0, skipped: [], failed: [] })
+      setResult({ converted: [], unchanged: 0, skipped: [], failed: [], rescanFailed: [] })
       toast(`Tag formats not converted: ${errorMessage(e)}`, { tone: e.cancelled ? 'warn' : 'error', timeout: 8000 })
     } finally {
       onDone?.()
@@ -99,7 +115,7 @@ export default function TagFormatsDialog({ paths, onClose, onDone }) {
         style={{ width: 'min(92vw, 760px)', maxHeight: '90dvh', boxShadow: '4px 4px 0 var(--cyan)', display: 'flex', flexDirection: 'column' }}>
         <div className="dialog-bar" style={{ padding: '8px 16px', minHeight: 48, gap: 12, borderBottom: '1.5px solid var(--line)', background: 'var(--bg-2)' }}>
           <span style={{ fontFamily: 'var(--f-display)', fontSize: 14, letterSpacing: '0.04em' }}>CONVERT TAG FORMATS</span>
-          {preview && <span style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)' }}>{converting.length} file{converting.length !== 1 ? 's' : ''} to convert{losing.length && !allowLoss ? `, ${losing.length} skipped` : ''}</span>}
+          {preview && <span style={{ fontSize: 11, color: 'var(--ink-4)', fontFamily: 'var(--f-mono)' }}>{converting.length} file{converting.length !== 1 ? 's' : ''} to convert{(losing.length && !allowLoss) || blocked ? `, ${(allowLoss ? 0 : losing.length) + blocked} skipped` : ''}</span>}
           <span style={{ flex: 1 }} />
           <button className="btn ghost" onClick={onClose} style={{ padding: '3px 10px', fontSize: 11 }}>✕ Close</button>
         </div>
@@ -116,7 +132,7 @@ export default function TagFormatsDialog({ paths, onClose, onDone }) {
             <div style={{ fontSize: 13, color: 'var(--green)' }}>✓ The tags already match your preference</div>
           ) : (
             <>
-              <fieldset disabled={running || !!result} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12 }}>
+              <fieldset disabled={running || !!result || loading} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12 }}>
                 <legend style={{ fontSize: 12, color: 'var(--ink-2)', fontWeight: 600, marginBottom: 4 }}>When both tags hold a field{anyConflict ? '' : ' (no conflicts here)'}</legend>
                 <label><input type="radio" name="tag-format-conflict" checked={conflict === 'preferred'} onChange={() => setConflict('preferred')} /> Keep the main tag&apos;s value</label>
                 <label><input type="radio" name="tag-format-conflict" checked={conflict === 'other'} onChange={() => setConflict('other')} /> Take the removed tag&apos;s value</label>
@@ -145,7 +161,7 @@ export default function TagFormatsDialog({ paths, onClose, onDone }) {
         <div style={{ padding: '10px 16px', borderTop: '1.5px solid var(--line)', display: 'flex', gap: 8, justifyContent: 'flex-end', background: 'var(--bg-2)' }}>
           {result
             ? <button type="button" className="btn sm primary" onClick={onClose}>Done</button>
-            : <button type="button" className="btn sm primary" disabled={!converting.length || running} onClick={run}>{running ? 'Converting…' : `Convert ${converting.length} file${converting.length !== 1 ? 's' : ''}…`}</button>}
+            : <button type="button" className="btn sm primary" disabled={!converting.length || running || loading} onClick={run}>{running ? 'Converting…' : `Convert ${converting.length} file${converting.length !== 1 ? 's' : ''}…`}</button>}
         </div>
       </div>
     </div>

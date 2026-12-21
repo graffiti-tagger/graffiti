@@ -230,3 +230,21 @@ test('the run summary goes to Events; the job is listed with its progress', asyn
   assert.deepEqual((info.result as { run: string }).run, 'decode')
   assert.ok(BINS.ffmpeg)
 })
+
+test('a decode result marked for a re-check (it read flac\'s ID3v2 warning as an error) is decoded again', async t => {
+  const why = await fixturesProblem(); if (why) return t.skip(why)
+  const f = (await fixtures())!
+  reset()
+  const p = await copyTo(f.flac, env.library, 'recheck.flac')
+  await index(p)
+  const row = getTrackByPath(getDb(), p)!
+  const warning = 'recheck.flac: WARNING, ID3v2 tag found. This is non-standard and strongly discouraged'
+  getDb().prepare('UPDATE tracks SET integrity_json = ? WHERE path = ?')
+    .run(JSON.stringify({ decode: { size: row.file_size, mtime: row.file_mtime, at: 1, error: warning } }), p)
+  const config = await readConfig()
+  assert.deepEqual(issuesOf(p, config).map(([k]) => k), ['decode'])
+  assert.equal(runPlan('decode', config).pending, 1)
+  await startIntegrityRun('decode', config).done
+  assert.equal(runPlan('decode', config).pending, 0)
+  assert.deepEqual(issuesOf(p, config), [])
+})

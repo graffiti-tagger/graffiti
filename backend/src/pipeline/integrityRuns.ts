@@ -103,7 +103,8 @@ function pendingItems(db: Database.Database, id: RunId): { items: Item[]; checke
       if (!recording) continue
       done = fresh(row).acoustid?.recordingId === recording
     } else {
-      done = fresh(row)[RUNS[id].probe] !== undefined
+      const rec = fresh(row)[RUNS[id].probe]
+      done = rec !== undefined && !rec.recheck
     }
     if (done) checked++
     else items.push({ key: row.path, rows: [row] })

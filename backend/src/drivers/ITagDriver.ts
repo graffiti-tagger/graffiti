@@ -22,6 +22,8 @@ export interface PictureImage {
   data: Buffer
   mimeType: string
   pictureType: number
+  /** The picture's description, where the format keeps one. */
+  description?: string
 }
 
 export interface FileInfo {

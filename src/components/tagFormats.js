@@ -71,17 +71,22 @@ export function withTagFormat(prefs, path, value) {
   return { ...base, [group]: { ...DEFAULT_TAG_FORMATS[group], ...prefs?.[group], [key]: value } }
 }
 
-/** What converting these files would do (reads only): { prefs, files }. */
+/** What converting these files would do (reads only): { prefs, files }, each file with its fingerprint. */
 export const previewTagFormats = (sendJSON, paths, conflict) =>
   sendJSON('/api/library/tag-formats/preview', 'POST', { paths, conflict })
 
 /**
- * Converts the files, as a job: runJob is jobClient.run. allowLoss: also
- * convert files whose unmovable data would be lost (else they are skipped).
- * Resolves with { converted, unchanged, skipped, failed }.
+ * Converts the files of a preview, as a job: runJob is jobClient.run.
+ * allowLoss: also convert files whose unmovable data would be lost (else
+ * they are skipped). Each file goes with the preview's fingerprint: one that
+ * changed since (the file, or what converting it does) is refused. Resolves
+ * with { converted, unchanged, skipped, failed, rescanFailed }.
  */
-export const convertTagFormats = (runJob, paths, conflict, allowLoss, opts) =>
-  runJob('/api/library/tag-formats', { paths, conflict, allowLoss: !!allowLoss, confirmed: true }, opts)
+export const convertTagFormats = (runJob, files, conflict, allowLoss, opts) =>
+  runJob('/api/library/tag-formats', {
+    paths: files.map(f => f.path), conflict, allowLoss: !!allowLoss, confirmed: true,
+    fingerprints: Object.fromEntries(files.map(f => [f.path, f.fingerprint])),
+  }, opts)
 
 const PICTURE_TYPES = { 0: 'other picture', 3: 'front cover', 4: 'back cover', 6: 'media picture', 8: 'artist picture' }
 const sizeText = bytes => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
@@ -92,15 +97,19 @@ export const fileName = p => p.split('/').pop() ?? p
 /** Fields both tags hold with different values: the conflict setting decides them. */
 export const conflicts = file => (file.fields ?? []).filter(f => f.current && shown(f.current) !== shown(f.value))
 
+/** Files skipped whatever the run accepts (read-only, hard links): skipped with nothing it could lose. */
+const alwaysSkipped = f => !!f.skipped && !f.notMoved?.length
+
 /** Files with data that can't be moved: skipped, unless the run accepts losing it. */
-export const lossFiles = files => files.filter(f => !f.problem && f.notMoved?.length)
+export const lossFiles = files => files.filter(f => !f.problem && !alwaysSkipped(f) && f.notMoved?.length)
 
 /** The files a run converts. */
-export const willConvert = (files, allowLoss) => files.filter(f => !f.problem && (allowLoss || !f.notMoved?.length))
+export const willConvert = (files, allowLoss) => files.filter(f => !f.problem && !alwaysSkipped(f) && (allowLoss || !f.notMoved?.length))
 
 /** What converting a file does, one line per step. Kept values and conflicts are listed apart (conflicts()). */
 export function fileSteps(file, allowLoss = false) {
   if (file.problem) return [`Can't convert: ${file.problem}`]
+  if (alwaysSkipped(file)) return [file.skipped]
   const lost = file.notMoved ?? []
   if (lost.length && !allowLoss) return [`Skipped: has data that can't be moved: ${lost.join(', ')}`]
   const steps = []
@@ -112,10 +121,11 @@ export function fileSteps(file, allowLoss = false) {
     if (f.action === 'add') steps.push(`Add ${f.key} (${shown(f.value)})`)
   }
   for (const p of file.pictures ?? []) {
-    if (p.action === 'keep') continue
-    steps.push(`${p.action === 'add' ? 'Add' : 'Replace'} ${PICTURE_TYPES[p.pictureType] ?? `picture type ${p.pictureType}`} (${sizeText(p.bytes)})`)
+    const what = PICTURE_TYPES[p.pictureType] ?? `picture type ${p.pictureType}`
+    steps.push(`Add ${what}${p.description ? ` "${p.description}"` : ''} (${sizeText(p.bytes)})`)
   }
   for (const l of file.id3v1Losses ?? []) steps.push(`ID3v1 cuts ${l.key} to "${l.stored}"`)
+  for (const l of file.lossy ?? []) steps.push(`Changes: ${l}`)
   if (lost.length) steps.push(`Will be lost: ${lost.join(', ')}`)
   return steps
 }
@@ -136,8 +146,13 @@ export function confirmText(files, allowLoss = false) {
 export function resultSummary(r) {
   const parts = [`Converted ${plural(r?.converted?.length ?? 0, 'file')}`]
   if (r?.unchanged) parts.push(`${r.unchanged} already matched`)
-  if (r?.skipped?.length) parts.push(`${r.skipped.length} skipped: ${r.skipped.length === 1 ? 'has' : 'have'} data that can't be moved`)
+  const skipped = r?.skipped ?? []
+  const lossSkips = skipped.filter(s => s.items?.length).length
+  if (lossSkips) parts.push(`${lossSkips} skipped: ${lossSkips === 1 ? 'has' : 'have'} data that can't be moved`)
+  if (skipped.length > lossSkips) parts.push(`${skipped.length - lossSkips} skipped: ${skipped.find(s => !s.items?.length).reason.replace(/^Skipped: /, '')}`)
   const failed = r?.failed ?? []
   if (failed.length) parts.push(`${failed.length} not converted: ${fileName(failed[0].path)}: ${failed[0].error}`)
+  const rescan = r?.rescanFailed ?? []
+  if (rescan.length) parts.push(`${plural(rescan.length, 'file')} not rescanned: rescan the library`)
   return parts.join('; ')
 }

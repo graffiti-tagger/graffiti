@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apeToTags, buildId3v1, parseApe, readId3v1, readTagLayout } from '../tagBlocks.js'
@@ -10,13 +10,23 @@ import { apeBlock, id3Tag } from '../../__tests__/tagFixtures.js'
 import { readId3Tags } from '../id3Tags.js'
 import { convertId3 } from '../id3Convert.js'
 import { BUILT_IN_KEY_TABLES } from '../keyTables.js'
+import { BINS, execFileP, hasBin } from '../../__tests__/helpers.js'
 
 const tmp = async () => mkdtemp(join(tmpdir(), 'gt-tagblocks-'))
 
-test('readTagLayout finds ID3v2 in front of a FLAC file, and APEv2 and ID3v1 after it', async () => {
+/** Real audio: tag blocks at the end count only right after the end of the audio stream. */
+async function audio(dir: string, ext: 'flac' | 'mp3'): Promise<Buffer> {
+  const f = join(dir, `audio.${ext}`)
+  await execFileP(BINS.ffmpeg, ['-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+    ...(ext === 'mp3' ? ['-c:a', 'libmp3lame', '-id3v2_version', '0', '-write_xing', '0'] : ['-fflags', '+bitexact']), f])
+  return readFile(f)
+}
+
+test('readTagLayout finds ID3v2 in front of a FLAC file, and APEv2 and ID3v1 after it', async t => {
+  if (!(await hasBin(BINS.ffmpeg))) return t.skip('ffmpeg not found')
   const dir = await tmp()
   try {
-    const flacBody = Buffer.concat([Buffer.from('fLaC'), Buffer.alloc(200, 1)])
+    const flacBody = await audio(dir, 'flac')
     const v2 = id3Tag(3, [textFrame(3, 'TIT2', ['x'])])
     const ape = apeBlock([['Artist', 'A']])
     const { bytes: v1 } = buildId3v1({ title: 't' })
@@ -37,12 +47,13 @@ test('readTagLayout finds ID3v2 in front of a FLAC file, and APEv2 and ID3v1 aft
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
-test('readTagLayout: an MP3 has one ID3v2 tag of its own, then audio', async () => {
+test('readTagLayout: an MP3 has one ID3v2 tag of its own, then audio', async t => {
+  if (!(await hasBin(BINS.ffmpeg))) return t.skip('ffmpeg not found')
   const dir = await tmp()
   try {
     const f = join(dir, 'a.mp3')
     const v2 = id3Tag(4, [textFrame(4, 'TIT2', ['x'])])
-    await writeFile(f, Buffer.concat([v2, Buffer.alloc(500, 0xff), buildId3v1({ title: 't' }).bytes]))
+    await writeFile(f, Buffer.concat([v2, await audio(dir, 'mp3'), buildId3v1({ title: 't' }).bytes]))
     const layout = (await readTagLayout(f))!
     assert.deepEqual(layout.blocks.map(b => [b.kind, b.version]), [['id3v2', 4], ['id3v1', undefined]])
   } finally { await rm(dir, { recursive: true, force: true }) }
@@ -63,10 +74,11 @@ test('ID3v1: read, written, and what it cannot hold', () => {
 })
 
 test('APEv2: Picard names map to the same fields as everywhere else', () => {
-  const items = parseApe(apeBlock([
+  const { items, problem } = parseApe(apeBlock([
     ['Title', 'T'], ['Artist', 'A'], ['Album Artist', 'AA'], ['Year', '1977'], ['Track', '3/12'], ['Disc', '1/2'],
     ['MUSICBRAINZ_TRACKID', 'rec-id'], ['MyCustom', 'x'], ['Genre', 'Punk\0Rock'],
   ]))
+  assert.equal(problem, undefined)
   const { tags } = apeToTags(items, BUILT_IN_KEY_TABLES.vorbis)
   assert.deepEqual(tags, {
     title: 'T', artist: 'A', albumartist: 'AA', date: '1977', tracknumber: '3', tracktotal: '12', discnumber: '1', disctotal: '2',
@@ -116,8 +128,11 @@ test('convertId3: 2.4 to 2.3 and back keeps every value, the date, and binary fr
     textFrame(4, 'TIT2', ['Título']), textFrame(4, 'TPE1', ['A', 'B']), textFrame(4, 'TDRC', ['1977-04-08']),
     textFrame(4, 'TENC', ['enc']), describedFrame(4, 'TXXX', 'MY FIELD', 'v'), priv,
   ]))
-  const v23 = convertId3(v24, 3, keys)
+  const conv = convertId3(v24, 3)
+  const v23 = conv.tag
   assert.equal(v23.version, 3)
+  assert.deepEqual(conv.notMoved, [])
+  assert.deepEqual(conv.lossy, ['TPE1: 2 values joined with "/"'])
   const back = parseId3(buildId3File(Buffer.alloc(0), v23))
   assert.equal(back.version, 3)
   const tags = readId3Tags(back.frames, 3, keys)
@@ -127,9 +142,11 @@ test('convertId3: 2.4 to 2.3 and back keeps every value, the date, and binary fr
   assert.equal(tags.date, '1977-04-08')
   assert.ok(back.frames.some(f => f.id === 'TYER') && back.frames.some(f => f.id === 'TDAT'))
   assert.equal(tags['name:tenc'], 'enc')
+  // The description keeps its case
+  assert.ok(back.frames.some(f => f.id === 'TXXX' && (f.body!.includes(Buffer.from('MY FIELD', 'latin1')) || f.body!.includes(Buffer.from('MY FIELD', 'utf16le')))))
   assert.equal(tags['my field'], 'v')
   assert.ok(back.frames.some(f => f.id === 'PRIV' && f.body!.equals(priv.body)))
-  const again = readId3Tags(convertId3(back, 4, keys).frames, 4, keys)
+  const again = readId3Tags(convertId3(back, 4).tag.frames, 4, keys)
   assert.equal(again.date, '1977-04-08')
   assert.equal(again.title, 'Título')
 })

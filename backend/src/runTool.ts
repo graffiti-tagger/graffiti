@@ -184,15 +184,19 @@ export function spawnTool(bin: string, args: string[], opts: SpawnToolOptions): 
     let outcome: 'cancelled' | 'timeout' | null = null
     let killTimer: ReturnType<typeof setTimeout> | undefined
     const child = spawn(bin, args, { stdio: [opts.stdinRange ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
+    // The file sent to stdin: closed however the tool ends (a tool that stops
+    // reading early leaves the stream paused, and its file open, otherwise)
+    let input: ReturnType<typeof createReadStream> | undefined
     if (opts.stdinRange && child.stdin) {
       const { file, start, end } = opts.stdinRange
       // The tool may stop reading early (an error): its exit says what happened
-      child.stdin.on('error', () => {})
-      const input = createReadStream(file, { start, end: end - 1 })
+      child.stdin.on('error', () => { input?.destroy() })
+      input = createReadStream(file, { start, end: end - 1 })
       input.on('error', err => { child.kill('SIGKILL'); finish(() => reject(err)) })
       input.pipe(child.stdin)
     }
     const stop = () => {
+      input?.destroy()
       child.kill('SIGTERM')
       killTimer = setTimeout(() => child.kill('SIGKILL'), grace)
     }
@@ -212,6 +216,7 @@ export function spawnTool(bin: string, args: string[], opts: SpawnToolOptions): 
     const finish = (fn: () => void) => {
       if (settled) return
       settled = true
+      input?.destroy()
       clearTimeout(timer)
       clearTimeout(killTimer)
       signal?.removeEventListener('abort', onAbort)
