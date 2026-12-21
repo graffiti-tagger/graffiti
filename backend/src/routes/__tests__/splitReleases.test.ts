@@ -28,7 +28,10 @@ const PLAIN_TEMPLATE = '%albumartist%/%album%/%tracknumber% - %title%.%extension
 async function useTemplate(pathTemplate: string) {
   const config = await readConfig()
   // Only the surplus check: the 2003 release is not complete here
-  await writeConfig({ ...config, pathTemplate, tagSettings: { title: 'mandatory' }, healthChecks: { album: { missing_tracks: { enabled: false } } } })
+  await writeConfig({
+    ...config, pathTemplate, tagSettings: { title: 'mandatory' }, healthChecks: { album: { missing_tracks: { enabled: false } } },
+    duplicatesFolder: '.graffiti-duplicates', inboxPath: env.inbox,
+  })
 }
 
 beforeEach(async () => {
@@ -49,6 +52,10 @@ async function mixed(folder = source()) {
   await writeFile(join(folder, 'rip.log'), 'log')
   return { now, old, all: [...now, ...old] }
 }
+
+/** The request that confirms a preview: every move and every other file it lists. */
+const confirmAll = (paths: string[], folders: Array<{ releases: Array<{ moves: unknown[] }>; folderFiles: unknown[] }>, extra: object = {}) =>
+  ({ paths, moves: folders.flatMap(f => f.releases.flatMap(r => r.moves)), folderFileMoves: folders.flatMap(f => f.folderFiles), confirmed: true, ...extra })
 
 const surplusOf = async (app: Awaited<ReturnType<typeof routeApp>>, paths: string[]) =>
   (await app.inject(post('/api/library/health-issues', { paths }))).json().issues.find((i: { key: string }) => i.key === 'surplus_tracks')
@@ -106,7 +113,7 @@ test('split: only once confirmed and as previewed; files, index, ignores and Hea
   badRequest(await app.inject(post('/api/library/split-releases', { paths: a.all, moves })))
   assert.match(badRequest(await app.inject(post('/api/library/split-releases', { paths: a.all, moves: moves.slice(1), confirmed: true }))), /changed since the preview/)
 
-  const res = await app.inject(post('/api/library/split-releases', { paths: a.all, moves, confirmed: true }))
+  const res = await app.inject(post('/api/library/split-releases', confirmAll(a.all, folders)))
   assert.equal(res.statusCode, 200, res.body)
   const body = res.json()
   assert.deepEqual(body.errors, [])
@@ -139,15 +146,14 @@ test('a template that gives both releases one folder: the year is added, and the
     [here, null, 0],
     [to2003, '2003', 2],
   ])
-  assert.match(plan.note, /path template gives both releases the same folder/)
+  assert.match(plan.note, /taken by another release: "\(2003\)" is added/)
   // Copied: the bigger release keeps the originals where they are
   assert.deepEqual(plan.folderFiles, [
     { from: join(here, 'cover.jpg'), to: join(to2003, 'cover.jpg'), copy: true },
     { from: join(here, 'rip.log'), to: join(to2003, 'rip.log'), copy: true },
   ])
 
-  const moves = plan.releases.flatMap((r: { moves: unknown[] }) => r.moves)
-  const res = await app.inject(post('/api/library/split-releases', { paths: a.all, moves, folderFiles: 'copy', confirmed: true }))
+  const res = await app.inject(post('/api/library/split-releases', confirmAll(a.all, [plan], { folderFiles: 'copy' })))
   assert.equal(res.statusCode, 200, res.body)
   assert.deepEqual((await readdir(to2003)).sort(), ['01 Song 1 (2003).flac', '02 Song 2 (2003).flac', 'cover.jpg', 'rip.log'])
   assert.deepEqual((await readdir(here)).sort(), ['01 Song 1.flac', '02 Song 2.flac', '03 Song 3.flac', 'cover.jpg', 'rip.log'])
@@ -225,4 +231,130 @@ test('a name taken after the preview: refused as changed, nothing moves', async 
   assert.match(badRequest(await app.inject(post('/api/library/split-releases', { paths: a.all, moves, confirmed: true }))), /changed since the preview/)
   for (const p of a.all) assert.ok(await exists(p))
   assert.equal(await readFile(moves[moves.length - 1].to, 'utf8'), 'taken meanwhile')
+})
+
+const releasesIn = async (folder: string) => {
+  const names = (await readdir(folder)).filter(n => n.endsWith('.flac'))
+  return [...new Set(names.map(n => JSON.parse(getTrackByPath(getDb(), join(folder, n))!.release_facts!).r))].sort()
+}
+
+test('an album in two mixed folders is planned as a whole: each release ends in one folder, with no new mix', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  await useTemplate(PLAIN_TEMPLATE)
+  const app = await routeApp(libraryRoutes)
+  const X = join(artist(), 'The Whole World Is Watching')
+  const Y = join(artist(), 'Watching (copy)')
+  const files = [
+    ...await Promise.all([1, 2, 3].map(n => flacFile(join(X, `a${n}.flac`), tags(n, 5, 'rel-2007', '2007')))),
+    ...await Promise.all([1, 2].map(n => flacFile(join(X, `b${n}.flac`), tags(n, 4, 'rel-2003', '2003', `Early ${n}`)))),
+    ...await Promise.all([3, 4].map(n => flacFile(join(Y, `b${n}.flac`), tags(n, 4, 'rel-2003', '2003', `Early ${n}`)))),
+    await flacFile(join(Y, 'a4.flac'), tags(4, 5, 'rel-2007', '2007')),
+  ]
+  const { folders } = (await app.inject(post('/api/library/split-releases/preview', { paths: files }))).json()
+  assert.equal(folders.length, 1, 'one plan for the album')
+  const res = await app.inject(post('/api/library/split-releases', confirmAll(files, folders)))
+  assert.equal(res.statusCode, 200, res.body)
+  assert.deepEqual(await releasesIn(X), ['rel-2007'])
+  assert.deepEqual(await releasesIn(`${X} (2003)`), ['rel-2003'])
+  assert.equal((await readdir(`${X} (2003)`)).length, 4)
+  assert.ok(!(await exists(Y)), 'the emptied folder is removed')
+})
+
+test('a folder of the name that holds another release is taken: no new mix', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  await useTemplate(PLAIN_TEMPLATE)
+  const app = await routeApp(libraryRoutes)
+  const X = join(artist(), 'The Whole World Is Watching')
+  await flacFile(join(`${X} (2003)`, 'c1.flac'), tags(1, 1, 'rel-other', '2003', 'Other'))
+  const files = [
+    await flacFile(join(X, 'a1.flac'), tags(1, 3, 'rel-2007', '2007')),
+    await flacFile(join(X, 'a2.flac'), tags(2, 3, 'rel-2007', '2007')),
+    await flacFile(join(X, 'b1.flac'), tags(1, 4, 'rel-2003', '2003', 'E1')),
+  ]
+  const { folders } = (await app.inject(post('/api/library/split-releases/preview', { paths: files }))).json()
+  assert.equal(folders[0].releases.find((r: { id: string }) => r.id === 'rel-2003').folder, `${X} (4 tracks)`)
+  assert.equal((await app.inject(post('/api/library/split-releases', confirmAll(files, folders)))).statusCode, 200)
+  assert.deepEqual(await releasesIn(`${X} (2003)`), ['rel-other'])
+  assert.deepEqual(await releasesIn(`${X} (4 tracks)`), ['rel-2003'])
+})
+
+test('a release ID is used in a folder name only when it is a MusicBrainz ID, and never as path parts', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  await useTemplate(PLAIN_TEMPLATE)
+  const app = await routeApp(libraryRoutes)
+  const X = join(artist(), 'The Whole World Is Watching')
+  const files = [
+    await flacFile(join(X, 'a1.flac'), tags(1, 3, 'rel-2007', '2007')),
+    await flacFile(join(X, 'a2.flac'), tags(2, 3, 'rel-2007', '2007')),
+    // Same year, same size: nothing in the tags but the ID
+    await flacFile(join(X, 'b1.flac'), tags(1, 3, '/../../Z', '2007', 'Other 1')),
+  ]
+  const { folders } = (await app.inject(post('/api/library/split-releases/preview', { paths: files }))).json()
+  assert.equal(folders[0].releases[1].folder, `${X} (2)`)
+  const res = await app.inject(post('/api/library/split-releases', confirmAll(files, folders)))
+  assert.equal(res.statusCode, 200, res.body)
+  assert.equal(res.json().moved[0].to, join(`${X} (2)`, 'b1.flac'))
+
+  const uuid = '0a1b2c3d-1111-2222-3333-444455556666'
+  getDb().prepare('DELETE FROM tracks').run()
+  await rm(env.library, { recursive: true, force: true })
+  const more = [
+    await flacFile(join(X, 'a1.flac'), tags(1, 3, 'rel-2007', '2007')),
+    await flacFile(join(X, 'a2.flac'), tags(2, 3, 'rel-2007', '2007')),
+    await flacFile(join(X, 'b1.flac'), tags(1, 3, uuid, '2007', 'Other 1')),
+  ]
+  const again = (await app.inject(post('/api/library/split-releases/preview', { paths: more }))).json()
+  assert.equal(again.folders[0].releases[1].folder, `${X} (0a1b2c3d)`)
+})
+
+test('a folder of the name that is a file: those files stay', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  const a = await mixed()
+  await writeFile(join(artist(), 'The Whole World Is Watching (2003)'), 'blocker')
+  const [plan] = (await app.inject(post('/api/library/split-releases/preview', { paths: a.all }))).json().folders
+  assert.deepEqual(plan.conflicts.map((c: { path: string; reason: string }) => [c.path, c.reason]), a.old.map(p => [p, 'A file has the folder\'s name']))
+  const res = await app.inject(post('/api/library/split-releases', confirmAll(a.all, [plan])))
+  assert.equal(res.statusCode, 200, res.body)
+  for (const p of a.old) assert.ok(await exists(p) && getTrackByPath(getDb(), p))
+})
+
+test('never into the duplicates holding folder or the inbox', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  const a = await mixed()
+  const config = await readConfig()
+  const reasons = async () => (await app.inject(post('/api/library/split-releases/preview', { paths: a.all }))).json().folders[0].conflicts.map((c: { reason: string }) => c.reason)
+  await writeConfig({ ...config, duplicatesFolder: join('Morning Glory', 'The Whole World Is Watching (2003)') })
+  assert.deepEqual(await reasons(), ['Inside the duplicates holding folder', 'Inside the duplicates holding folder'])
+  await writeConfig({ ...config, inboxPath: artist() })
+  assert.deepEqual(await reasons(), Array(5).fill('Inside the inbox'))
+})
+
+test('only the other files listed in the confirmed preview move: one added since stays', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  const a = await mixed()
+  const { folders } = (await app.inject(post('/api/library/split-releases/preview', { paths: a.all }))).json()
+  const request = confirmAll(a.all, folders)
+  await writeFile(join(source(), 'new.txt'), 'added after the preview')
+  // Without the list, no other file moves
+  const res = await app.inject(post('/api/library/split-releases', { ...request, folderFileMoves: request.folderFileMoves.slice(0, 1) }))
+  assert.equal(res.statusCode, 200, res.body)
+  assert.deepEqual((await readdir(source())).sort(), ['new.txt', 'rip.log'])
+  assert.ok(await exists(join(artist(), 'The Whole World Is Watching (2007)', 'cover.jpg')))
+})
+
+test('"Keep it" stays on a file that is still surplus after the split', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  const a = await mixed()
+  // Track 9 of a 5-track release: still beyond its total after the split
+  const twice = await flacFile(join(source(), '09 Bonus (2003).flac'), tags(9, 5, 'rel-2003', '2003', 'Bonus'))
+  for (const p of [a.old[0], twice]) await app.inject(post('/api/library/health-ignores', { paths: [p], key: 'surplus_tracks' }))
+  const all = [...a.all, twice]
+  const { folders } = (await app.inject(post('/api/library/split-releases/preview', { paths: all }))).json()
+  assert.equal((await app.inject(post('/api/library/split-releases', confirmAll(all, folders)))).statusCode, 200)
+  const kept = listIgnores(getDb(), 'track').map(i => i.target)
+  assert.deepEqual(kept, [join(artist(), 'The Whole World Is Watching (2003)', '09 Bonus (2003).flac')])
 })

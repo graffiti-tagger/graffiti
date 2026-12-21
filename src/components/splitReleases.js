@@ -9,9 +9,9 @@ export const splitMoves = folders => folders.flatMap(f => f.releases.flatMap(r =
 export const previewSplit = (sendJSON, paths, folderFiles) =>
   sendJSON('/api/library/split-releases/preview', 'POST', { paths, folderFiles })
 
-/** Runs the split as previewed. The server refuses if the folders changed since. */
+/** Runs the split as previewed, with only the other files listed. The server refuses if the folders changed since. */
 export const runSplit = (sendJSON, paths, folders, folderFiles) =>
-  sendJSON('/api/library/split-releases', 'POST', { paths, moves: splitMoves(folders), folderFiles, confirmed: true })
+  sendJSON('/api/library/split-releases', 'POST', { paths, moves: splitMoves(folders), folderFiles, folderFileMoves: folders.flatMap(f => f.folderFiles), confirmed: true })
 
 /** A path shown from the folder above the mixed one. */
 export function shortPath(p, folder) {

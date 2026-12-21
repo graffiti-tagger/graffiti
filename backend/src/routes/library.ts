@@ -21,7 +21,7 @@ import { conflictReply, isRunning } from './sse.js'
 import { noBodyIsEmpty, object, digits, optionalPathList, pathList, pathString, requiredString, MAX_PATHS } from './schemas.js'
 import { ignoreIssue, ignoreNotes, unignoreIssue } from '../pipeline/ignoreIssues.js'
 import { moveSurplus } from '../pipeline/surplusTracks.js'
-import { planSplit, splitReleases, type FolderFiles, type SplitMove } from '../pipeline/splitReleases.js'
+import { planSplit, splitReleases, type FolderFileMove, type FolderFiles, type SplitMove } from '../pipeline/splitReleases.js'
 import { mixedFolders } from '../pipeline/releaseTracks.js'
 import { loadHealthIgnores } from '../healthIgnores.js'
 
@@ -457,10 +457,12 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   })
 
   const moveItem = object({ from: pathString, to: pathString }, ['from', 'to'])
-  app.post<{ Body: { paths: string[]; moves: SplitMove[]; folderFiles?: FolderFiles; confirmed: true } }>('/api/library/split-releases', {
+  const folderFileItem = object({ from: pathString, to: pathString, copy: { type: 'boolean' } }, ['from', 'to', 'copy'])
+  app.post<{ Body: { paths: string[]; moves: SplitMove[]; folderFiles?: FolderFiles; folderFileMoves?: FolderFileMove[]; confirmed: true } }>('/api/library/split-releases', {
     schema: {
       body: object({
         paths: pathList, moves: { type: 'array', items: moveItem, maxItems: MAX_PATHS }, folderFiles: folderFilesSchema,
+        folderFileMoves: { type: 'array', items: folderFileItem, maxItems: MAX_PATHS },
         confirmed: { type: 'boolean', const: true },
       }, ['paths', 'moves', 'confirmed']),
     },

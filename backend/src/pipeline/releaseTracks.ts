@@ -158,6 +158,15 @@ const byFolder = (list: Track[]) => {
 /** A folder's releases, the one it agrees on (the most files) first. */
 const folderReleaseList = (list: Track[]) => [...byRelease(list)].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1))
 
+/** A release's name, year and number of tracks, from these files of it. */
+export function describeRelease(rows: ReleaseTrack[]): { name: string; year?: string; size?: number } {
+  const tracks = parseTracks(rows)
+  return { name: releaseName(tracks), ...releaseSize(tracks) }
+}
+
+/** The release ID each track's tags give, if any. */
+export const releaseIdOf = (row: ReleaseTrack): string | undefined => parseFacts(row.release_facts).r
+
 export interface FolderRelease {
   id: string
   /** Its files in this folder. */

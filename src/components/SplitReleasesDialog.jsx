@@ -6,8 +6,8 @@ import { confirmText, previewSplit, runSplit, shortPath, splitMoves, splitResult
 
 // ─── SplitReleasesDialog ──────────────────────────────────────────────────────
 //
-// The split fix for a folder that mixes releases: one folder per release,
-// named by the path template. Every move is shown first; nothing moves until
+// The split fix for an album whose folders mix releases: one folder per
+// release, named by the path template, planned for the whole album. Every move is shown first; nothing moves until
 // the user confirms. Tags are not changed. The folder's other files (images,
 // .cue, .log) stay with the release with the most files, or are also copied
 // to the other folders.
@@ -37,7 +37,7 @@ function FolderPlan({ plan }) {
   const base = plan.folder
   return (
     <section aria-label={`Split of ${name(plan.folder)}`} style={{ border: '1.5px solid var(--line)', background: 'var(--bg-1)', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div style={{ fontSize: 12, color: 'var(--ink-2)' }}>From <span className="mono">{shortPath(plan.folder, base)}</span></div>
+      <div style={{ fontSize: 12, color: 'var(--ink-2)' }}>From <span className="mono">{(plan.sources ?? [plan.folder]).map(f => shortPath(f, base)).join(', ')}</span></div>
       {plan.note && <div role="note" style={{ fontSize: 12, color: 'var(--yellow)' }}>{plan.note}</div>}
       {plan.releases.map(r => (
         <div key={r.id}>

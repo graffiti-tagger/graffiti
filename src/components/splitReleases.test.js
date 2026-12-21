@@ -19,7 +19,7 @@ test('every move of the preview is sent back, as previewed, with the confirmatio
   await runSplit(send, ['/l/MG/Watching/01.flac'], folders, 'copy')
   assert.deepEqual(calls, [
     ['/api/library/split-releases/preview', 'POST', { paths: ['/l/MG/Watching/01.flac'], folderFiles: 'copy' }],
-    ['/api/library/split-releases', 'POST', { paths: ['/l/MG/Watching/01.flac'], moves: splitMoves(folders), folderFiles: 'copy', confirmed: true }],
+    ['/api/library/split-releases', 'POST', { paths: ['/l/MG/Watching/01.flac'], moves: splitMoves(folders), folderFiles: 'copy', folderFileMoves: folders[0].folderFiles, confirmed: true }],
   ])
 })
 

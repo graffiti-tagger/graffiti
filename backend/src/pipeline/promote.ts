@@ -81,7 +81,7 @@ export function extractYear(value: string): string {
   return v && !Number.isNaN(parsed.getTime()) ? String(parsed.getUTCFullYear()) : ''
 }
 
-function sanitizePart(part: string): string {
+export function sanitizePart(part: string): string {
   return part.replace(/\//g, '+').replace(/[<>:"\\|?*\x00-\x1f]/g, '_').replace(/^\.+|\.+$/g, '').trim() || '_'
 }
 
