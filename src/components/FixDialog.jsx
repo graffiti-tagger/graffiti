@@ -7,6 +7,7 @@ import { toast } from './Toast.jsx'
 import ArtDialog from '../views/library/ArtDialog.jsx'
 import DuplicatesDialog from './DuplicatesDialog.jsx'
 import SplitReleasesDialog from './SplitReleasesDialog.jsx'
+import TagFormatsDialog from './TagFormatsDialog.jsx'
 import { artTargets } from '../views/library/coverArt.js'
 import { spectrogramUrl } from '../data/health.js'
 import { SEVERITY_WORD } from './integrityRuns.js'
@@ -160,7 +161,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
   const [data, setData] = React.useState(null) // null = loading
   const [loadError, setLoadError] = React.useState(null)
   const [view, setView] = React.useState('fixes') // 'fixes' | 'musicbrainz'
-  const [opened, setOpened] = React.useState(null) // 'art' | 'find_release' | 'review_match' | 'review_duplicates' | 'split_releases'
+  const [opened, setOpened] = React.useState(null) // 'art' | 'find_release' | 'review_match' | 'review_duplicates' | 'split_releases' | 'convert_tag_formats'
   const [busy, setBusy] = React.useState(null) // the fix running
   const [busyJob, setBusyJob] = React.useState(null) // its job, for progress
   const [done, setDone] = React.useState({}) // fix → what was done
@@ -240,7 +241,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
           <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Each fix runs only when you choose it.</div>
           {data.fixes.map(group => (
             <FixGroup key={group.fix} group={group} issues={issues} busy={busy === group.fix || (group.fix === 'replaygain' && rgElsewhere)} job={busy === group.fix ? busyJob : null} done={done[group.fix]}
-              hits={group.fix === 'file' ? data.tracks.filter(t => group.keys.includes(t.key)) : []}
+              hits={group.fix === 'file' || group.fix === 'tag_formats' ? data.tracks.filter(t => group.keys.includes(t.key)) : []}
               disabledActions={disabledActions} onAction={onAction} paths={paths} onIgnored={changed}
               surplus={group.fix === 'surplus' ? surplusFiles(group, data.tracks) : null} onRetag={setRetag} />
           ))}
@@ -293,6 +294,11 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
   )
 
   const artGroup = data?.fixes.find(g => g.fix === 'art')
+  // The files whose tag formats differ from the preference; stable, so the preview is read once
+  const tagFormatPaths = React.useMemo(() => {
+    const hit = [...new Set((data?.tracks ?? []).filter(t => t.key === 'tag_formats').map(t => t.path))]
+    return hit.length ? hit : paths
+  }, [data, paths])
 
   return (
     <div className="dialog-backdrop" style={{ zIndex: 110 }} onClick={onClose}>
@@ -326,6 +332,11 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
       )}
       {opened === 'split_releases' && (
         <SplitReleasesDialog paths={albumPaths?.length ? albumPaths : paths} onChanged={refreshLibrary}
+          onClose={() => { setOpened(null); changed() }} />
+      )}
+      {opened === 'convert_tag_formats' && (
+        <TagFormatsDialog paths={tagFormatPaths}
+          onDone={() => { setDone(d => ({ ...d, tag_formats: 'Converted' })); refreshLibrary() }}
           onClose={() => { setOpened(null); changed() }} />
       )}
       {(opened === 'find_release' || opened === 'review_match') && (

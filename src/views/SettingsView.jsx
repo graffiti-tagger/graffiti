@@ -19,6 +19,7 @@ import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
 import { artPolicy, checkSettings, withCheck } from './healthPolicy.js'
 import { FOLDER_ART_NAMES } from './library/coverArt.js'
 import { CostBadge } from '../components/IntegrityRuns.jsx'
+import { TAG_FORMAT_SETTINGS, tagFormatValue, withTagFormat } from '../components/tagFormats.js'
 
 // Gives controls inside a SettingRow the row's label as their accessible name.
 const RowLabelContext = React.createContext(undefined)
@@ -384,6 +385,12 @@ const SettingsView = ({ onAddMusic }) => {
     userChanged.current = true
     tagSettingsChanged.current = true
     setConfig(c => ({ ...c, healthChecks: withCheck(c.healthChecks, group, id, patch) }))
+  }
+  const setTagFormat = (path, value) => {
+    userChanged.current = true
+    // Which formats are wanted decides the Tag formats check: scores follow
+    if (path !== 'conflict') tagSettingsChanged.current = true
+    setConfig(c => ({ ...c, tagFormats: withTagFormat(c.tagFormats, path, value) }))
   }
   const setGroupTagSettings = (groupKey, value) => {
     const tags = TAGS_BY_GROUP[groupKey] ?? []
@@ -849,6 +856,25 @@ const SettingsView = ({ onAddMusic }) => {
                     <option value="original">Original</option>
                   </select>
                 </SettingRow>
+              </div>
+
+              {/* Tag formats: which tag formats each kind of file holds */}
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ marginBottom: 6 }}>
+                  <span style={{ fontFamily: "var(--f-display)", fontSize: 13, letterSpacing: "0.04em" }}>TAG FORMATS</span>
+                  <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>the &quot;Tag formats&quot; check flags files that differ; its fix converts them, after a preview</span>
+                </div>
+                {TAG_FORMAT_SETTINGS.map(setting => {
+                  const value = tagFormatValue(config.tagFormats, setting.path)
+                  return (
+                    <SettingRow key={setting.path} label={setting.label} hint={setting.hint}>
+                      <select className="field" aria-label={setting.label} value={String(value)}
+                        onChange={e => setTagFormat(setting.path, setting.options.find(o => String(o.value) === e.target.value)?.value ?? e.target.value)}>
+                        {setting.options.map(o => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
+                      </select>
+                    </SettingRow>
+                  )
+                })}
               </div>
 
               {/* Integrity and album checks */}
