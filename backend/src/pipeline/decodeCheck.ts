@@ -61,11 +61,13 @@ export function parseDecodeOutput(stderr: string): DecodeFacts {
 export async function decodeFacts(filePath: string, bins: DecodeBins): Promise<DecodeFacts> {
   const timeoutMs = await timeoutForFiles([filePath], DECODE_BASE_MS, DECODE_MS_PER_MB)
   let facts: DecodeFacts
+  const range = await audioRange(filePath)
   try {
     const { stderr } = await spawnTool(bins.ffmpeg, [
-      '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'repeat+level+info',
-      '-i', filePath, '-map', '0:a:0', '-af', 'astats=measure_perchannel=none', '-f', 'null', '-',
-    ], { timeoutMs, file: filePath, allowFailure: true })
+      // -nostdin unless the audio comes in on stdin
+      ...(range ? [] : ['-nostdin']), '-hide_banner', '-nostats', '-loglevel', 'repeat+level+info',
+      '-i', range ? 'pipe:0' : filePath, '-map', '0:a:0', '-af', 'astats=measure_perchannel=none', '-f', 'null', '-',
+    ], { timeoutMs, file: filePath, allowFailure: true, ...(range ? { stdinRange: { file: filePath, ...range } } : {}) })
     facts = parseDecodeOutput(stderr)
     if (!facts.error && facts.decodedSec == null) facts.error = 'ffmpeg decoded no audio'
   } catch (err) {
@@ -74,7 +76,7 @@ export async function decodeFacts(filePath: string, bins: DecodeBins): Promise<D
     facts = { error: (err as Error).message.split('\n')[0] }
   }
   if (path.extname(filePath).toLowerCase() === '.flac' && bins.flac) {
-    const flac = await flacTest(filePath, bins.flac, timeoutMs, await flacAudioRange(filePath))
+    const flac = await flacTest(filePath, bins.flac, timeoutMs, range)
     if (flac.md5) facts.md5 = flac.md5
     if (flac.error && !facts.error) facts.error = flac.error
   }
@@ -82,15 +84,18 @@ export async function decodeFacts(filePath: string, bins: DecodeBins): Promise<D
 }
 
 /**
- * The bytes of a FLAC file without tag blocks at its end (ID3v1, APEv2), or
- * null when it has none. flac reads such a block as audio that has lost
- * sync, so it would report a damaged file; those bytes are not sent to it.
- * An ID3v2 tag in front flac skips by itself (with a warning).
+ * The bytes of a FLAC or Ogg file without tag blocks at its end (ID3v1,
+ * APEv2), or null when it has none. Decoders read such a block as audio that
+ * has lost sync (flac: LOST_SYNC; ffmpeg 6: "invalid sync code"), so they
+ * would report a damaged file; those bytes are not sent to them. An ID3v2
+ * tag in front both skip by themselves (flac with a warning). MP3 decoders
+ * know ID3v1 and APEv2, so MP3s are read whole.
  */
-async function flacAudioRange(filePath: string): Promise<{ start: number; end: number } | null> {
+async function audioRange(filePath: string): Promise<{ start: number; end: number } | null> {
   try {
     const layout = await readTagLayout(filePath)
-    const tail = layout?.blocks.filter(b => b.at === 'end') ?? []
+    if (!layout || layout.container === 'mp3') return null
+    const tail = layout.blocks.filter(b => b.at === 'end')
     return tail.length ? { start: 0, end: Math.min(...tail.map(b => b.start)) } : null
   } catch {
     return null
