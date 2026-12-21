@@ -43,7 +43,7 @@ test('tags MusicBrainz provides are looked up; the rest are typed in', () => {
 })
 
 test('integrity hits are about the file: re-check it, never a MusicBrainz lookup', () => {
-  for (const c of INTEGRITY_CHECKS) {
+  for (const c of INTEGRITY_CHECKS.filter(c => c.id !== 'tag_formats')) {
     assert.equal(issueFix(check(c.id)), 'file', c.id)
     const actions = issueActions(check(c.id))
     assert.equal(actions[0], 'recheck', c.id)
@@ -58,6 +58,12 @@ test('integrity hits are about the file: re-check it, never a MusicBrainz lookup
   assert.deepEqual(issueActions(check('flac_md5')), ['recheck', 'repair_file'])
   // A check this module does not know yet is still about the file
   assert.equal(issueFix(check('some_new_check')), 'file')
+})
+
+test('tag formats other than the preference: converted, after a preview', () => {
+  assert.equal(issueFix(check('tag_formats')), 'tag_formats')
+  assert.deepEqual(issueActions(check('tag_formats')), ['convert_tag_formats'])
+  assert.match(issueHint(check('tag_formats')), /preview|before anything is written/)
 })
 
 test('fixGroups: one group per fix, in a fixed order, only for the issues present', () => {

@@ -3,7 +3,7 @@
 // (decodeRepair.ts): a preview, then the repair as previewed, as a job.
 
 export const AUDIO_WORD = { intact: 'Audio intact', damaged: 'Audio damaged', unknown: 'Audio may be affected' }
-export const ACTION_WORD = { repair: 'Repairable', replace: 'Replace or re-rip', check: 'Check it', tags: 'Move to standard tags' }
+export const ACTION_WORD = { repair: 'Repairable', replace: 'Replace or re-rip', check: 'Check it', tags: 'Convert tag formats…' }
 
 const ACTION_ORDER = { replace: 0, check: 1, tags: 2, repair: 3 }
 

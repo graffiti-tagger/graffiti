@@ -9,6 +9,8 @@
 //   audio chunks it points to are inside the file.
 import fs from 'fs/promises'
 import { parseFrameHeader } from '../drivers/audioLength.js'
+import { containerOf, readTagLayout, type Container } from '../drivers/tagBlocks.js'
+import type { BlockFacts } from '../tagFormats.js'
 
 // --- MP3 ---------------------------------------------------------------------
 
@@ -199,9 +201,22 @@ export interface StructureFacts {
   flacMd5?: 'set' | 'unset'
   /** M4A: what is wrong with the box structure; null when nothing is. */
   m4a?: string | null
+  /** FLAC, MP3, Ogg: the tag blocks around the audio (drivers/tagBlocks.ts), for the tag format check. */
+  tagLayout?: { container: Container; blocks: BlockFacts[]; problem?: string }
 }
 
-export interface StructureWanted { mp3: boolean; flacMd5: boolean; m4a: boolean }
+export interface StructureWanted { mp3: boolean; flacMd5: boolean; m4a: boolean; tagFormats?: boolean }
+
+/** The tag blocks of a file, as the structure probe keeps them; undefined for other formats or a file that is not what its name says. */
+export async function tagLayoutFacts(filePath: string): Promise<StructureFacts['tagLayout']> {
+  if (!containerOf(filePath)) return undefined
+  const layout = await readTagLayout(filePath)
+  return layout ? {
+    container: layout.container,
+    blocks: layout.blocks.map(({ kind, at, version }) => ({ kind, at, ...(version ? { version } : {}) })),
+    ...(layout.problem ? { problem: layout.problem } : {}),
+  } : undefined
+}
 
 /** The structure checks for one file, those wanted for its format. Unreadable: the error. */
 export async function structureFacts(filePath: string, wanted: StructureWanted): Promise<StructureFacts> {
@@ -228,6 +243,10 @@ export async function structureFacts(filePath: string, wanted: StructureWanted):
     }
   } else if ((ext === 'm4a' || ext === 'mp4' || ext === 'aac') && wanted.m4a) {
     facts.m4a = await m4aStructureProblem(filePath)
+  }
+  if (wanted.tagFormats) {
+    const layout = await tagLayoutFacts(filePath)
+    if (layout) facts.tagLayout = layout
   }
   return facts
 }

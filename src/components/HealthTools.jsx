@@ -1,11 +1,12 @@
 import React from 'react'
-import { sendJSON, errorMessage } from '../lib/api.js'
+import { getJSON, sendJSON, errorMessage } from '../lib/api.js'
 import { jobClient, isActiveJob } from '../lib/jobClient.js'
 import { useJobs } from '../hooks/useJobs.js'
 import { JobBar } from './JobProgress.jsx'
 import BatchRefetchDialog from './BatchRefetchDialog.jsx'
 import TagAuditDialog from './TagAuditDialog.jsx'
 import PathReviewDialog from './PathReviewDialog.jsx'
+import TagFormatsDialog from './TagFormatsDialog.jsx'
 
 // The library-wide tools on the Health page. Each opens the dialog or runs
 // the job it ran from its old place (Library sidebar, Grid, Settings).
@@ -113,6 +114,30 @@ function RemoveIgnoredTagsTool({ ignoredCount }) {
   )
 }
 
+// Converts every library file whose tag formats differ from the preference
+// (Settings → Tags → Tag formats): the files the "Tag formats" check flags.
+function TagFormatsTool({ onChanged }) {
+  const [paths, setPaths] = React.useState(null)
+  const [error, setError] = React.useState(null)
+  const [loading, setLoading] = React.useState(false)
+  const open = async () => {
+    setError(null)
+    setLoading(true)
+    try {
+      const r = await getJSON('/api/library/tag-formats/candidates')
+      if (!r?.paths?.length) setError('Every file\'s tags match your preference (as of the last scan).')
+      else setPaths(r.paths)
+    } catch (e) { setError(errorMessage(e)) } finally { setLoading(false) }
+  }
+  return (
+    <Tool title="Tag formats" desc="Move tags in formats you don't want (ID3 on FLAC, APEv2 or ID3v1 on MP3, the other ID3v2 version) to the ones set in Settings → Tags → Tag formats. You see every change first."
+      status={error && <div role="status" style={{ fontSize: 12, color: 'var(--ink-3)' }}>{error}</div>}>
+      <button className="btn sm" disabled={loading} onClick={open}>{loading ? 'Finding files…' : 'Convert…'}</button>
+      {paths && <TagFormatsDialog paths={paths} onDone={() => { refreshLibrary(); onChanged?.() }} onClose={() => setPaths(null)} />}
+    </Tool>
+  )
+}
+
 // refetchPaths, refetchAlbums: the albums with an issue a MusicBrainz lookup
 // fills (healthFixes.ts); counting: their issues are still being loaded.
 export default function HealthTools({ refetchPaths, refetchAlbums, counting, ignoredCount, onChanged }) {
@@ -138,6 +163,7 @@ export default function HealthTools({ refetchPaths, refetchAlbums, counting, ign
         <button className="btn sm" onClick={() => setAuditOpen(true)}>Run audit…</button>
       </Tool>
       <RemoveIgnoredTagsTool ignoredCount={ignoredCount} />
+      <TagFormatsTool onChanged={onChanged} />
       <Tool title="Review file paths" desc="Find files that are not where your path template puts them, and move them.">
         <button className="btn sm" onClick={() => setPathReviewOpen(true)}>Review…</button>
       </Tool>

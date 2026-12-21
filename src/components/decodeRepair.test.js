@@ -36,7 +36,7 @@ test('adviceGroups: files grouped by cause, most needing replacement first; hits
 test('every audio state and action has words', () => {
   for (const a of ['intact', 'damaged', 'unknown']) assert.ok(AUDIO_WORD[a])
   for (const a of ['repair', 'replace', 'check', 'tags']) assert.ok(ACTION_WORD[a])
-  assert.equal(ACTION_WORD.tags, 'Move to standard tags')
+  assert.equal(ACTION_WORD.tags, 'Convert tag formats…')
 })
 
 test('previewRepair and runRepair send only files the preview accepted, as previewed', async () => {

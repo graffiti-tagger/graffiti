@@ -11,7 +11,7 @@
 // - check: not enough to say; listen to it, or re-check.
 // - tags: the extra bytes are a tag block of another format (ID3v1, APEv2
 //   at the end of a FLAC file). That is tag data, not junk: the tag format
-//   fix ("Move to standard tags") copies its values into the FLAC's own
+//   fix ("Convert tag formats…") copies its values into the FLAC's own
 //   tags before removing it. Repair never removes tag data.
 // The tools are those of the Docker image: flac -t for FLAC, ffmpeg for all.
 import type { DecodeFacts } from './decodeCheck.js'
@@ -44,13 +44,13 @@ export const DECODE_CAUSES: Record<DecodeCause, CauseInfo> = {
     title: 'Extra data before or after the audio',
     explanation: 'Bytes that are not part of the FLAC stream sit before or after it: zeros from a bad copy or download, or data of another kind, which may be tags. All the audio decodes.',
     audio: 'intact', action: 'repair', repairable: true, salvage: false,
-    actionText: 'Repair removes only zeros after the audio; tag blocks of other formats are kept as they are, and the audio frames byte for byte. Anything else (non-zero bytes after the audio that are not a whole tag block, or bytes before the stream that are not an ID3v2 tag) may be tag data, so the preview refuses it and says why: Move to standard tags if it is tags, otherwise look at the file by hand.',
+    actionText: 'Repair removes only zeros after the audio; tag blocks of other formats are kept as they are, and the audio frames byte for byte. Anything else (non-zero bytes after the audio that are not a whole tag block, or bytes before the stream that are not an ID3v2 tag) may be tag data, so the preview refuses it and says why: Convert tag formats… if it is tags, otherwise look at the file by hand.',
   },
   nonstandard_tags: {
     title: 'Non-standard tags (audio intact)',
     explanation: 'After the audio there is a tag block of another format (ID3v1 or APEv2) that a tagger added. FLAC has no place for it, so the decoders read it as audio that has lost sync and report an error. All the audio decodes, and the block holds tag values.',
     audio: 'intact', action: 'tags', repairable: false, salvage: false,
-    actionText: 'Move to standard tags: the tag format fix copies its values into the FLAC\'s own tags, then removes it. If the decode still fails after that, re-check: whatever is left is junk, which Repair removes.',
+    actionText: 'Convert tag formats…: the tag format fix copies its values into the FLAC\'s own tags, then removes it. If the decode still fails after that, re-check: whatever is left is junk, which Repair removes.',
   },
   bad_metadata: {
     title: 'Damaged metadata (tags, pictures or seek table)',
@@ -261,7 +261,7 @@ export function decodeIssueHint(advices: FileAdvice[]): string | null {
   const tags = advices.filter(a => a.action === 'tags').length
   const other = advices.length - repair - replace - tags
   const parts: string[] = []
-  if (tags) parts.push(`${files(tags)} ${have(tags)} non-standard tags (audio intact): Move to standard tags`)
+  if (tags) parts.push(`${files(tags)} ${have(tags)} non-standard tags (audio intact): Convert tag formats…`)
   if (repair) parts.push(`${files(repair)} can be repaired without changing the audio`)
   if (replace) parts.push(`${files(replace)} ${have(replace)} damaged audio: replace or re-rip`)
   if (other) parts.push(`${files(other)} ${other === 1 ? 'needs' : 'need'} a closer look`)

@@ -16,7 +16,7 @@ import { errorDetails, log } from './eventLog.js'
 
 export type JobKind =
   | 'batch' | 'process' | 'fix' | 'refetch' | 'replaygain' | 'scan' | 'rebuild'
-  | 'remove-ignored-tags' | 'acoustid' | 'integrity' | 'audit' | 'organize' | 'recheck' | 'lookup' | 'repair'
+  | 'remove-ignored-tags' | 'acoustid' | 'integrity' | 'audit' | 'organize' | 'recheck' | 'lookup' | 'tag-formats' | 'repair'
 export type JobStatus = 'running' | 'cancelling' | 'cancelled' | 'done' | 'failed'
 /** 'read' jobs only read the files; a 'write' job conflicts with any job on the same files. */
 export type JobAccess = 'read' | 'write'

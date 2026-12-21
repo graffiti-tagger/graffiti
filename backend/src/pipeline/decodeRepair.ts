@@ -29,8 +29,8 @@
 // kept as it is; nothing before "fLaC" is ever removed. After the audio,
 // tag blocks flush to the end are kept byte for byte and only zeros are
 // removed: any other bytes there are refused, as they may be tags. Moving
-// tag values into the FLAC's own tags is the tag format fix's job ("Move to
-// standard tags"), not this one's. The new stream's metadata must hold every
+// tag values into the FLAC's own tags is the tag format fix's job ("Convert
+// tag formats…"), not this one's. The new stream's metadata must hold every
 // block of the original but a seek table or padding, byte for byte, and its
 // blocks, comments and pictures must read back as intended (metaflac, and
 // Graffiti's own readers); the original's bytes are hashed again just before the
@@ -290,7 +290,7 @@ export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode
   if (after.junk && !after.junkZeros && !partial) {
     const found = markersIn(buf, end, end + after.junk)
     {
-      return { ...none, refused: `Non-standard tags / unrecognised data after the audio: ${plural(after.junk, 'byte')} after the audio are not zeros and not a whole tag block at the end of the file${found.length ? ` (they hold ${found.join(', ')})` : ''}. They may hold tag data, so a repair leaves them alone. If they are tags, Move to standard tags copies them into the FLAC's own tags; otherwise look at the file by hand.` }
+      return { ...none, refused: `Non-standard tags / unrecognised data after the audio: ${plural(after.junk, 'byte')} after the audio are not zeros and not a whole tag block at the end of the file${found.length ? ` (they hold ${found.join(', ')})` : ''}. They may hold tag data, so a repair leaves them alone. If they are tags, Convert tag formats… copies them into the FLAC's own tags; otherwise look at the file by hand.` }
     }
   }
   if (partial) changes.push(`Remove ${plural(after.junk, 'byte')} after the last whole frame (a cut-off frame); the original is kept in the holding folder`)
@@ -302,14 +302,14 @@ export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode
     ...after.tags.map(tag => ({ tag, where: 'after the audio' })),
   ]
   const kept = tags.map(({ tag, where }) => {
-    if (where === 'before the stream') return `Keep the ${plural(tag.length, 'byte')} before the stream (an ID3v2 tag) as they are: Move to standard tags copies its values into the FLAC's own tags`
+    if (where === 'before the stream') return `Keep the ${plural(tag.length, 'byte')} before the stream (an ID3v2 tag) as they are: Convert tag formats… copies its values into the FLAC's own tags`
     const v1 = tag.kind === 'id3v1' ? id3v1Text(buf.subarray(tag.offset, tag.offset + 128)) : ''
-    return `Keep the ${TAG_NAMES[tag.kind]} tag ${where}${v1} as it is: Move to standard tags copies its values into the FLAC's own tags`
+    return `Keep the ${TAG_NAMES[tag.kind]} tag ${where}${v1} as it is: Convert tag formats… copies its values into the FLAC's own tags`
   })
   if (mode === 'lossless' && changes.length === 0) {
     if (tags.length) {
       const names = [...new Set(tags.map(({ tag, where }) => `${TAG_NAMES[tag.kind]} ${where}`))].join(' and ')
-      return { ...none, refused: `Nothing to repair: besides the audio, which is intact, the file has only non-standard tags (${names}), and Repair never removes tag data. Use Move to standard tags (the tag format fix): it copies their values into the FLAC's own tags, then removes them.` }
+      return { ...none, refused: `Nothing to repair: besides the audio, which is intact, the file has only non-standard tags (${names}), and Repair never removes tag data. Use Convert tag formats… (the tag format fix): it copies their values into the FLAC's own tags, then removes them.` }
     }
     return { ...none, refused: 'Nothing to repair: the stream around the audio is sound. If the decode still fails, the audio may not match its MD5: replace or re-rip the file.' }
   }

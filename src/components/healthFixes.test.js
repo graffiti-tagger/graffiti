@@ -170,3 +170,9 @@ test('surplus files: each with its own choices; moving out only once confirmed',
   assert.deepEqual(r.moved, [{ path: '/a/2.flac', to: '/h/a/2.flac' }])
   assert.deepEqual(calls, [['/api/library/surplus/move', 'POST', { paths: ['/a/2.flac'], confirmed: true }]])
 })
+
+test('the tag formats fix has its text and button', () => {
+  assert.equal(FIX_INFO.tag_formats.title, 'Tag formats')
+  assert.equal(ACTION_LABEL.convert_tag_formats, 'Convert tag formats…')
+  assert.deepEqual(groupButtons({ fix: 'tag_formats', actions: ['convert_tag_formats'] }), ['convert_tag_formats'])
+})

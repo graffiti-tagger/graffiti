@@ -143,7 +143,7 @@ test('integrity checks are one list: each says its probe, severity and cost; int
   const { INTEGRITY_CHECKS, integrityCheckOn, probeWanted } = await import('../integrityChecks.js')
   assert.deepEqual(INTEGRITY_CHECKS.map(c => [c.id, c.probe ?? null]), [
     ['track_length', null], ['mp3_crc', 'structure'], ['flac_md5', 'structure'], ['m4a_structure', 'structure'],
-    ['decode', 'decode'], ['length_mismatch', 'decode'], ['silent', 'decode'], ['fake_24bit', 'decode'],
+    ['tag_formats', 'structure'], ['decode', 'decode'], ['length_mismatch', 'decode'], ['silent', 'decode'], ['fake_24bit', 'decode'],
     ['fake_lossless', 'spectrum'], ['acoustid_recording', 'acoustid'], ['musicbrainz_length', 'musicbrainz'],
   ])
   for (const c of INTEGRITY_CHECKS) assert.ok(c.cost.text && ['fast', 'slow', 'network'].includes(c.cost.tier), c.id)

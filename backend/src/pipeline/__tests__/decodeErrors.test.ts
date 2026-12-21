@@ -63,12 +63,12 @@ test('every cause says what happened, whether the audio is hurt, and what to do'
   }
 })
 
-test('tag blocks of other formats are their own cause, left to Move to standard tags', () => {
+test('tag blocks of other formats are their own cause, left to Convert tag formats…', () => {
   const c = DECODE_CAUSES.nonstandard_tags
   assert.equal(c.title, 'Non-standard tags (audio intact)')
   assert.equal(c.audio, 'intact')
   assert.equal(c.action, 'tags')
-  assert.match(c.actionText, /^Move to standard tags/)
+  assert.match(c.actionText, /^Convert tag formats…/)
   // Repair never removes tag data, so it is not the fix here
   assert.equal(c.repairable, false)
   assert.equal(c.salvage, false)
@@ -145,6 +145,6 @@ test('decodeIssueHint sums up the files by what to do', () => {
   assert.match(hint, /1 file can be repaired without changing the audio/)
   assert.match(hint, /2 files have damaged audio: replace or re-rip/)
   const tags = decodeIssueHint([decodeAdvice('decode', row('flac', { error: lost, headerSec: 20, decodedSec: 20 }), ['id3v1']).advice!])!
-  assert.match(tags, /^1 file has non-standard tags \(audio intact\): Move to standard tags/)
+  assert.match(tags, /^1 file has non-standard tags \(audio intact\): Convert tag formats…/)
   assert.equal(decodeIssueHint([]), null)
 })

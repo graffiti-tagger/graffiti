@@ -22,6 +22,8 @@ export interface PictureImage {
   data: Buffer
   mimeType: string
   pictureType: number
+  /** The picture's description, where the format keeps one. */
+  description?: string
 }
 
 export interface FileInfo {
@@ -33,11 +35,14 @@ export interface FileInfo {
   channels?: number
 }
 
+/** What a write could not do in full, for the caller to pass on (ID3v1 cutting a value short...). */
+export interface WriteNotes { warnings: string[] }
+
 export interface ITagDriver {
   readonly name: string
   canHandle(filePath: string): boolean
   readTags(filePath: string): Promise<TagMap>
-  writeTags(filePath: string, tags: TagMap): Promise<void>
+  writeTags(filePath: string, tags: TagMap): Promise<WriteNotes | void>
   /** Deletes these tags from the file (names compared case-insensitively). */
   removeTags(filePath: string, keys: string[]): Promise<void>
   readFileInfo(filePath: string): Promise<FileInfo>
@@ -66,7 +71,7 @@ export abstract class BaseTagDriver implements ITagDriver {
   abstract readonly name: string
   abstract canHandle(filePath: string): boolean
   abstract readTags(filePath: string): Promise<TagMap>
-  abstract writeTags(filePath: string, tags: TagMap): Promise<void>
+  abstract writeTags(filePath: string, tags: TagMap): Promise<WriteNotes | void>
   abstract removeTags(filePath: string, keys: string[]): Promise<void>
   abstract readFileInfo(filePath: string): Promise<FileInfo>
 

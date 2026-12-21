@@ -48,7 +48,9 @@ test('the damaged fixtures are classified from the decode, as the Health page sh
   // cause is "unreadable data", and Repair's preview tells which (below)
   const oneOf = async (file: string, causes: string[]) => { const c = await cause(file); assert.ok(causes.includes(c!), `${file}: ${c}`) }
   await oneOf(f.junkAfter, ['extra_data', 'lost_sync'])
-  await oneOf(f.id3v1, ['extra_data', 'lost_sync'])
+  // A real ID3v1 tag after the audio is not sent to the decoders: it
+  // decodes cleanly (the tag format check is where it shows)
+  assert.equal(await cause(f.id3v1), null)
   await oneOf(f.bitFlip, ['corrupt_frames', 'lost_sync'])
   assert.equal(await cause(f.badComment), 'bad_metadata')
   assert.equal(await cause(f.truncated), 'truncated')
@@ -86,12 +88,12 @@ test('lossless repairs: zeros after the audio, no MD5: back to the good file byt
 test('tag blocks of other formats are tag data: Repair keeps them byte for byte and removes only unrecognised bytes', async t => {
   const f = await setup(t); if (!f) return
   const good = await readFile(f.good)
-  // Only tags around the audio: nothing for Repair to do; Move to standard tags is the fix
+  // Only tags around the audio: nothing for Repair to do; Convert tag formats… is the fix
   for (const src of [f.id3v1, f.apev2, f.id3v2Stacked]) {
     const lib = await library(src)
     const before = sha(await readFile(lib.file))
     const plan = await planRepair(lib.file, 'lossless')
-    assert.match(plan.refused ?? '', /Move to standard tags/, src)
+    assert.match(plan.refused ?? '', /Convert tag formats…/, src)
     await assert.rejects(repair(lib.file, 'lossless', lib.root, lib.holding), RepairRefused)
     assert.equal(sha(await readFile(lib.file)), before, src)
     assert.deepEqual(await readdir(join(lib.root, 'Artist', 'Album')), ['track.flac'])
@@ -106,7 +108,7 @@ test('tag blocks of other formats are tag data: Repair keeps them byte for byte 
   assert.ok(plan.changes.some(c => /Remove 350 zero bytes after the audio/.test(c)), plan.changes.join(' | '))
   assert.ok(plan.kept.some(k => /APEv2 tag after the audio/.test(k)), plan.kept.join(' | '))
   assert.ok(plan.kept.some(k => /ID3v1 tag after the audio.*Old Title.*Old Artist/.test(k)), plan.kept.join(' | '))
-  assert.ok(plan.kept.every(k => /Move to standard tags/.test(k)))
+  assert.ok(plan.kept.every(k => /Convert tag formats…/.test(k)))
   assert.deepEqual(plan.dropped, [])
   const result = await repair(lib.file, 'lossless', lib.root, lib.holding)
   assert.equal(sha(await readFile(lib.file)), sha(Buffer.concat([good, f.tags.apev2, f.tags.id3v1])))
@@ -114,7 +116,7 @@ test('tag blocks of other formats are tag data: Repair keeps them byte for byte 
   // An ID3v2 tag in front, junk after it: all of it stays (it may be the tag's own data), so nothing to repair
   const front = await library(f.id3v2Junk)
   const frontPlan = await planRepair(front.file, 'lossless')
-  assert.match(frontPlan.refused ?? '', /ID3v2 before the stream.*Move to standard tags/)
+  assert.match(frontPlan.refused ?? '', /ID3v2 before the stream.*Convert tag formats…/)
   // Salvage keeps a tag after the audio of a file cut short
   const cut = await library(f.truncatedId3v1)
   const cutPlan = await planRepair(cut.file, 'salvage')

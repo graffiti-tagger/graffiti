@@ -46,7 +46,7 @@ test('health issues carry the cause and advice per file, the raw line kept', asy
   assert.ok(issue.actions.includes('repair_file'))
 })
 
-test('health issues: a tag block after the audio is non-standard tags, left to Move to standard tags', async t => {
+test('health issues: a tag block after the audio is non-standard tags, left to Convert tag formats…', async t => {
   const why = await damagedFlacProblem(); if (why) return t.skip(why)
   const f = (await damagedFlacFixtures())!
   const file = await indexed(f.id3v1, 'tagged.flac')

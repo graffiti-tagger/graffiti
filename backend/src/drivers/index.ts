@@ -1,7 +1,7 @@
 // The tag drivers, one per format, and the registry that picks one by file
 // extension. Each driver is given its format's key table, so the place each
 // key is stored in comes in as data.
-import { BaseTagDriver, type FileInfo, type ITagDriver, type TagMap } from './ITagDriver.js'
+import { BaseTagDriver, type FileInfo, type ITagDriver, type TagMap, type WriteNotes } from './ITagDriver.js'
 import { currentKeyTables, keyTablesVersion, type KeyTables } from './keyTables.js'
 import { DEFAULT_BINS, type CliBinaries } from './cliTools.js'
 import { FlacDriver } from './FlacDriver.js'
@@ -74,7 +74,7 @@ export class TagDrivers extends BaseTagDriver {
     return this.for(filePath).readTags(filePath)
   }
 
-  writeTags(filePath: string, tags: TagMap): Promise<void> {
+  writeTags(filePath: string, tags: TagMap): Promise<WriteNotes | void> {
     return this.for(filePath).writeTags(filePath, tags)
   }
 

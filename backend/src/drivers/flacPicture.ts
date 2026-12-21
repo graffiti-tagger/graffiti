@@ -28,13 +28,32 @@ export function parseFlacPicture(body: Buffer): PictureImage | null {
   }
 }
 
-/** A PICTURE block with no description; width, height and depth 0 (unknown), as the format allows. */
+/** A PICTURE block, with the image's description (UTF-8) if it has one; width, height and depth 0 (unknown), as the format allows. */
 export function buildFlacPicture(image: PictureImage): Buffer {
   const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b }
   const mime = Buffer.from(image.mimeType, 'ascii')
+  const desc = Buffer.from(image.description ?? '', 'utf8')
   return Buffer.concat([
-    u32(image.pictureType), u32(mime.length), mime, u32(0),
+    u32(image.pictureType), u32(mime.length), mime, u32(desc.length), desc,
     u32(0), u32(0), u32(0), u32(0),
     u32(image.data.length), image.data,
   ])
+}
+
+/** A PICTURE block with its description; null when it can't be read. */
+export function parseFlacPictureFull(body: Buffer): PictureImage | null {
+  try {
+    let i = 0
+    const pictureType = body.readUInt32BE(i); i += 4
+    const mimeLen = body.readUInt32BE(i); i += 4
+    const mimeType = normaliseMime(body.toString('ascii', i, i + mimeLen)); i += mimeLen
+    const descLen = body.readUInt32BE(i); i += 4
+    const description = body.toString('utf8', i, i + descLen); i += descLen
+    i += 16
+    const dataLen = body.readUInt32BE(i); i += 4
+    if (i + dataLen > body.length) return null
+    return { data: Buffer.from(body.subarray(i, i + dataLen)), mimeType, pictureType, description }
+  } catch {
+    return null
+  }
 }

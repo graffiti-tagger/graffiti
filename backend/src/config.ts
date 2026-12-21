@@ -4,6 +4,7 @@ import os from 'os'
 import path from 'path'
 import { errorDetails, log } from './eventLog.js'
 import { normalizeHealthChecks, type HealthChecks } from './pipeline/health.js'
+import { normalizeTagFormats, type TagFormatPrefs } from './tagFormats.js'
 
 export interface Config {
   libraryPath: string
@@ -38,6 +39,8 @@ export interface Config {
   tagSettings?: Record<string, 'mandatory' | 'optional' | 'ignored'>
   /** Health checks other than tags and art: integrity and album checks (see pipeline/health.ts). */
   healthChecks?: HealthChecks
+  /** The tag formats wanted in each kind of file, and which value wins when two hold one (tagFormats.ts). */
+  tagFormats: TagFormatPrefs
   /** A cover image in the album's folder (art.ts folderCoverRank) counts as the front cover in health. */
   folderImageCountsAsCover: boolean
   /** The name cover art is saved under as a folder image; the extension follows the image's format. */
@@ -129,6 +132,7 @@ const DEFAULTS: Config = {
     // configs need no migration.
   },
   healthChecks: normalizeHealthChecks(undefined),
+  tagFormats: normalizeTagFormats(undefined),
   folderImageCountsAsCover: false,
   folderArtFileName: 'cover.jpg',
   saveArtToFolder: false,
@@ -262,6 +266,7 @@ export async function readConfig(options: { strict?: boolean } = {}): Promise<Co
     migrateTagSettings(obj); migratePathTemplate(obj); dropRemovedSettings(obj)
     // Checks added later, or missing parameters, get their defaults
     obj.healthChecks = normalizeHealthChecks(obj.healthChecks)
+    obj.tagFormats = normalizeTagFormats(obj.tagFormats)
     // Tools added later (flac) get their default command
     if (obj.bins && typeof obj.bins === 'object') obj.bins = { ...DEFAULTS.bins, ...obj.bins }
     return { ...DEFAULTS, ...obj } as Config

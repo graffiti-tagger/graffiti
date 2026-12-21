@@ -34,6 +34,8 @@ export interface WriteResult {
   before: TagMap
   /** The tags read back after the write (the same as before when nothing changed). */
   after: TagMap
+  /** What the write could not do in full (ID3v1 cutting a value short...); also in the event log. */
+  warnings?: string[]
 }
 
 /** New values for some keys, or a function that works them out from the file's current tags. */
@@ -61,14 +63,15 @@ export function updateTags(filePath: string, update: TagUpdate, ctx: WriteContex
     const changed: TagMap = Object.fromEntries(
       Object.entries(wanted).filter(([key, value]) => !sameValues(value, before[canonicalKey(key)])))
     if (Object.keys(changed).length === 0) return { changes: [], before, after: before }
-    await driver.writeTags(filePath, changed)
+    const notes = await driver.writeTags(filePath, changed)
     const after = await driver.readTags(filePath)
     const changes = Object.entries(changed).map(([key, to]) => ({ key, from: before[canonicalKey(key)], to }))
     // A format may store a value its own way (a track number given as 3/12
     // is stored as 3 and a total of 12); those are noted, not failures
     const differ = changes.filter(c => !sameValues(c.to, after[canonicalKey(c.key)])).map(c => c.key)
-    logWrite(filePath, ctx, changes, differ)
-    return { changes, before, after }
+    const warnings = notes?.warnings ?? []
+    logWrite(filePath, ctx, changes, differ, warnings)
+    return { changes, before, after, ...(warnings.length ? { warnings } : {}) }
   }))
 }
 
@@ -105,15 +108,18 @@ const cut = (value: TagValue | undefined): TagValue | undefined => {
   return value === undefined ? undefined : Array.isArray(value) ? value.map(one) : one(value)
 }
 
-function logWrite(filePath: string, ctx: WriteContext, changes: TagChange[], differ: string[]): void {
+function logWrite(filePath: string, ctx: WriteContext, changes: TagChange[], differ: string[], warnings: string[] = []): void {
   const details: Record<string, unknown> = {
     keys: changes.map(c => c.key),
     changes: changes.slice(0, MAX_LOGGED_CHANGES).map(c => ({ key: c.key, from: cut(c.from), to: cut(c.to) })),
   }
   if (changes.length > MAX_LOGGED_CHANGES) details.moreChanges = changes.length - MAX_LOGGED_CHANGES
+  if (warnings.length) details.warnings = warnings
   if (differ.length) {
     details.readBackDiffers = differ
     log.warn(ctx.source, `${ctx.reason}; some read back differently`, { path: filePath, details })
+  } else if (warnings.length) {
+    log.warn(ctx.source, `${ctx.reason}; ${warnings.join('; ')}`, { path: filePath, details })
   } else {
     log[ctx.level ?? 'info'](ctx.source, ctx.reason, { path: filePath, details })
   }

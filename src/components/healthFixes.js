@@ -36,6 +36,10 @@ export const FIX_INFO = {
     title: 'Missing tracks',
     text: 'Track numbers of the release with no file, from the totals in the tags. For information: ignore it if you don\'t want them.',
   },
+  tag_formats: {
+    title: 'Tag formats',
+    text: 'Move the values of tags in formats you don\'t want (Settings → Tags → Tag formats) to the main tag, then remove them. You see every change first; the audio is checked to be unchanged before a file is replaced.',
+  },
   file: {
     title: 'Files',
     text: 'No tag fixes these: they are about the audio files. Re-check after replacing a file, or to confirm a hit. FLAC files whose audio is intact can be repaired; each repair is previewed first.',
@@ -58,6 +62,7 @@ export const ACTION_LABEL = {
   move_surplus: 'Move out…',
   retag_surplus: 'Retag…',
   split_releases: 'Split by release…',
+  convert_tag_formats: 'Convert tag formats…',
   repair_file: 'Repair…',
   salvage_file: 'Salvage (loses audio)…',
 }

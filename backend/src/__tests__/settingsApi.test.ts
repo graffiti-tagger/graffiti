@@ -114,3 +114,10 @@ test('PUT checks the cover art options', () => {
   assert.throws(() => settingsFromUpdate({ fetchArtOnAccept: 1 }, stored()), /fetchArtOnAccept/)
   assert.throws(() => settingsFromUpdate({ saveArtToFolder: 'no' }, stored()), /saveArtToFolder/)
 })
+
+test('tagFormats: saved as given, the rest at its defaults; bad values refused', () => {
+  const saved = settingsFromUpdate({ tagFormats: { mp3: { id3v2: 3, id3v1: 'write' }, conflict: 'other' } }, stored()).tagFormats
+  assert.deepEqual(saved, { mp3: { id3v2: 3, id3v1: 'write', apev2: 'remove' }, flac: { other: 'remove' }, ogg: { other: 'remove' }, conflict: 'other' })
+  assert.throws(() => settingsFromUpdate({ tagFormats: { mp3: { id3v2: 2 } } }, stored()), /tagFormats\.mp3\.id3v2/)
+  assert.throws(() => settingsFromUpdate({ tagFormats: 'id3' }, stored()), /tagFormats must be an object/)
+})

@@ -6,6 +6,7 @@
 import path from 'path'
 import { spawnTool, timeoutForFiles, DECODE_BASE_MS, DECODE_MS_PER_MB } from '../runTool.js'
 import { isCancelled } from '../cancel.js'
+import { readTagLayout } from '../drivers/tagBlocks.js'
 
 export interface DecodeFacts {
   /** The first decode error, when there was one. */
@@ -60,11 +61,13 @@ export function parseDecodeOutput(stderr: string): DecodeFacts {
 export async function decodeFacts(filePath: string, bins: DecodeBins): Promise<DecodeFacts> {
   const timeoutMs = await timeoutForFiles([filePath], DECODE_BASE_MS, DECODE_MS_PER_MB)
   let facts: DecodeFacts
+  const range = await audioRange(filePath)
   try {
     const { stderr } = await spawnTool(bins.ffmpeg, [
-      '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'repeat+level+info',
-      '-i', filePath, '-map', '0:a:0', '-af', 'astats=measure_perchannel=none', '-f', 'null', '-',
-    ], { timeoutMs, file: filePath, allowFailure: true })
+      // -nostdin unless the audio comes in on stdin
+      ...(range ? [] : ['-nostdin']), '-hide_banner', '-nostats', '-loglevel', 'repeat+level+info',
+      '-i', range ? 'pipe:0' : filePath, '-map', '0:a:0', '-af', 'astats=measure_perchannel=none', '-f', 'null', '-',
+    ], { timeoutMs, file: filePath, allowFailure: true, ...(range ? { stdinRange: { file: filePath, ...range } } : {}) })
     facts = parseDecodeOutput(stderr)
     if (!facts.error && facts.decodedSec == null) facts.error = 'ffmpeg decoded no audio'
   } catch (err) {
@@ -73,23 +76,54 @@ export async function decodeFacts(filePath: string, bins: DecodeBins): Promise<D
     facts = { error: (err as Error).message.split('\n')[0] }
   }
   if (path.extname(filePath).toLowerCase() === '.flac' && bins.flac) {
-    const flac = await flacTest(filePath, bins.flac, timeoutMs)
+    const flac = await flacTest(filePath, bins.flac, timeoutMs, range)
     if (flac.md5) facts.md5 = flac.md5
     if (flac.error && !facts.error) facts.error = flac.error
   }
   return facts
 }
 
-/** `flac -t`: decodes every frame and compares the MD5. A missing flac binary is skipped. */
-async function flacTest(filePath: string, bin: string, timeoutMs: number): Promise<{ md5?: DecodeFacts['md5']; error?: string }> {
+/**
+ * The bytes of a FLAC or Ogg file without tag blocks at its end (ID3v1,
+ * APEv2), or null when it has none. Decoders read such a block as audio that
+ * has lost sync (flac: LOST_SYNC; ffmpeg 6: "invalid sync code"), so they
+ * would report a damaged file; those bytes are not sent to them. An ID3v2
+ * tag in front both skip by themselves (flac with a warning). MP3 decoders
+ * know ID3v1 and APEv2, so MP3s are read whole.
+ */
+async function audioRange(filePath: string): Promise<{ start: number; end: number } | null> {
   try {
-    const { stderr, code } = await spawnTool(bin, ['-t', '-s', filePath], { timeoutMs, file: filePath, allowFailure: true })
+    // Only for a file that is what its extension says: ffmpeg and flac are
+    // asked about the file as named
+    const ext = path.extname(filePath).toLowerCase()
+    const named = ext === '.flac' ? 'flac' : ['.ogg', '.oga', '.opus'].includes(ext) ? 'ogg' : null
+    const layout = named ? await readTagLayout(filePath) : null
+    if (!layout || layout.container !== named || layout.problem) return null
+    const tail = layout.blocks.filter(b => b.at === 'end')
+    return tail.length ? { start: 0, end: Math.min(...tail.map(b => b.start)) } : null
+  } catch {
+    return null
+  }
+}
+
+/** flac's lines that report an error: its warnings ("WARNING, ID3v2 tag found...") are not. */
+export function flacErrorLine(stderr: string, filePath: string): string | null {
+  // flac starts its lines with the file's path or base name ("-" for stdin)
+  const prefixes = [`${filePath}: `, `${path.basename(filePath)}: `, '-: ']
+  const strip = (l: string) => prefixes.reduce((s, p) => s.startsWith(p) ? s.slice(p.length) : s, l.trim())
+  const line = stderr.split('\n').map(strip).find(l => l && !/^WARNING\b/.test(l))
+  return line ? line.replace(/^\*\*\* /, '') : null
+}
+
+/** `flac -t`: decodes every frame and compares the MD5. A missing flac binary is skipped. */
+async function flacTest(filePath: string, bin: string, timeoutMs: number, range: { start: number; end: number } | null = null): Promise<{ md5?: DecodeFacts['md5']; error?: string }> {
+  try {
+    const { stderr, code } = await spawnTool(bin, ['-t', '-s', range ? '-' : filePath], {
+      timeoutMs, file: filePath, allowFailure: true, ...(range ? { stdinRange: { file: filePath, ...range } } : {}),
+    })
     if (/MD5 signature mismatch/.test(stderr)) return { md5: 'mismatch' }
     if (/MD5 signature since it was unset/.test(stderr)) return { md5: 'unset' }
-    if (code !== 0) {
-      const line = stderr.split('\n').map(l => l.replace(`${filePath}: `, '').trim()).find(l => l) ?? `flac exited with code ${code}`
-      return { error: line.replace(/^\*\*\* /, '') }
-    }
+    if (code !== 0) return { error: flacErrorLine(stderr, filePath) ?? `flac exited with code ${code}` }
     return { md5: 'ok' }
   } catch (err) {
     if (isCancelled(err)) throw err
