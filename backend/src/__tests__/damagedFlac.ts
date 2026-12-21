@@ -42,7 +42,7 @@ export function apeTag(items: Record<string, string>): Buffer {
 }
 
 /** Offsets of each metadata block's header in a FLAC file with no ID3v2 tag. */
-function blockOffsets(buf: Buffer): Array<{ at: number; type: number; length: number }> {
+export function blockOffsets(buf: Buffer): Array<{ at: number; type: number; length: number }> {
   const out = []
   let p = 4
   for (;;) {

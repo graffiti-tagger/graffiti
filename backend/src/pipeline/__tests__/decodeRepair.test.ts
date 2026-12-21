@@ -29,13 +29,12 @@ async function setup(t: { skip: (why: string) => void }): Promise<DamagedFlac | 
   return damagedFlacFixtures()
 }
 
-const stamp = async (file: string) => {
-  const st = await stat(file)
-  return { size: st.size, mtime: Math.floor(st.mtimeMs / 1000) }
 }
 
+/** Previews, then repairs as previewed (its size, mtime and token). A refused preview gets a token that matches nothing. */
 async function repair(file: string, mode: RepairMode, root: string, holding: string, keepOriginal = true) {
-  return repairFile(file, mode, { bins, expect: await stamp(file), keep: keepOriginal ? { root, holding } : null })
+  const plan = await planRepair(file, mode)
+  return repairFile(file, mode, { bins, expect: { size: plan.size, mtime: plan.mtime, token: plan.token ?? '' }, keep: keepOriginal ? { root, holding } : null })
 }
 
 const flacTest = async (file: string) => {
@@ -157,8 +156,10 @@ test('lossless repairs: damaged metadata is rebuilt, the audio is unchanged', as
     const lib = await library(src)
     const plan = await planRepair(lib.file, 'lossless')
     assert.equal(plan.refused, null, src)
-    const result = await repair(lib.file, 'lossless', lib.root, lib.holding, false)
-    assert.equal(result.heldAt, null)
+    // Rebuilt metadata always keeps the original
+    await assert.rejects(repair(lib.file, 'lossless', lib.root, lib.holding, false), /keeps the original/)
+    const result = await repair(lib.file, 'lossless', lib.root, lib.holding)
+    assert.ok(result.heldAt)
     assert.equal(await flacTest(lib.file), '', src)
     assert.equal(await pcmHash(lib.file, BINS.ffmpeg), pcmGood, src)
     const { stdout } = await execFileP(BINS.metaflac, ['--export-tags-to=-', lib.file])
@@ -234,13 +235,14 @@ test('salvage: a file cut short keeps what is there, with the loss named', async
 test('a file changed since the preview is refused and left alone', async t => {
   const f = await setup(t); if (!f) return
   const lib = await library(f.junkAfter)
-  const expect = await stamp(lib.file)
+  const plan = await planRepair(lib.file, 'lossless')
+  const expect = { size: plan.size, mtime: plan.mtime, token: plan.token! }
   const data = await readFile(lib.file)
   await writeFile(lib.file, Buffer.concat([data, Buffer.from('more')]))
   await assert.rejects(repairFile(lib.file, 'lossless', { bins, expect, keep: { root: lib.root, holding: lib.holding } }), /changed since/)
   // Same size, other mtime
   const lib2 = await library(f.junkAfter)
-  const expect2 = await stamp(lib2.file)
+  const plan2 = await planRepair(lib2.file, 'lossless')
   await utimes(lib2.file, new Date(), new Date(Date.now() + 5000))
-  await assert.rejects(repairFile(lib2.file, 'lossless', { bins, expect: expect2, keep: null }), /changed since/)
+  await assert.rejects(repairFile(lib2.file, 'lossless', { bins, expect: { size: plan2.size, mtime: plan2.mtime, token: plan2.token! }, keep: null }), /changed since/)
 })

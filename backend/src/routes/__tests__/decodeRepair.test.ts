@@ -71,10 +71,14 @@ test('repair: previewed, confirmed, run as a job; the index and the decode follo
   const app = await routeApp(integrityRoutes, { rescanFile: p => rescanFile(p, driverFor(p)) })
   const preview = (await app.inject(post('/api/integrity/repair/preview', { paths: [file], mode: 'lossless' }))).json().files
   assert.equal(preview[0].refused, null)
-  const files = preview.map(({ path, size, mtime }: { path: string; size: number; mtime: number }) => ({ path, size, mtime }))
-  // Confirmation is required; paths outside the library are refused
+  const files = preview.map(({ path, size, mtime, token }: { path: string; size: number; mtime: number; token: string }) => ({ path, size, mtime, token }))
+  // Confirmation is required, and each file's preview token; paths outside the library are refused
   assert.equal((await app.inject(post('/api/integrity/repair', { files, mode: 'lossless' }))).statusCode, 400)
-  assert.equal((await app.inject(post('/api/integrity/repair', { files: [{ path: '/etc/passwd', size: 1, mtime: 1 }], mode: 'lossless', confirmed: true }))).statusCode, 403)
+  assert.equal((await app.inject(post('/api/integrity/repair', { files: files.map(({ token: _t, ...rest }: { token: string }) => rest), mode: 'lossless', confirmed: true }))).statusCode, 400)
+  assert.equal((await app.inject(post('/api/integrity/repair', { files: [{ path: '/etc/passwd', size: 1, mtime: 1, token: 'a'.repeat(64) }], mode: 'lossless', confirmed: true }))).statusCode, 403)
+  // A preview reads whole files: at most 50 at a time
+  const many = Array.from({ length: 51 }, (_, i) => join(env.library, `x${i}.flac`))
+  assert.equal((await app.inject(post('/api/integrity/repair/preview', { paths: many, mode: 'lossless' }))).statusCode, 400)
   const job = await finishedJob(await app.inject(post('/api/integrity/repair', { files, mode: 'lossless', confirmed: true })))
   assert.equal(job.kind, 'repair')
   const result = job.result as { repaired: Array<{ heldAt: string }>; refused: unknown[] }
@@ -96,7 +100,7 @@ test('repair: a file changed since the preview is left alone', async t => {
   const preview = (await app.inject(post('/api/integrity/repair/preview', { paths: [file], mode: 'lossless' }))).json().files
   await writeFile(file, Buffer.concat([await readFile(file), Buffer.from('x')]))
   const job = await finishedJob(await app.inject(post('/api/integrity/repair', {
-    files: preview.map(({ path, size, mtime }: { path: string; size: number; mtime: number }) => ({ path, size, mtime })), mode: 'lossless', confirmed: true,
+    files: preview.map(({ path, size, mtime, token }: { path: string; size: number; mtime: number; token: string }) => ({ path, size, mtime, token })), mode: 'lossless', confirmed: true,
   })))
   const result = job.result as { repaired: unknown[]; refused: Array<{ error: string }> }
   assert.deepEqual(result.repaired, [])
@@ -114,7 +118,7 @@ test('repair: a swap that fails after the holding copy names the copy in the job
   let job
   try {
     job = await finishedJob(await app.inject(post('/api/integrity/repair', {
-      files: preview.map(({ path, size, mtime }: { path: string; size: number; mtime: number }) => ({ path, size, mtime })), mode: 'lossless', confirmed: true,
+      files: preview.map(({ path, size, mtime, token }: { path: string; size: number; mtime: number; token: string }) => ({ path, size, mtime, token })), mode: 'lossless', confirmed: true,
     })))
   } finally {
     rename.mock.restore()
