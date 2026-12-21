@@ -27,6 +27,7 @@ import IgnoreIssue, { ignoredNote } from '../components/IgnoreIssue.jsx'
 import { ignoredTagCount } from './healthPolicy.js'
 import { useReveal } from '../lib/reveal.js'
 import CauseGroups from '../components/DecodeAdvice.jsx'
+import TagFormatsDialog from '../components/TagFormatsDialog.jsx'
 import { adviceGroups } from '../components/decodeRepair.js'
 
 // One place for library health: the headline, the albums with issues (and
@@ -139,19 +140,26 @@ const fileName = p => p.split(/[\\/]/).pop()
 function FileHits({ paths, labelOf }) {
   const [hits, setHits] = React.useState(undefined)
   const [shown, setShown] = React.useState(null)
+  const [convertPaths, setConvertPaths] = React.useState(null) // decode errors from non-standard tags: the tag format fix
+  const [reload, setReload] = React.useState(0)
   const shownRef = useReveal(shown)
   React.useEffect(() => {
     let live = true
     fetchTrackHits(sendJSON, paths).then(h => { if (live) setHits(h) }, () => { if (live) setHits(null) })
     return () => { live = false }
-  }, [paths])
+  }, [paths, reload])
   if (!hits || hits.length === 0) return null
-  // Decode errors by cause (repairs are in the Fix dialog); the other hits one by one
+  // Decode errors by cause (repairs are in the Fix dialog; the tag format fix
+  // is here too, as the advice names it); the other hits one by one
   const other = adviceGroups(hits).other
   return (
     <section>
       <h3 className="label" style={{ margin: '0 0 8px' }}>Files</h3>
-      <CauseGroups hits={hits} />
+      <CauseGroups hits={hits} onConvert={setConvertPaths} />
+      {convertPaths && (
+        <TagFormatsDialog paths={convertPaths} onDone={refreshHealth}
+          onClose={() => { setConvertPaths(null); setReload(n => n + 1) }} />
+      )}
       {other.length > 0 && <ul style={{ listStyle: 'none', margin: 0, padding: 0, border: '1.5px solid var(--line)' }}>
         {other.map(h => (
           <li key={`${h.path}\u0000${h.key}`} style={{ padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', fontSize: 13, display: 'flex', flexDirection: 'column', gap: 4 }}>

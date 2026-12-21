@@ -15,6 +15,9 @@ import { TAG_FORMATS } from './integrityChecks.js'
 //   check its spectrogram or a review of the match. Decode errors carry
 //   advice per file (decodeErrors.ts); FLAC files can be repaired where the
 //   audio is intact, or salvaged (opt-in, loses audio) where it is not.
+//   Where the error is a tag block of another format after a FLAC file's
+//   audio, the file gets the tag format fix (Convert tag formats…), unless
+//   the Tag formats setting keeps such blocks: then nothing is to be done.
 // - duplicates: copies of a track within an album. The copies side by side;
 //   the user picks the one to keep, and the others are moved to the holding
 //   folder (or deleted) once the user confirms the list. Never automatic.
@@ -54,6 +57,7 @@ export type FixAction =
   | 'convert_tag_formats' // move the values to the preferred tag formats, previewed and confirmed
   | 'repair_file' // per file (FLAC): a lossless repair of what is around the audio, previewed and confirmed (decodeRepair.ts)
   | 'salvage_file' // per file (FLAC): keep the intact audio, losing the damaged part; opt-in, previewed and confirmed
+  | 'convert_file_tags' // per file (FLAC): the tag format fix for a decode error that is non-standard tags (decodeErrors.ts)
 
 /**
  * The tags a MusicBrainz release fills: what the release picker writes
@@ -93,9 +97,9 @@ export function issueFix(issue: { kind: IssueKind; key: string }): FixId {
   }
 }
 
-// Repair and salvage are offered per file, where its advice says they apply (decodeErrors.ts)
+// Repair, salvage and the tag format fix are offered per file, where its advice says they apply (decodeErrors.ts)
 const FILE_ACTIONS: Record<string, FixAction[]> = {
-  decode: ['recheck', 'repair_file', 'salvage_file'],
+  decode: ['recheck', 'repair_file', 'salvage_file', 'convert_file_tags'],
   flac_md5: ['recheck', 'repair_file'],
   length_mismatch: ['recheck', 'salvage_file'],
   fake_lossless: ['recheck', 'spectrogram'],

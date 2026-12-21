@@ -101,7 +101,7 @@ function SurplusFile({ file, onChanged, onRetag }) {
 }
 
 // One fix: the issues it addresses, what it does, and its buttons
-function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActions, paths, onIgnored, surplus, onRetag, onRepair }) {
+function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActions, paths, onIgnored, surplus, onRetag, onRepair, onConvert }) {
   const info = FIX_INFO[group.fix] ?? { title: group.fix, text: '' }
   const buttons = groupButtons(group)
   const otherHits = adviceGroups(hits).other
@@ -125,7 +125,8 @@ function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActi
       {/* Decode errors by cause, with repair where it applies; other hits one by one */}
       <div style={{ paddingLeft: 18 }}>
         <CauseGroups hits={hits} onRepair={group.actions?.includes('repair_file') ? p => onRepair(p, 'lossless') : undefined}
-          onSalvage={group.actions?.includes('salvage_file') ? p => onRepair(p, 'salvage') : undefined} />
+          onSalvage={group.actions?.includes('salvage_file') ? p => onRepair(p, 'salvage') : undefined}
+          onConvert={group.actions?.includes('convert_file_tags') ? onConvert : undefined} />
       </div>
       {otherHits.length > 0 && <ul style={{ listStyle: 'none', margin: 0, padding: '0 0 0 18px' }}>{otherHits.map(h => <FileHit key={`${h.path}\u0000${h.key}`} hit={h} />)}</ul>}
       {surplus?.length > 0 && <ul aria-label="Surplus files" style={{ listStyle: 'none', margin: 0, padding: '0 0 0 18px' }}>{surplus.map(f => <SurplusFile key={f.path} file={f} onChanged={onIgnored} onRetag={onRetag} />)}</ul>}
@@ -177,6 +178,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
   const [activePaths, setActivePaths] = React.useState(new Set(paths))
   const [retag, setRetag] = React.useState(null) // a surplus file to pick a release for
   const [repair, setRepair] = React.useState(null) // { paths, mode }: files to repair or salvage
+  const [convertPaths, setConvertPaths] = React.useState(null) // decode errors from non-standard tags: the tag format fix
 
   const load = React.useCallback(() => {
     setLoadError(null)
@@ -254,7 +256,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
               hits={group.fix === 'file' || group.fix === 'tag_formats' ? data.tracks.filter(t => group.keys.includes(t.key)) : []}
               disabledActions={disabledActions} onAction={onAction} paths={paths} onIgnored={changed}
               surplus={group.fix === 'surplus' ? surplusFiles(group, data.tracks) : null} onRetag={setRetag}
-              onRepair={(p, mode) => setRepair({ paths: p, mode })} />
+              onRepair={(p, mode) => setRepair({ paths: p, mode })} onConvert={setConvertPaths} />
           ))}
         </>
       )}
@@ -349,6 +351,10 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
         <TagFormatsDialog paths={tagFormatPaths}
           onDone={() => { setDone(d => ({ ...d, tag_formats: 'Converted' })); refreshLibrary() }}
           onClose={() => { setOpened(null); changed() }} />
+      )}
+      {convertPaths && (
+        <TagFormatsDialog paths={convertPaths} onDone={refreshLibrary}
+          onClose={() => { setConvertPaths(null); changed() }} />
       )}
       {(opened === 'find_release' || opened === 'review_match') && (
         <LibraryReleaseDialog paths={paths} artist={artist} album={albumName}

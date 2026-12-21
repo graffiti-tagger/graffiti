@@ -42,7 +42,7 @@ export const FIX_INFO = {
   },
   file: {
     title: 'Files',
-    text: 'No tag fixes these: they are about the audio files. Re-check after replacing a file, or to confirm a hit. FLAC files whose audio is intact can be repaired; each repair is previewed first.',
+    text: 'No tag fixes these: they are about the audio files. Re-check after replacing a file, or to confirm a hit. FLAC files whose audio is intact can be repaired; each repair is previewed first. Non-standard tags after the audio get Convert tag formats…, unless your Tag formats setting keeps them.',
   },
 }
 
@@ -65,10 +65,11 @@ export const ACTION_LABEL = {
   convert_tag_formats: 'Convert tag formats…',
   repair_file: 'Repair…',
   salvage_file: 'Salvage (loses audio)…',
+  convert_file_tags: 'Convert tag formats…',
 }
 
 // Shown per file, not as a button of the group
-const FILE_ROW_ACTIONS = new Set(['spectrogram', 'keep_surplus', 'move_surplus', 'retag_surplus', 'repair_file', 'salvage_file'])
+const FILE_ROW_ACTIONS = new Set(['spectrogram', 'keep_surplus', 'move_surplus', 'retag_surplus', 'repair_file', 'salvage_file', 'convert_file_tags'])
 
 /** The group's buttons, the main one first. */
 export const groupButtons = group => (group?.actions ?? []).filter(a => !FILE_ROW_ACTIONS.has(a))

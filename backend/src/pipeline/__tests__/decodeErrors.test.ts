@@ -48,7 +48,7 @@ test('every cause says what happened, whether the audio is hurt, and what to do'
   for (const [id, c] of Object.entries(DECODE_CAUSES)) {
     assert.ok(c.title && c.explanation && c.actionText, id)
     assert.ok(['intact', 'damaged', 'unknown'].includes(c.audio), id)
-    assert.ok(['repair', 'replace', 'check', 'tags'].includes(c.action), id)
+    assert.ok(['repair', 'replace', 'check', 'tags', 'none'].includes(c.action), id)
     // A lossless repair is only offered where the audio is intact or unknown (the preview proves it)
     if (c.action === 'repair') assert.notEqual(c.audio, 'damaged', id)
   }

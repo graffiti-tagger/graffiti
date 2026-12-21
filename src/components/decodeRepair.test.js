@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { AUDIO_WORD, ACTION_WORD, adviceGroups, previewRepair, runRepair, repairOutcome, salvageWarning } from './decodeRepair.js'
+import { AUDIO_WORD, ACTION_WORD, adviceGroups, adviceLink, previewRepair, runRepair, repairOutcome, salvageWarning } from './decodeRepair.js'
 
 const advice = (cause, extra = {}) => ({
   cause, title: `Title of ${cause}`, explanation: 'why', audio: 'intact', action: 'repair', actionText: 'do this', raw: `raw ${cause}`, repair: true, salvage: false, ...extra,
@@ -88,4 +88,19 @@ test('repairOutcome: one line for the toast', () => {
   // A copy left in the holding folder is named, so the user can find it
   const held = repairOutcome({ repaired: [], refused: [{ path: '/m/c.flac', error: 'not swapped', heldAt: '/m/.graffiti-duplicates/c.flac' }] }, 'lossless')
   assert.match(held, /A copy of the original is in the holding folder: \/m\/\.graffiti-duplicates\/c\.flac/)
+})
+
+test('non-standard tags: the files the tag format fix converts; tags kept by the setting: no action, a link to it', () => {
+  const { groups } = adviceGroups([
+    hit('/m/t.flac', 'decode', advice('nonstandard_tags', { action: 'tags', repair: false, convert: true })),
+    hit('/m/k.flac', 'decode', advice('kept_tags', { action: 'none', repair: false, convert: false })),
+    hit('/m/a.flac', 'decode', advice('extra_data')),
+  ])
+  assert.deepEqual(groups.map(g => g.cause), ['nonstandard_tags', 'extra_data', 'kept_tags'])
+  assert.deepEqual(groups[0].convertPaths, ['/m/t.flac'])
+  assert.deepEqual(groups[1].convertPaths, [])
+  assert.deepEqual(groups[2].convertPaths, [])
+  assert.equal(ACTION_WORD.none, 'No action needed')
+  assert.deepEqual(adviceLink(groups[2].advice), { to: '/settings', state: { section: 'tags' }, label: 'Settings → Tags → Tag formats' })
+  assert.equal(adviceLink(groups[0].advice), null)
 })

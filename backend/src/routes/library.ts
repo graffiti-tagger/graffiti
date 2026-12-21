@@ -385,14 +385,14 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     // Integrity hits by track, with what is wrong: the file is the thing to fix
     const tracks = rows.flatMap(row => storedTrackHealth(row, policy, ignores.tracks.get(row.path)).issues
       .filter(i => i.detail !== undefined)
-      .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), detail: i.detail, actions: issueActions(i), ...decodeAdvice(i.key, row) })))
+      .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), ...(i.severity ? { severity: i.severity } : {}), detail: i.detail, actions: issueActions(i), ...decodeAdvice(i.key, row, null, policy.tagFormats) })))
     // FLAC files whose decode failed on bytes after the audio: their last
     // bytes say whether those are a tag block (non-standard tags) or junk
     for (const t of tracks) {
       if (!('advice' in t) || !mayBeTagBlocks(t.advice)) continue
       const row = rows.find(r => r.path === t.path)!
       const endTags = await flacEndTags(row.path).catch(() => null)
-      if (endTags) Object.assign(t, decodeAdvice(t.key, row, endTags))
+      if (endTags) Object.assign(t, decodeAdvice(t.key, row, endTags, policy.tagFormats))
     }
     // Album checks about some files (surplus tracks): each file, with what makes it so
     const byAlbum = new Map<string, typeof rows>()
@@ -415,7 +415,8 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
         const why = i.key === ALBUM_GAIN_DIFFERS ? gainWhy : null
         // Decode errors: how many files need which action (decodeErrors.ts)
         const advised = decodeIssueHint(tracks.flatMap(t => (t.key === i.key && t.advice ? [t.advice] : [])))
-        return { ...i, ...issueLabel(i), ...albumCheckFlag(i.key), fix: issueFix(i), actions: issueActions(i), hint: why ? `${why.detail} ${why.fix}` : advised ?? issueHint(i), ...(why ? { detail: why.detail } : {}) }
+        // A check scored only as info here (decode errors from kept tags) says so
+        return { ...i, ...issueLabel(i), ...(i.severity === 'info' ? { severity: i.severity } : {}), ...albumCheckFlag(i.key), fix: issueFix(i), actions: issueActions(i), hint: why ? `${why.detail} ${why.fix}` : advised ?? issueHint(i), ...(why ? { detail: why.detail } : {}) }
       }),
       fixes: fixGroups(issues, { hasReleaseId, mixedReleases: mixedFolders(rows).length > 0 }),
       hasReleaseId,
