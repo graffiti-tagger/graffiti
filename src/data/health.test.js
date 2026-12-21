@@ -4,7 +4,7 @@ import {
   healthPercent, fetchAlbumsWithIssues, fetchHealthSummary, fetchAlbumIssues, fetchTrackHits, spectrogramUrl,
   issueLabel, issueTotals, albumsWithIssue, mapLimit,
   albumsWorstFirst, albumsByIssue, loadGroupBy, saveGroupBy, healthLinkState,
-  albumsWithIssues, ignoreIssue, unignoreIssue, loadShowIgnored, saveShowIgnored,
+  albumsWithIssues, ignoreIssue, unignoreIssue, keepIgnoringByDefault, loadShowIgnored, saveShowIgnored,
 } from './health.js'
 
 // A getJSON stand-in answering from a map of URL -> body
@@ -210,4 +210,13 @@ test('show ignored is remembered; off by default', () => {
   assert.equal(loadShowIgnored(storage), true)
   saveShowIgnored(storage, false)
   assert.equal(loadShowIgnored(storage), false)
+})
+
+test('keep ignoring is ticked by default for surplus and missing tracks only', () => {
+  assert.equal(keepIgnoringByDefault({ key: 'surplus_tracks', album: true }), true)
+  assert.equal(keepIgnoringByDefault({ key: 'missing_tracks', album: true }), true)
+  // A new copy or a changed gain is new information: it should show again
+  assert.equal(keepIgnoringByDefault({ key: 'duplicate_tracks', album: true }), false)
+  assert.equal(keepIgnoringByDefault({ key: 'album_gain_differs', album: true }), false)
+  assert.equal(keepIgnoringByDefault({ key: 'genre' }), false)
 })

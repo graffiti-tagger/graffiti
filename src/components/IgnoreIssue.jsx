@@ -1,6 +1,6 @@
 import React from 'react'
 import { sendJSON, errorMessage } from '../lib/api.js'
-import { ignoreIssue, unignoreIssue } from '../data/health.js'
+import { ignoreIssue, keepIgnoringByDefault, unignoreIssue } from '../data/health.js'
 import { toast } from './Toast.jsx'
 
 // Ignore one issue on some tracks (an album check: on their album), with an
@@ -8,8 +8,8 @@ import { toast } from './Toast.jsx'
 // counts as passing until it is un-ignored or its facts change.
 //
 // An album check (issue.album) can be ignored on the album as a whole, so it
-// stays ignored when its files change ("always", on by default); else only
-// this instance is.
+// stays ignored when its files change ("always"; ticked by default for
+// surplus and missing tracks only); else only this instance is.
 //
 // Props: paths, issue ({ key, ignored, album }), name (the issue's name, for
 // the screen reader label), compact (a small text button, for chips),
@@ -27,7 +27,7 @@ export function ignoredNote(issue) {
 export default function IgnoreIssue({ paths, issue, name, compact = false, unignoreLabel = 'Un-ignore', onChanged }) {
   const [open, setOpen] = React.useState(false)
   const [reason, setReason] = React.useState('')
-  const [always, setAlways] = React.useState(true)
+  const [always, setAlways] = React.useState(() => keepIgnoringByDefault(issue))
   const wholeAlbum = !!issue.album && always
   const [busy, setBusy] = React.useState(false)
   const inputRef = React.useRef(null)
