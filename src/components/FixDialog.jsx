@@ -19,6 +19,9 @@ import { replayGainTag } from './replayGainJob.js'
 import { useJobBusy } from '../hooks/useJobs.js'
 import { useReveal } from '../lib/reveal.js'
 import IgnoreIssue from './IgnoreIssue.jsx'
+import CauseGroups from './DecodeAdvice.jsx'
+import DecodeRepairDialog from './DecodeRepairDialog.jsx'
+import { adviceGroups } from './decodeRepair.js'
 
 // Apply tags to a library file via PUT /api/tags
 async function applyLibraryTags(filePath, tags) {
@@ -98,9 +101,10 @@ function SurplusFile({ file, onChanged, onRetag }) {
 }
 
 // One fix: the issues it addresses, what it does, and its buttons
-function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActions, paths, onIgnored, surplus, onRetag }) {
+function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActions, paths, onIgnored, surplus, onRetag, onRepair }) {
   const info = FIX_INFO[group.fix] ?? { title: group.fix, text: '' }
   const buttons = groupButtons(group)
+  const otherHits = adviceGroups(hits).other
   return (
     <section aria-label={info.title} data-fix={group.fix} style={{ border: '1.5px solid var(--line)', background: 'var(--bg-1)', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ fontFamily: 'var(--f-display)', fontSize: 13, letterSpacing: '0.04em' }}>{info.title.toUpperCase()}</div>
@@ -118,7 +122,12 @@ function FixGroup({ group, issues, hits, busy, job, done, onAction, disabledActi
           )
         })}
       </ul>
-      {hits.length > 0 && <ul style={{ listStyle: 'none', margin: 0, padding: '0 0 0 18px' }}>{hits.map(h => <FileHit key={`${h.path}\u0000${h.key}`} hit={h} />)}</ul>}
+      {/* Decode errors by cause, with repair where it applies; other hits one by one */}
+      <div style={{ paddingLeft: 18 }}>
+        <CauseGroups hits={hits} onRepair={group.actions?.includes('repair_file') ? p => onRepair(p, 'lossless') : undefined}
+          onSalvage={group.actions?.includes('salvage_file') ? p => onRepair(p, 'salvage') : undefined} />
+      </div>
+      {otherHits.length > 0 && <ul style={{ listStyle: 'none', margin: 0, padding: '0 0 0 18px' }}>{otherHits.map(h => <FileHit key={`${h.path}\u0000${h.key}`} hit={h} />)}</ul>}
       {surplus?.length > 0 && <ul aria-label="Surplus files" style={{ listStyle: 'none', margin: 0, padding: '0 0 0 18px' }}>{surplus.map(f => <SurplusFile key={f.path} file={f} onChanged={onIgnored} onRetag={onRetag} />)}</ul>}
       <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{info.text}</div>
       {group.note && <div role="note" style={{ fontSize: 12, color: 'var(--yellow)' }}>{group.note}</div>}
@@ -167,6 +176,7 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
   const [done, setDone] = React.useState({}) // fix → what was done
   const [activePaths, setActivePaths] = React.useState(new Set(paths))
   const [retag, setRetag] = React.useState(null) // a surplus file to pick a release for
+  const [repair, setRepair] = React.useState(null) // { paths, mode }: files to repair or salvage
 
   const load = React.useCallback(() => {
     setLoadError(null)
@@ -243,7 +253,8 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
             <FixGroup key={group.fix} group={group} issues={issues} busy={busy === group.fix || (group.fix === 'replaygain' && rgElsewhere)} job={busy === group.fix ? busyJob : null} done={done[group.fix]}
               hits={group.fix === 'file' || group.fix === 'tag_formats' ? data.tracks.filter(t => group.keys.includes(t.key)) : []}
               disabledActions={disabledActions} onAction={onAction} paths={paths} onIgnored={changed}
-              surplus={group.fix === 'surplus' ? surplusFiles(group, data.tracks) : null} onRetag={setRetag} />
+              surplus={group.fix === 'surplus' ? surplusFiles(group, data.tracks) : null} onRetag={setRetag}
+              onRepair={(p, mode) => setRepair({ paths: p, mode })} />
           ))}
         </>
       )}
@@ -348,6 +359,10 @@ const FixDialog = ({ paths, scope, albumName, artist, albumPaths, onClose, onEdi
           } : {})}
           onClose={() => setOpened(null)}
           onApplied={() => { if (opened === 'find_release' && artGroup) setDone(d => ({ ...d, art: 'Release ID written' })); changed() }} />
+      )}
+      {repair && (
+        <DecodeRepairDialog paths={repair.paths} mode={repair.mode} onChanged={refreshLibrary}
+          onClose={() => { setRepair(null); changed() }} />
       )}
       {retag && (
         <LibraryReleaseDialog paths={[retag]} artist={artist} album={albumName}

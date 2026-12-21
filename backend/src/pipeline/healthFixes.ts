@@ -12,7 +12,9 @@ import { TAG_FORMATS } from './integrityChecks.js'
 //   release gives (MUSICBRAINZ_TAGS).
 // - manual: tags MusicBrainz does not reliably give: typed in.
 // - file: integrity hits. No tag fixes them: re-check the file, and per
-//   check its spectrogram or a review of the match.
+//   check its spectrogram or a review of the match. Decode errors carry
+//   advice per file (decodeErrors.ts); FLAC files can be repaired where the
+//   audio is intact, or salvaged (opt-in, loses audio) where it is not.
 // - duplicates: copies of a track within an album. The copies side by side;
 //   the user picks the one to keep, and the others are moved to the holding
 //   folder (or deleted) once the user confirms the list. Never automatic.
@@ -50,6 +52,8 @@ export type FixAction =
   | 'retag_surplus' // per file: the release picker for that track
   | 'split_releases' // a folder that mixes releases: one folder per release, previewed and confirmed
   | 'convert_tag_formats' // move the values to the preferred tag formats, previewed and confirmed
+  | 'repair_file' // per file (FLAC): a lossless repair of what is around the audio, previewed and confirmed (decodeRepair.ts)
+  | 'salvage_file' // per file (FLAC): keep the intact audio, losing the damaged part; opt-in, previewed and confirmed
 
 /**
  * The tags a MusicBrainz release fills: what the release picker writes
@@ -89,7 +93,11 @@ export function issueFix(issue: { kind: IssueKind; key: string }): FixId {
   }
 }
 
+// Repair and salvage are offered per file, where its advice says they apply (decodeErrors.ts)
 const FILE_ACTIONS: Record<string, FixAction[]> = {
+  decode: ['recheck', 'repair_file', 'salvage_file'],
+  flac_md5: ['recheck', 'repair_file'],
+  length_mismatch: ['recheck', 'salvage_file'],
   fake_lossless: ['recheck', 'spectrogram'],
   acoustid_recording: ['recheck', 'review_match'],
 }
@@ -113,11 +121,11 @@ export function issueActions(issue: { kind: IssueKind; key: string }): FixAction
 
 const INTEGRITY_HINTS: Record<string, string> = {
   track_length: 'The file may be damaged or cut short: re-check it, then replace or re-rip it.',
-  decode: 'The file is damaged: replace or re-rip it.',
+  decode: 'The file did not decode cleanly: see each file for the cause and what to do.',
   length_mismatch: 'The file is probably cut short: replace or re-rip it.',
   m4a_structure: 'The file is damaged or cut short: replace or re-rip it.',
   mp3_crc: 'Listen to it. If it was not run through mp3gain or a similar tool, replace it.',
-  flac_md5: 'Re-encode with flac to add an MD5 (flac -f --keep-foreign-metadata), or re-rip.',
+  flac_md5: 'Repair stores the MD5, worked out from the audio; nothing else changes.',
   silent: 'Listen to it: a silent track may be intended (a hidden track), or a failed rip.',
   fake_24bit: 'The file holds 16-bit audio: a 16-bit copy loses nothing.',
   fake_lossless: 'Show its spectrogram. If the cutoff is there, look for a true lossless source.',

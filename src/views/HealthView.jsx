@@ -26,6 +26,8 @@ import {
 import IgnoreIssue, { ignoredNote } from '../components/IgnoreIssue.jsx'
 import { ignoredTagCount } from './healthPolicy.js'
 import { useReveal } from '../lib/reveal.js'
+import CauseGroups from '../components/DecodeAdvice.jsx'
+import { adviceGroups } from '../components/decodeRepair.js'
 
 // One place for library health: the headline, the albums with issues (and
 // one album's detail), the library-wide tools, and a link to the event log.
@@ -144,11 +146,14 @@ function FileHits({ paths, labelOf }) {
     return () => { live = false }
   }, [paths])
   if (!hits || hits.length === 0) return null
+  // Decode errors by cause (repairs are in the Fix dialog); the other hits one by one
+  const other = adviceGroups(hits).other
   return (
     <section>
       <h3 className="label" style={{ margin: '0 0 8px' }}>Files</h3>
-      <ul style={{ listStyle: 'none', margin: 0, padding: 0, border: '1.5px solid var(--line)' }}>
-        {hits.map(h => (
+      <CauseGroups hits={hits} />
+      {other.length > 0 && <ul style={{ listStyle: 'none', margin: 0, padding: 0, border: '1.5px solid var(--line)' }}>
+        {other.map(h => (
           <li key={`${h.path}\u0000${h.key}`} style={{ padding: '10px 12px', borderBottom: '1px solid var(--line-soft)', fontSize: 13, display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
               <span className="mono" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{fileName(h.path)}</span>
@@ -169,7 +174,7 @@ function FileHits({ paths, labelOf }) {
             )}
           </li>
         ))}
-      </ul>
+      </ul>}
     </section>
   )
 }
