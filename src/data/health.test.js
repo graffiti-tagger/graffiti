@@ -4,7 +4,7 @@ import {
   healthPercent, fetchAlbumsWithIssues, fetchHealthSummary, fetchAlbumIssues, fetchTrackHits, spectrogramUrl,
   issueLabel, issueTotals, albumsWithIssue, mapLimit,
   albumsWorstFirst, albumsByIssue, loadGroupBy, saveGroupBy, healthLinkState,
-  albumsWithIssues, ignoreIssue, unignoreIssue, loadShowIgnored, saveShowIgnored,
+  albumsWithIssues, ignoreIssue, unignoreIssue, keepIgnoringByDefault, loadShowIgnored, saveShowIgnored,
 } from './health.js'
 
 // A getJSON stand-in answering from a map of URL -> body
@@ -192,10 +192,12 @@ test('ignore and un-ignore ask the server for the issue on these tracks', async 
   const send = async (url, method, body) => { calls.push([url, method, body]); return { ignored: 1 } }
   await ignoreIssue(send, ['/a'], 'genre', '  Live set ')
   await ignoreIssue(send, ['/a'], 'genre', '')
+  await ignoreIssue(send, ['/a'], 'surplus_tracks', 'Box set', { always: true })
   await unignoreIssue(send, ['/a'], 'genre')
   assert.deepEqual(calls, [
     ['/api/library/health-ignores', 'POST', { paths: ['/a'], key: 'genre', reason: 'Live set' }],
     ['/api/library/health-ignores', 'POST', { paths: ['/a'], key: 'genre', reason: null }],
+    ['/api/library/health-ignores', 'POST', { paths: ['/a'], key: 'surplus_tracks', reason: 'Box set', always: true }],
     ['/api/library/health-ignores/remove', 'POST', { paths: ['/a'], key: 'genre' }],
   ])
 })
@@ -208,4 +210,13 @@ test('show ignored is remembered; off by default', () => {
   assert.equal(loadShowIgnored(storage), true)
   saveShowIgnored(storage, false)
   assert.equal(loadShowIgnored(storage), false)
+})
+
+test('keep ignoring is ticked by default for surplus and missing tracks only', () => {
+  assert.equal(keepIgnoringByDefault({ key: 'surplus_tracks', album: true }), true)
+  assert.equal(keepIgnoringByDefault({ key: 'missing_tracks', album: true }), true)
+  // A new copy or a changed gain is new information: it should show again
+  assert.equal(keepIgnoringByDefault({ key: 'duplicate_tracks', album: true }), false)
+  assert.equal(keepIgnoringByDefault({ key: 'album_gain_differs', album: true }), false)
+  assert.equal(keepIgnoringByDefault({ key: 'genre' }), false)
 })

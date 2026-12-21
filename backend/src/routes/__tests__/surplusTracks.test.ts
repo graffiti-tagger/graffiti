@@ -8,6 +8,9 @@ import { libraryRoutes } from '../library.js'
 import { readConfig, writeConfig } from '../../config.js'
 import { getDb, getTrackByPath, queryTracks, getHealthSummary } from '../../db.js'
 import { healthPolicy } from '../../pipeline/health.js'
+import { driverFor } from '../../drivers/index.js'
+import { rescanFile } from '../../scanner.js'
+import { listIgnores, ANY_INSTANCE } from '../../healthIgnores.js'
 import { setupEnv, routeApp, flacFile, canTagFlac, badRequest } from './routeHelpers.js'
 
 const env = await setupEnv('surplus')
@@ -50,6 +53,7 @@ test('a mixed folder: the surplus file is named, with the mix, and each file\'s 
   const surplus = data.issues.find((i: { key: string }) => i.key === 'surplus_tracks')
   assert.equal(surplus.missing, 1)
   assert.equal(surplus.label, 'Surplus tracks')
+  assert.equal(surplus.album, true, 'an album check, so it can be ignored on the album')
   assert.equal(surplus.detail, '3 files from the 2007 3-track release, 1 from the 2003 5-track release')
   assert.deepEqual(data.fixes.find((g: { fix: string }) => g.fix === 'surplus').actions, ['keep_surplus', 'move_surplus', 'retag_surplus', 'split_releases'])
   const file = data.tracks.find((x: { key: string }) => x.key === 'surplus_tracks')
@@ -72,6 +76,41 @@ test('keep it: the file stays and the album passes; un-ignore brings it back', a
 
   await app.inject(post('/api/library/health-ignores/remove', { paths: [a.old], key: 'surplus_tracks' }))
   assert.equal(getHealthSummary(getDb(), policy).albumsWithIssues, 1)
+})
+
+test('ignore always: the album passes whatever surplus files come, and keeps the ignore when renamed', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const app = await routeApp(libraryRoutes)
+  const a = await mixed()
+  const res = await app.inject(post('/api/library/health-ignores', { paths: a.all, key: 'surplus_tracks', reason: 'Split from a box set', always: true }))
+  assert.equal(res.statusCode, 200, res.body)
+  assert.deepEqual(res.json(), { ignored: 1 })
+  assert.deepEqual(listIgnores(getDb()).map(r => [r.scope, r.fingerprint]), [['album', ANY_INSTANCE]])
+  const summary = async () => (await app.inject({ url: '/api/library/health-summary' })).json().albumsWithIssues
+  assert.equal(await summary(), 0)
+
+  // Another file of the old release joins the folder; then a rescan of all
+  const more = await flacFile(join(dir(), '04 Song 4 (2003).flac'), { ...tags(4, 5, 'rel-2003', '2003'), title: 'Song 4 (demo)' })
+  for (const p of [...a.all, more]) await rescanFile(p, driverFor(p))
+  assert.equal(await summary(), 0)
+  const shown = await issuesOf(app, [...a.all, more], true)
+  assert.deepEqual(shown.issues.filter((i: { key: string }) => i.key === 'surplus_tracks'), [])
+  assert.deepEqual(shown.ignored.map((i: { key: string; reasons: string[] }) => [i.key, i.reasons]), [['surplus_tracks', ['Split from a box set']]])
+  assert.equal(shown.ignored[0].album, true)
+
+  // A write renames the album: the ignore goes with it
+  for (const p of [...a.all, more]) {
+    await driverFor(p).writeTags(p, { album: 'Watching (Box Set Disc 1)' })
+    await rescanFile(p, driverFor(p))
+  }
+  assert.equal(getTrackByPath(getDb(), more)!.album, 'Watching (Box Set Disc 1)')
+  assert.deepEqual(listIgnores(getDb()).map(r => r.target), ['Morning Glory\u0000Watching (Box Set Disc 1)'])
+  assert.equal(await summary(), 0)
+
+  // Un-ignore: it counts again
+  const removed = await app.inject(post('/api/library/health-ignores/remove', { paths: a.all, key: 'surplus_tracks' }))
+  assert.deepEqual(removed.json(), { removed: 1 })
+  assert.equal(await summary(), 1)
 })
 
 test('move out: only once confirmed, to the holding folder; the index and Health follow', async t => {

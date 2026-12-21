@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { totalDuration, relativePath, albumFormats, plural, tagText, changeSummary, albumIssueText } from './format.js'
+import { totalDuration, relativePath, albumFormats, plural, tagText, changeSummary, albumIssueText, albumIssueChips } from './format.js'
 
 test('totalDuration adds up m:ss and h:mm:ss lengths', () => {
   assert.equal(totalDuration([{ dur: '3:41' }, { dur: '4:05' }, { dur: '3:28' }]), '11:14')
@@ -72,5 +72,24 @@ describe('albumIssueText', () => {
       text: '3 issues',
       title: 'Cover art missing; Album gain differs within album; Genre missing',
     })
+  })
+})
+
+describe('albumIssueChips', () => {
+  const name = key => ({ genre: 'Genre' })[key] ?? key
+  const surplus = { key: 'surplus_tracks', kind: 'surplus_tracks', label: 'Surplus tracks', album: true }
+  const genre = { key: 'genre', kind: 'missing_tag' }
+  const missing = { key: 'missing_tracks', kind: 'missing_tracks', label: 'Missing tracks', severity: 'info', album: true }
+
+  test('one chip per issue that counts, then the ignored ones, muted', () => {
+    const chips = albumIssueChips([genre, surplus, { ...surplus, ignored: true }, { ...missing, ignored: true }], name)
+    assert.deepEqual(chips.map(c => [c.name, c.ignored]), [['Genre missing', false], ['Surplus tracks', false], ['Surplus tracks', true], ['Missing tracks', true]])
+  })
+  test('information hits come after the scored issues, marked so, and can be ignored too', () => {
+    const chips = albumIssueChips([missing, surplus], name)
+    assert.deepEqual(chips.map(c => [c.name, c.info]), [['Surplus tracks', false], ['Missing tracks', true]])
+  })
+  test('nothing before the issues load', () => {
+    assert.deepEqual(albumIssueChips(null, name), [])
   })
 })

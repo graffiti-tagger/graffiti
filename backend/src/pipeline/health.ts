@@ -249,8 +249,13 @@ export const NO_IGNORES: HealthIgnores = { tracks: new Map(), albums: new Map() 
 /** The fingerprint of an issue: its own, else what is wrong (detail), else none. */
 export const issueFingerprint = (issue: HealthIssue): string => issue.fingerprint ?? issue.detail ?? ''
 
-const isIgnored = (issue: HealthIssue, ignored?: IgnoredIssues): boolean =>
-  ignored !== undefined && ignored.get(issue.key) === issueFingerprint(issue)
+/** The fingerprint of an ignore that holds whatever the issue's facts (an album check on the whole album). */
+export const ANY_INSTANCE = '*'
+
+const isIgnored = (issue: HealthIssue, ignored?: IgnoredIssues): boolean => {
+  const f = ignored?.get(issue.key)
+  return f !== undefined && (f === ANY_INSTANCE || f === issueFingerprint(issue))
+}
 
 /** Splits issues into those that count and those ignored. */
 function splitIgnored(all: HealthIssue[], ignored?: IgnoredIssues): { issues: HealthIssue[]; ignored: HealthIssue[] } {

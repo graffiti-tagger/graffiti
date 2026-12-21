@@ -54,10 +54,22 @@ export async function fetchAlbumIssues(sendJSON, paths, { showIgnored = false } 
   return showIgnored ? [...data.issues, ...(data.ignored ?? []).map(i => ({ ...i, ignored: true }))] : data.issues
 }
 
-/** Ignores an issue where it occurs on these tracks (an album check: on their album). reason is optional. */
-export function ignoreIssue(sendJSON, paths, key, reason) {
-  return sendJSON('/api/library/health-ignores', 'POST', { paths, key, reason: reason?.trim() || null })
+/**
+ * Ignores an issue where it occurs on these tracks (an album check: on their
+ * album). reason is optional. always: an album check stays ignored on the
+ * album whatever its facts become (files added, moved or retagged).
+ */
+export function ignoreIssue(sendJSON, paths, key, reason, { always = false } = {}) {
+  return sendJSON('/api/library/health-ignores', 'POST', { paths, key, reason: reason?.trim() || null, ...(always ? { always: true } : {}) })
 }
+
+// Album checks whose facts change with the files the user chose to keep (a
+// box set split into albums): "keep ignoring" starts ticked for these. For
+// the others (a new copy, a changed gain) a change is new information.
+const KEEP_IGNORING = new Set(['surplus_tracks', 'missing_tracks'])
+
+/** Whether the Ignore form's "keep ignoring when files change" starts ticked for this issue. */
+export const keepIgnoringByDefault = issue => !!issue?.album && KEEP_IGNORING.has(issue.key)
 
 /** Un-ignores an issue on these tracks (or their album): it counts again. */
 export function unignoreIssue(sendJSON, paths, key) {

@@ -55,6 +55,20 @@ export function changeSummary(keys, labelOf) {
 export function albumIssueText(issues, nameOf) {
   if (issues === null || issues === undefined) return { text: 'Album has issues', title: undefined }
   if (issues.length === 0) return { text: 'Below full health', title: undefined }
-  const each = issues.map(i => i.kind === 'missing_tag' || i.kind === 'missing_art' ? `${nameOf(i.key)} missing` : i.label ?? i.key)
+  const each = issues.map(i => issueName(i, nameOf))
   return issues.length === 1 ? { text: each[0], title: undefined } : { text: plural(issues.length, 'issue'), title: each.join('; ') }
+}
+
+const issueName = (i, nameOf) => i.kind === 'missing_tag' || i.kind === 'missing_art' ? `${nameOf(i.key)} missing` : i.label ?? i.key
+
+/**
+ * The album page's issue chips, each with its Fix and Ignore: the scored
+ * issues, then information hits, then the ignored ones (muted, with Undo).
+ * Issues as fetchAlbumIssues gives them with showIgnored.
+ */
+export function albumIssueChips(issues, nameOf) {
+  const all = issues ?? []
+  const rank = i => i.ignored ? 2 : i.severity === 'info' ? 1 : 0
+  return [...all].sort((a, b) => rank(a) - rank(b))
+    .map(i => ({ issue: i, name: issueName(i, nameOf), ignored: !!i.ignored, info: !i.ignored && i.severity === 'info' }))
 }
