@@ -3,13 +3,13 @@ import { sendJSON, errorMessage } from '../lib/api.js'
 import { jobClient } from '../lib/jobClient.js'
 import { JobBar } from './JobProgress.jsx'
 import { toast } from './Toast.jsx'
-import { conflicts, confirmText, convertTagFormats, fileName, fileSteps, lossFiles, previewTagFormats, resultSummary, willConvert } from './tagFormats.js'
+import { alwaysSkipped, conflicts, confirmText, convertTagFormats, fileName, fileSteps, lossFiles, previewTagFormats, resultSummary, willConvert } from './tagFormats.js'
 
 const shown = v => (Array.isArray(v) ? v.join('; ') : String(v ?? ''))
 
 // One file of the preview: its reasons, the steps, and the conflicts with the value each side holds
 function FilePreview({ file, conflict, allowLoss }) {
-  const skipped = (!!file.notMoved?.length && !allowLoss) || (!!file.skipped && !file.notMoved?.length)
+  const skipped = alwaysSkipped(file) || (!!file.notMoved?.length && !allowLoss)
   const clashes = skipped ? [] : conflicts(file)
   return (
     <li style={{ borderBottom: '1px solid var(--line-soft)', padding: '8px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -89,7 +89,7 @@ export default function TagFormatsDialog({ paths, onClose, onDone }) {
   const ready = files.filter(f => !f.problem)
   const converting = willConvert(files, allowLoss)
   const losing = lossFiles(files)
-  const blocked = files.filter(f => !f.problem && f.skipped && !f.notMoved?.length).length
+  const blocked = files.filter(f => !f.problem && alwaysSkipped(f)).length
   const anyConflict = ready.some(f => conflicts(f).length > 0)
   const running = !!job && !result
 

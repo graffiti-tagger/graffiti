@@ -51,6 +51,8 @@ const FLAC = {
 }
 const READ_ONLY = { ...FLAC, path: '/m/A/03.flac', skipped: 'Skipped: the file is read-only' }
 const SKIPPED = { ...FLAC, path: '/m/A/02.flac', notMoved: ['PRIV (ID3v2.3)', 'GEOB (ID3v2.3)'], skipped: "Skipped: has data that can't be moved" }
+// Read-only and with data that can't be moved: skipped whatever the run accepts, so it loses nothing
+const READ_ONLY_LOSS = { ...SKIPPED, path: '/m/A/04.flac', skipped: 'Skipped: the file is read-only' }
 
 test('a file plan reads as steps', () => {
   assert.deepEqual(fileSteps(FLAC), [
@@ -86,8 +88,9 @@ test('conflicts are the fields both formats hold with different values', () => {
 })
 
 test('which files a run converts, and which lose data', () => {
-  const files = [FLAC, SKIPPED, READ_ONLY, { ...FLAC, path: '/m/x.flac', problem: 'bad' }]
+  const files = [FLAC, SKIPPED, READ_ONLY, READ_ONLY_LOSS, { ...FLAC, path: '/m/x.flac', problem: 'bad' }]
   assert.deepEqual(willConvert(files, false).map(f => f.path), [FLAC.path])
+  assert.deepEqual(fileSteps(READ_ONLY_LOSS, true), ['Skipped: the file is read-only'])
   assert.deepEqual(willConvert(files, true).map(f => f.path), [FLAC.path, SKIPPED.path])
   assert.deepEqual(lossFiles(files).map(f => f.path), [SKIPPED.path])
 })

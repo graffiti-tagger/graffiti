@@ -596,7 +596,7 @@ test('MP3, ID3v1 kept: an edit of other fields leaves the ID3v1 bytes as they ar
   })
 })
 
-test('MP3 conversion with ID3v1 kept: every ID3v1 change and conflict is listed', async t => {
+test('MP3 conversion with ID3v1 kept: every ID3v1 change and conflict is listed; a value of its own it would lose skips the file', async t => {
   const why = await missingTools(); if (why) return t.skip(why)
   await withDir('v1list', async dir => {
     const f = join(dir, 'a.mp3')
@@ -606,7 +606,13 @@ test('MP3 conversion with ID3v1 kept: every ID3v1 change and conflict is listed'
     const plan = await planTagFormats(f, c)
     assert.deepEqual(plan.fields.map(x => [x.key, x.from, x.action]), [['artist', 'ID3v1', 'keep']])
     assert.ok(plan.lossy.includes('ID3v1 artist "Totally Different" becomes "Artist A"'), plan.lossy.join('\n'))
+    // Rebuilding ID3v1 from ID3v2 would destroy "Totally Different": data that can't be moved
+    assert.deepEqual(plan.notMoved, ['artist "Totally Different" (ID3v1: the main tag holds "Artist A")'])
+    assert.equal(plan.skipped, SKIPPED)
+    const before = await readFile(f)
     await convertTagFormats(f, await expectedOf(f), c)
+    assert.ok((await readFile(f)).equals(before))
+    await convertTagFormats(f, await expectedOf(f), { ...c, allowLoss: true })
     assert.equal((await v1Of(f)).artist, 'Artist A')
   })
 })
@@ -712,5 +718,77 @@ test('ID3v2.4 to 2.3: a COMM with several values keeps the first; the others are
     await writeFile(f, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Ελληνικά']), comm]), await readFile(await makeMp3(dir, 'p.mp3'))]))
     const plan = await planTagFormats(f, ctx(f, { mp3: { id3v2: 3 } }))
     assert.ok(plan.lossy.includes('COMM: 2 values, ID3v2.3 holds one; dropped: "second"'), plan.lossy.join('\n'))
+  })
+})
+
+// --- Third review ---
+
+test('MP3, ID3v1.0 with a 30-byte comment: writing the track never cuts the comment; what ID3v1 can\'t hold is a warning', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('v10', async dir => {
+    const COMMENT = 'Ripped by someone, cd1 track!!'
+    const plain = await readFile(await makeMp3(dir, 'p.mp3'))
+    const v10 = () => { const b = buildId3v1({ title: 'Song', artist: 'Artist' }).bytes; b.fill(0, 97, 127); b.write(COMMENT, 97, 30, 'latin1'); return b }
+    const cases: Array<[Id3Frame[], Record<string, string>]> = [
+      [[textFrame(4, 'TIT2', ['Song'])], { tracknumber: '5' }],
+      [[textFrame(4, 'TIT2', ['Song'])], { tracknumber: '300' }],
+      [[textFrame(4, 'TIT2', ['Song']), textFrame(4, 'TRCK', ['5'])], { tracknumber: '' }],
+    ]
+    for (const [i, [frames, write]] of cases.entries()) {
+      const f = join(dir, `${i}.mp3`)
+      await writeFile(f, Buffer.concat([id3Tag(4, frames), plain, v10()]))
+      setTagFormats({ mp3: { id3v1: 'keep' } })
+      let notes: unknown
+      try { notes = await drivers.writeTags(f, write) } finally { setTagFormats(undefined) }
+      assert.equal((await v1Of(f)).comment, COMMENT, JSON.stringify(write))
+      assert.equal((await drivers.readTags(f)).tracknumber, write.tracknumber || undefined)
+      if (write.tracknumber) assert.deepEqual(notes, { warnings: [`ID3v1 can't hold tracknumber "${write.tracknumber}"`] })
+    }
+    // The tag writer passes the warning on
+    const { updateTags } = await import('../../tagWriter.js')
+    const g = join(dir, 'g.mp3')
+    await writeFile(g, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Song'])]), plain, v10()]))
+    setTagFormats({ mp3: { id3v1: 'keep' } })
+    try {
+      const r = await updateTags(g, { tracknumber: '7' }, { source: 'tags', reason: 'Tags written', driver: drivers.for(g) })
+      assert.deepEqual(r.warnings, ['ID3v1 can\'t hold tracknumber "7"'])
+    } finally { setTagFormats(undefined) }
+  })
+})
+
+test('ID3v1: the extra values of a field, a track number it can\'t hold, and genres given by number', async () => {
+  const { patchId3v1 } = await import('../../drivers/tagBlocks.js')
+  const base = buildId3v1({ title: 'Old title', artist: 'Old artist', tracknumber: '7', genre: 'Jazz' }).bytes
+  assert.deepEqual(patchId3v1(base, { artist: ['A', 'B'] }, ['artist']).losses, [{ key: 'artist', value: 'A; B', stored: 'A' }])
+  for (const track of ['0', 'A1', '300']) {
+    const r = patchId3v1(base, { tracknumber: track }, ['tracknumber'])
+    assert.deepEqual(r.losses, [{ key: 'tracknumber', value: track, stored: '' }], track)
+  }
+  assert.deepEqual(patchId3v1(base, { tracknumber: '3/12' }, ['tracknumber']).losses, [])
+  for (const genre of ['(17)', '17']) {
+    const r = buildId3v1({ genre })
+    assert.equal(r.bytes[127], 17, genre)
+    assert.deepEqual(r.losses, [])
+  }
+})
+
+test('FLAC: a partly unreadable ID3 tag is moved not at all; the plan names everything that goes with it', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('partial', async dir => {
+    const base = await makeFlac(dir, 'b.flac')
+    const red = await png(dir, 'red')
+    const good = id3Tag(3, [textFrame(3, 'TIT2', ['Only here']), textFrame(3, 'TPE1', ['Artist only here']), apic(3, '', red)])
+    // The same tag, with junk where the padding would be
+    const body = Buffer.concat([good.subarray(10), Buffer.from('junk junk junk junk junk junk junk junk ', 'latin1')])
+    const hdr = Buffer.from(good.subarray(0, 10)); const n = body.length
+    hdr[6] = (n >> 21) & 0x7f; hdr[7] = (n >> 14) & 0x7f; hdr[8] = (n >> 7) & 0x7f; hdr[9] = n & 0x7f
+    const f = join(dir, 'a.flac')
+    await writeFile(f, Buffer.concat([hdr, body, await readFile(base)]))
+    const plan = await planTagFormats(f, ctx(f, {}, { allowLoss: true }))
+    assert.deepEqual(plan.fields, [])
+    assert.deepEqual(plan.pictures, [])
+    assert.equal(plan.notMoved.length, 1)
+    assert.match(plan.notMoved[0], /^the whole ID3v2\.3 tag \(TIT2, TPE1, APIC\): part of it can't be read/)
+    assert.equal((await planTagFormats(f, ctx(f))).skipped, SKIPPED)
   })
 })

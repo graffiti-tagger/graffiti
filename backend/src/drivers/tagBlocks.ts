@@ -318,6 +318,10 @@ export function readId3v1(b: Buffer): TagMap {
 /** A field ID3v1 can't hold as it is: cut to 30 bytes, or with characters Latin-1 lacks. */
 export interface Id3v1Loss { key: string; value: string; stored: string }
 
+/** A loss in words: "ID3v1 holds title as "…"", or "ID3v1 can't hold tracknumber "A1"". */
+export const id3v1LossText = (l: Id3v1Loss) =>
+  l.stored ? `ID3v1 holds ${l.key} "${l.value}" as "${l.stored}"` : `ID3v1 can't hold ${l.key} "${l.value}"`
+
 const first = (v: TagMap[string] | undefined) => (Array.isArray(v) ? v[0] : v) ?? ''
 const latin1 = (s: string) => s.replace(/[^\x00-\xff]/g, '?')
 
@@ -331,6 +335,11 @@ export function buildId3v1(tags: TagMap): { bytes: Buffer; losses: Id3v1Loss[] }
     b.write(stored, at, len, 'latin1')
     if (stored !== value) losses.push({ key, value, stored })
   }
+  // A field with several values: ID3v1 holds the first
+  for (const key of ['title', 'artist', 'album', 'date', 'comment', 'tracknumber', 'genre']) {
+    const v = tags[key]
+    if (Array.isArray(v) && v.length > 1) losses.push({ key, value: v.join('; '), stored: v[0] })
+  }
   put('title', first(tags.title), 3, 30)
   put('artist', first(tags.artist), 33, 30)
   put('album', first(tags.album), 63, 30)
@@ -338,10 +347,15 @@ export function buildId3v1(tags: TagMap): { bytes: Buffer; losses: Id3v1Loss[] }
   b.write(year, 93, 4, 'latin1')
   if (first(tags.date) && first(tags.date) !== year) losses.push({ key: 'date', value: first(tags.date), stored: year })
   put('comment', first(tags.comment), 97, 28)
-  const track = Number(first(tags.tracknumber).split('/')[0])
+  const trackText = first(tags.tracknumber).split('/')[0].trim()
+  const track = /^\d+$/.test(trackText) ? Number(trackText) : NaN
   if (Number.isInteger(track) && track > 0 && track < 256) b[126] = track
+  else if (trackText) losses.push({ key: 'tracknumber', value: first(tags.tracknumber), stored: '' })
   const genre = first(tags.genre)
-  const idx = ID3V1_GENRES.findIndex(g => g.toLowerCase() === genre.toLowerCase())
+  // A genre given by its ID3v1 number, as ID3v2 allows: "(17)" or "17"
+  const ref = genre.trim().match(/^\((\d+)\)$|^(\d+)$/)
+  const refIdx = ref ? Number(ref[1] ?? ref[2]) : -1
+  const idx = refIdx >= 0 && refIdx < ID3V1_GENRES.length ? refIdx : ID3V1_GENRES.findIndex(g => g.toLowerCase() === genre.toLowerCase())
   b[127] = idx >= 0 ? idx : 255
   if (genre && idx < 0) losses.push({ key: 'genre', value: genre, stored: '' })
   return { bytes: b, losses }
@@ -371,12 +385,15 @@ export function patchId3v1(old: Buffer, tags: TagMap, keys: Iterable<string>): {
     if (!v11) { b[125] = 0; b[126] = 0 }
   }
   if (wanted.has('tracknumber')) {
-    if (!v11 && !wanted.has('comment') && (b[125] !== 0 || b[126] !== 0) && fresh.bytes[126] !== 0) {
-      const comment = v1Text(b, 97, 30)
-      losses.push({ key: 'comment', value: comment, stored: v1Text(b, 97, 28) })
+    // The track number goes in the last two comment bytes (ID3v1.1). In an
+    // ID3v1.0 tag whose comment uses them, it would cut the comment: the
+    // track is then left to ID3v2, and said so
+    if (v11 || wanted.has('comment') || (b[125] === 0 && b[126] === 0)) {
+      b[125] = 0
+      b[126] = fresh.bytes[126]
+    } else if ((fresh.bytes[126] !== 0 || first(tags.tracknumber)) && !losses.some(l => l.key === 'tracknumber')) {
+      losses.push({ key: 'tracknumber', value: first(tags.tracknumber), stored: '' })
     }
-    b[125] = 0
-    b[126] = fresh.bytes[126]
   }
   return { bytes: b, losses }
 }

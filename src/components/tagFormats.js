@@ -97,8 +97,11 @@ export const fileName = p => p.split('/').pop() ?? p
 /** Fields both tags hold with different values: the conflict setting decides them. */
 export const conflicts = file => (file.fields ?? []).filter(f => f.current && shown(f.current) !== shown(f.value))
 
-/** Files skipped whatever the run accepts (read-only, hard links): skipped with nothing it could lose. */
-const alwaysSkipped = f => !!f.skipped && !f.notMoved?.length
+/** The skip that accepting the loss lifts, as the backend words it (SKIPPED in convertTagFormats.ts). */
+const LOSS_SKIP = "Skipped: has data that can't be moved"
+
+/** Files skipped whatever the run accepts (read-only, hard links, an end that can't be read): any other skip. */
+export const alwaysSkipped = f => !!f.skipped && f.skipped !== LOSS_SKIP
 
 /** Files with data that can't be moved: skipped, unless the run accepts losing it. */
 export const lossFiles = files => files.filter(f => !f.problem && !alwaysSkipped(f) && f.notMoved?.length)

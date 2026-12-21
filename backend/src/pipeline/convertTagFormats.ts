@@ -271,7 +271,11 @@ async function readSource(filePath: string, block: TagBlock, keys: KeyTables): P
   }
   let tag = parseId3(bytes)
   const notMoved: string[] = []
-  if (tag.problem) return { name, rank: RANK.id3v2, tags: {}, pictures: [], notMoved: [`part of the tag (${tag.problem})`] }
+  if (tag.problem) {
+    // Nothing of a tag that can't be read in full is moved: it all goes with it
+    const ids = [...new Set(tag.frames.map(f => f.id))]
+    return { name, rank: RANK.id3v2, tags: {}, pictures: [], notMoved: [`the whole ${name} tag${ids.length ? ` (${ids.join(', ')})` : ''}: part of it can't be read (${tag.problem})`] }
+  }
   const unreadable = tag.frames.filter(f => f.body === null)
   notMoved.push(...unreadable.map(f => f.id))
   tag = { ...tag, frames: tag.frames.filter(f => f.body !== null) }
@@ -530,10 +534,11 @@ async function build(real: string, shown: string, ctx: ConvertContext): Promise<
       const prev = taken.get(key)
       if (prev) {
         // Two blocks disagree: the fuller one's value is taken. The other is
-        // listed and, as no tag keeps it, counts as data that can't be moved
+        // listed and, as no tag keeps it (a kept ID3v1 tag is rebuilt with
+        // the value taken), counts as data that can't be moved
         if (sameValues(vals, prev) || (src.rank === RANK.id3v1 && cutDown(key, vals, prev))) continue
         plan.fields.push({ key, value: vals, from: src.name, current: prev, action: 'keep' })
-        if (!src.addOnly) plan.notMoved.push(`${key} "${vals.join('; ')}" (${src.name}: another tag being removed holds "${prev.join('; ')}")`)
+        plan.notMoved.push(`${key} "${vals.join('; ')}" (${src.name}: ${src.addOnly ? 'the tag it goes to' : 'another tag being removed'} holds "${prev.join('; ')}")`)
         continue
       }
       taken.set(key, vals)
@@ -541,9 +546,12 @@ async function build(real: string, shown: string, ctx: ConvertContext): Promise<
       if (!current.length) { plan.fields.push({ key, value: vals, from: src.name, action: 'add' }); write[key] = value; continue }
       if (sameValues(vals, current)) continue
       if (src.rank === RANK.id3v1) {
-        // ID3v1 never wins
+        // ID3v1 never wins. A value of its own (not a cut-down copy) goes
+        // with it, whether the tag is removed or rebuilt from ID3v2: it
+        // counts as data that can't be moved
         if (cutDown(key, vals, current)) continue
         plan.fields.push({ key, value: vals, from: src.name, current, action: 'keep' })
+        plan.notMoved.push(`${key} "${vals.join('; ')}" (${src.name}: the main tag holds "${current.join('; ')}")`)
         continue
       }
       const action = ctx.prefs.conflict === 'other' ? 'replace' : 'keep'
