@@ -51,13 +51,11 @@ async function start() {
 
   startAcoustIDQueueChecks()
 
-  // Work files a crash left in the library (workFile.ts): older than an hour, in the background
-  if (config.libraryPath) {
-    removeStaleWorkFiles(config.libraryPath, 3600_000).then(
-      removed => { if (removed.length) log.info('system', `Removed ${removed.length} work file(s) left by an earlier crash`, { details: { files: removed } }) },
-      err => log.warn('system', `Could not look for stale work files: ${(err as Error).message}`),
-    )
-  }
+  // Work files a crash left behind (tag writes, the tag format fix): an
+  // hour old is past any write still running. In the background.
+  void removeStaleWorkFiles([config.libraryPath, config.inboxPath].filter((p): p is string => !!p), 3600_000)
+    .then(removed => { if (removed.length) log.info('system', `Removed ${removed.length} work file${removed.length === 1 ? '' : 's'} left by an interrupted write`, { details: { files: removed } }) })
+    .catch(err => log.warn('system', `Could not look for leftover work files: ${(err as Error).message}`))
 
   startInboxWatcher(
     readConfig,

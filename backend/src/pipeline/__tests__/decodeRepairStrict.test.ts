@@ -2,13 +2,13 @@
 // clever. Each case is a file built to make a repair lose data. The repair
 // must either refuse it or keep every tag, comment and picture; most of
 // these must be refused outright.
-import { test } from 'node:test'
+import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import fsp, { chmod, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { planRepair, repairFile, type RepairPlan } from '../decodeRepair.js'
+import { copyToHolding, planRepair, repairFile, type RepairPlan } from '../decodeRepair.js'
 import { BINS, execFileP } from '../../__tests__/helpers.js'
 import { blockOffsets, damagedFlacFixtures, damagedFlacProblem, type DamagedFlac } from '../../__tests__/damagedFlac.js'
 
@@ -212,4 +212,105 @@ exec "${BINS.ffmpeg}" "$@"
   await assert.rejects(repairFile(lib.file, 'lossless', { bins: { ...bins, ffmpeg: wrapper }, expect: { size: plan.size, mtime: plan.mtime, token: plan.token! }, keep: { root: lib.root, holding: lib.holding } }), /changed/)
   const out = await readFile(lib.file)
   assert.equal(out.toString('latin1', out.length - 125, out.length - 116), 'New Title')
+})
+
+// --- The third review: lossless keeps every block but SEEKTABLE and PADDING byte for byte --------
+
+const vcBody = (cs: string[], count = cs.length, vendor = 'reference libFLAC 1.4.3 20230623') => {
+  const out: Buffer[] = []
+  const f = (s: string) => { const b = Buffer.from(s); const n = Buffer.alloc(4); n.writeUInt32LE(b.length); out.push(n, b) }
+  f(vendor); const c = Buffer.alloc(4); c.writeUInt32LE(count); out.push(c); cs.forEach(f)
+  return Buffer.concat(out)
+}
+const realTags = ['TITLE=Keep Me', 'ARTIST=Real Artist', 'ALBUM=Real Album', 'MUSICBRAINZ_TRACKID=0b5e4b1a-1234']
+const riff = Buffer.concat([Buffer.from('riff'), Buffer.from('LIST\x10\x00\x00\x00INFOICMT\x04\x00\x00\x00hi!\x00', 'latin1')])
+
+/** Refused, or every one of these bodies is in the output byte for byte. */
+function keptOrRefused(r: Awaited<ReturnType<typeof attempt>>, label: string, bodies: Buffer[]) {
+  if (!r.out) return
+  for (const b of bodies) assert.ok(r.out.includes(b), `${label}: a block was not kept byte for byte (${r.plan.changes.join(' | ')} / dropped: ${r.plan.dropped.join(' | ')})`)
+}
+
+test('a block whose type byte is flipped is never dropped as a damaged block of the other type', async t => {
+  const f = await setup(t); if (!f) return
+  const good = await readFile(f.good)
+  const { body, hdr, build } = parts(good)
+  const st = body(3), vc = body(4), pic = body(6), pad = Buffer.alloc(200)
+  const zeros = Buffer.alloc(64)
+  const noMd5 = Buffer.from(body(0)); noMd5.fill(0, 18, 34)
+  const cases: Array<[string, Buffer, Buffer[]]> = [
+    ['comments read as a PICTURE, zeros after the audio', Buffer.concat([build([hdr(3, st.length), st, hdr(6, vc.length), vc, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad]), zeros]), [vc, pic]],
+    ['an APPLICATION block read as a PICTURE, zeros after the audio', Buffer.concat([build([hdr(3, st.length), st, hdr(6, riff.length), riff, hdr(4, vc.length), vc, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad]), zeros]), [riff, vc, pic]],
+    ['comments read as a PICTURE, no MD5', build([hdr(3, st.length), st, hdr(6, vc.length), vc, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad], noMd5), [vc, pic]],
+    ['comments read as a CUESHEET, zeros after the audio', Buffer.concat([build([hdr(3, st.length), st, hdr(5, vc.length), vc, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad]), zeros]), [vc, pic]],
+  ]
+  for (const [label, data, bodies] of cases) keptOrRefused(await attempt(data), label, bodies)
+})
+
+test('lossless never rebuilds a comment block: one that does not parse exactly is refused', async t => {
+  const f = await setup(t); if (!f) return
+  const good = await readFile(f.good)
+  const { body, hdr, build } = parts(good)
+  const st = body(3), pic = body(6), pad = Buffer.alloc(200)
+  const flipped = vcBody(realTags)
+  const low = vcBody(realTags, 1)
+  const longComment = vcBody(realTags)
+  let p = 4 + 'reference libFLAC 1.4.3 20230623'.length + 4
+  for (let i = 0; i < 2; i++) p += 4 + longComment.readUInt32LE(p)
+  longComment.writeUInt32LE(5000, p)
+  for (const [label, data] of [
+    ['the comment count says 1 of 4', build([hdr(3, st.length), st, hdr(4, low.length), low, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad])],
+    ['comment 3 runs past the block', build([hdr(3, st.length), st, hdr(4, longComment.length), longComment, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad])],
+  ] as const) {
+    const r = await attempt(data)
+    assert.ok(r.plan.refused || r.refusedAtRepair, `${label}: ${r.plan.changes.join(' | ')}`)
+  }
+  // A flipped type, and an APPLICATION block after a seek table 36 bytes too long
+  keptOrRefused(await attempt(build([hdr(3, st.length), st, hdr(6, flipped.length), flipped, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad])), 'flipped 4 to 6', [flipped, pic])
+  keptOrRefused(await attempt(build([hdr(3, st.length + 36), st, hdr(2, riff.length), riff, hdr(4, flipped.length), flipped, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad])), 'seek table +36', [riff, flipped, pic])
+  keptOrRefused(await attempt(build([hdr(3, st.length), st, hdr(6, riff.length), riff, hdr(4, flipped.length), flipped, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad])), 'APPLICATION flipped to PICTURE', [riff, flipped, pic])
+})
+
+test('a seek table whose length is too long never takes the block after it with it', async t => {
+  const f = await setup(t); if (!f) return
+  const good = await readFile(f.good)
+  const { body, hdr, build } = parts(good)
+  const vc = body(4), pic = body(6), pad = Buffer.alloc(200)
+  const sp = (sample: number) => { const b = Buffer.alloc(18); b.writeUInt32BE(sample, 4); b.writeUInt16BE(4096, 16); return b }
+  const st = Buffer.concat([sp(0), sp(4096)])
+  for (const extra of [18, 36, 9]) {
+    const data = build([hdr(3, st.length + extra), st, hdr(2, riff.length), riff, hdr(4, vc.length), vc, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad])
+    keptOrRefused(await attempt(data), `seek table +${extra}`, [riff, vc, pic])
+  }
+})
+
+test('salvage of a file cut short removes at most one partial frame, named; anything after it is refused', async t => {
+  const f = await setup(t); if (!f) return
+  const good = await readFile(f.good)
+  const cue = Buffer.from('REM GENRE "Rock"\nREM DATE 1999\nPERFORMER "Real Artist"\nTITLE "Real Album"\nFILE "t.flac" WAVE\n  TRACK 01 AUDIO\n    TITLE "Keep Me"\n    INDEX 01 00:00:00\n'.repeat(50))
+  const lib = await library(Buffer.concat([good.subarray(0, good.length - 3000), cue]))
+  const plan = await planRepair(lib.file, 'salvage')
+  assert.ok(plan.refused, `cue-sheet text after the cut: ${plan.changes.join(' | ')}`)
+  // A plain cut: the partial frame is named
+  const cut = await library(good.subarray(0, good.length - 3000))
+  const cutPlan = await planRepair(cut.file, 'salvage')
+  assert.equal(cutPlan.refused, null)
+  assert.ok(cutPlan.changes.some(c => /partial frame/.test(c)), cutPlan.changes.join(' | '))
+})
+
+test('a holding copy that fails part-way is removed', async t => {
+  const f = await setup(t); if (!f) return
+  const lib = await library(await readFile(f.good))
+  const realOpen = fsp.open
+  const open = mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+    const fh = await realOpen(...args)
+    if (args[1] === 'wx') fh.sync = async () => { throw new Error('EIO: i/o error') }
+    return fh
+  })
+  try {
+    await assert.rejects(copyToHolding(await readFile(lib.file), lib.file, lib.root, lib.holding), /EIO/)
+  } finally {
+    open.mock.restore()
+  }
+  assert.deepEqual(await readdir(join(lib.holding, 'Artist', 'Album')), [])
 })
