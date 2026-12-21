@@ -9,6 +9,8 @@ import type { CoreDeps, TagIoDeps } from './types.js'
 import { conflictReply } from './sse.js'
 import { startJob } from '../jobs.js'
 import { object, pathList, pathString } from './schemas.js'
+import { configReadError } from '../config.js'
+import { previewRepairs, runRepairs, type RepairMode } from '../pipeline/decodeRepair.js'
 
 export interface IntegrityRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFile'> {
   startIntegrityRun: typeof startIntegrityRun
@@ -62,6 +64,47 @@ export const integrityRoutes: FastifyPluginAsync<IntegrityRouteDeps> = async (ap
         const result = await recheckTracks(req.body.paths, req.body.checks, config, deps.rescanFile)
         job.progress(n)
         return result
+      })
+      reply.code(202)
+      return { jobId: job.id, job }
+    } catch (err) {
+      return conflictReply(err, reply)
+    }
+  })
+
+  // Repairs of FLAC files the full decode flags (pipeline/decodeRepair.ts).
+  // The preview reads each file and says what would change, what is lost and
+  // why a file is refused; the repair runs only as previewed (each file's
+  // size and mtime), once the user confirmed, as a job.
+  const modeSchema = { type: 'string', enum: ['lossless', 'salvage'] }
+  app.post<{ Body: { paths: string[]; mode: RepairMode } }>('/api/integrity/repair/preview', {
+    schema: { body: object({ paths: pathList, mode: modeSchema }, ['paths', 'mode']) },
+  }, async req => {
+    await deps.guardPaths(req.body.paths)
+    return { files: await previewRepairs(deps.db(), req.body.paths, req.body.mode) }
+  })
+
+  const repairFileItem = object({ path: pathString, size: { type: 'integer', minimum: 0 }, mtime: { type: 'integer', minimum: 0 } }, ['path', 'size', 'mtime'])
+  app.post<{ Body: { files: Array<{ path: string; size: number; mtime: number }>; mode: RepairMode; keepOriginal?: boolean; confirmed: true } }>('/api/integrity/repair', {
+    schema: {
+      body: object({
+        files: { type: 'array', items: repairFileItem, minItems: 1, maxItems: 500 },
+        mode: modeSchema, keepOriginal: { type: 'boolean' }, confirmed: { type: 'boolean', const: true },
+      }, ['files', 'mode', 'confirmed']),
+    },
+  }, async (req, reply) => {
+    const paths = req.body.files.map(f => f.path)
+    await deps.guardPaths(paths)
+    const config = await deps.config()
+    // The holding folder comes from the settings: don't guess it
+    const readError = configReadError(config)
+    if (readError) { reply.code(500); return { error: `Repair refused: settings could not be read (${readError})` } }
+    const n = req.body.files.length
+    const what = req.body.mode === 'salvage' ? 'Salvage' : 'Repair'
+    try {
+      const { job } = startJob({ kind: 'repair', label: `${what} ${n} file${n === 1 ? '' : 's'}`, unit: 'files', paths }, async job => {
+        job.progress(0, n)
+        return runRepairs(req.body, { db: deps.db(), config, rescanFile: deps.rescanFile }, done => job.progress(done), job.signal)
       })
       reply.code(202)
       return { jobId: job.id, job }

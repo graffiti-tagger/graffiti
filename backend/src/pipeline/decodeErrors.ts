@@ -1,0 +1,235 @@
+// What a decode error means, and what to do about it. The full decode
+// (decodeCheck.ts) keeps the decoder's first error line; this maps it, with
+// the MD5 result and the lengths, to a cause in plain words: whether the
+// audio is hurt, and the course of action.
+// - repair: the audio is intact; only the container around it is wrong
+//   (extra bytes before or after the audio, damaged metadata blocks, no MD5).
+//   FLAC files can be repaired without touching the audio (decodeRepair.ts).
+// - replace: audio frames are damaged or missing: replace or re-rip. Where
+//   some audio can be kept (FLAC), a salvage that loses the damaged part is
+//   offered as an option, never by default.
+// - check: not enough to say; listen to it, or re-check.
+// The tools are those of the Docker image: flac -t for FLAC, ffmpeg for all.
+import type { DecodeFacts } from './decodeCheck.js'
+import { currentProbes } from './integrityChecks.js'
+
+export type DecodeCause =
+  | 'extra_data' | 'bad_metadata' | 'md5_unset' | 'md5_mismatch' | 'truncated' | 'corrupt_frames' | 'lost_sync'
+  | 'mp3_junk' | 'mp3_frames' | 'ogg_crc' | 'm4a_index' | 'aac_frames' | 'no_audio' | 'tool_failed' | 'unknown'
+
+export interface CauseInfo {
+  /** A short name for the cause. */
+  title: string
+  /** What happened, in plain words. */
+  explanation: string
+  /** Whether the audio itself is affected. */
+  audio: 'intact' | 'damaged' | 'unknown'
+  /** The course of action. */
+  action: 'repair' | 'replace' | 'check'
+  actionText: string
+  /** Whether a lossless repair can fix it (FLAC only). */
+  repairable: boolean
+  /** Whether a salvage that loses the damaged audio is worth offering (FLAC only, opt-in). */
+  salvage: boolean
+}
+
+const REPLACE = 'Replace it from another copy, or re-rip it.'
+
+export const DECODE_CAUSES: Record<DecodeCause, CauseInfo> = {
+  extra_data: {
+    title: 'Extra data before or after the audio',
+    explanation: 'Bytes that are not part of the FLAC stream sit before or after it: junk from a bad copy or download, or a tag of another format (ID3v1, APE) that a tagger added. All the audio decodes.',
+    audio: 'intact', action: 'repair', repairable: true, salvage: false,
+    actionText: 'Repair: the extra bytes are removed; the audio frames are kept byte for byte.',
+  },
+  bad_metadata: {
+    title: 'Damaged metadata (tags, pictures or seek table)',
+    explanation: 'A metadata block at the start of the file is damaged or its length is wrong. Metadata is separate from the audio frames, which are usually untouched.',
+    audio: 'intact', action: 'repair', repairable: true, salvage: false,
+    actionText: 'Repair: the metadata blocks are rebuilt from what can be read; the audio frames are kept byte for byte. The preview lists any tag or picture that cannot be kept.',
+  },
+  md5_unset: {
+    title: 'No MD5 of the audio',
+    explanation: 'The encoder did not store an MD5 of the audio, so a decode can find broken frames but cannot prove the audio is what was encoded.',
+    audio: 'intact', action: 'repair', repairable: true, salvage: false,
+    actionText: 'Repair: the MD5 is worked out from the decoded audio and stored. Only those 16 bytes change.',
+  },
+  md5_mismatch: {
+    title: 'Audio does not match its MD5',
+    explanation: 'Every frame decoded and passed its own checksum, but the audio as a whole does not match the MD5 the encoder stored. Either the stored MD5 is what got damaged, or the audio was altered before it was encoded.',
+    audio: 'unknown', action: 'replace', repairable: false, salvage: false,
+    actionText: `${REPLACE} If you have no other copy, it most likely plays fine: listen to it.`,
+  },
+  truncated: {
+    title: 'File cut short',
+    explanation: 'The file ends before the audio does: a download or copy that stopped part way. The end of the track is missing.',
+    audio: 'damaged', action: 'replace', repairable: false, salvage: true,
+    actionText: `${REPLACE} Salvage (optional) keeps the part that is there as a shorter, valid file.`,
+  },
+  corrupt_frames: {
+    title: 'Damaged audio frames',
+    explanation: 'Some blocks of audio failed their checksum or could not be read: bits were changed on disk or in a copy. Those samples are wrong or missing; you may hear a click or a skip.',
+    audio: 'damaged', action: 'replace', repairable: false, salvage: true,
+    actionText: `${REPLACE} Salvage (optional) replaces the damaged blocks with silence so the rest plays cleanly.`,
+  },
+  lost_sync: {
+    title: 'Decoder lost its place in the stream',
+    explanation: 'The decoder found bytes that are not audio frames. That may be extra data before or after the audio (harmless) or damage inside it.',
+    audio: 'unknown', action: 'check', repairable: true, salvage: true,
+    actionText: 'Open Repair: its preview inspects the file and says which it is, and whether it can be repaired without loss.',
+  },
+  mp3_junk: {
+    title: 'Data that is not MP3 frames',
+    explanation: 'The decoder found bytes that are not MP3 frames. Often a partial tag or junk after the audio, which is harmless; inside the audio it means a skip.',
+    audio: 'unknown', action: 'check', repairable: false, salvage: false,
+    actionText: 'Listen to it. If you hear a skip or the end is missing, replace it.',
+  },
+  mp3_frames: {
+    title: 'Damaged MP3 frames',
+    explanation: 'Some MP3 frames hold data the decoder cannot use (bit errors, or a frame cut off). You may hear a click or a short gap.',
+    audio: 'damaged', action: 'replace', repairable: false, salvage: false,
+    actionText: REPLACE,
+  },
+  ogg_crc: {
+    title: 'Damaged Ogg pages',
+    explanation: 'A page of the Ogg stream failed its checksum, so its audio was dropped.',
+    audio: 'damaged', action: 'replace', repairable: false, salvage: false,
+    actionText: REPLACE,
+  },
+  m4a_index: {
+    title: 'M4A index missing',
+    explanation: 'The index of the file (the moov box) is missing, almost always because the file was cut short. Players cannot play it.',
+    audio: 'damaged', action: 'replace', repairable: false, salvage: false,
+    actionText: REPLACE,
+  },
+  aac_frames: {
+    title: 'Damaged AAC frames',
+    explanation: 'Some AAC frames hold data the decoder cannot use, so those frames were dropped.',
+    audio: 'damaged', action: 'replace', repairable: false, salvage: false,
+    actionText: REPLACE,
+  },
+  no_audio: {
+    title: 'No audio decoded',
+    explanation: 'The decoder opened the file but got no audio out of it.',
+    audio: 'damaged', action: 'replace', repairable: false, salvage: false,
+    actionText: REPLACE,
+  },
+  tool_failed: {
+    title: 'Decoder stopped',
+    explanation: 'The decoder timed out or stopped without saying why. The file may be fine.',
+    audio: 'unknown', action: 'check', repairable: false, salvage: false,
+    actionText: 'Re-check it. If it fails again, listen to it.',
+  },
+  unknown: {
+    title: 'Other decode error',
+    explanation: 'The decoder reported an error this version has no advice for. The details show its message.',
+    audio: 'unknown', action: 'check', repairable: false, salvage: false,
+    actionText: 'Listen to it, and replace it if it does not play right.',
+  },
+}
+
+/** The decoded audio is this much shorter than the header says: cut short. */
+const SHORT_BY_SEC = 0.5
+
+const shortened = (facts: Partial<DecodeFacts>): boolean | null =>
+  facts.headerSec != null && facts.decodedSec != null ? facts.decodedSec < facts.headerSec - SHORT_BY_SEC : null
+
+const OGG = new Set(['ogg', 'oga', 'opus'])
+
+/** The cause of a decode result, or null when it passed. format: the file's format or extension. */
+export function classifyDecode(facts: Partial<DecodeFacts>, format?: string | null): DecodeCause | null {
+  const fmt = (format ?? '').toLowerCase().replace(/^\./, '')
+  const e = facts.error
+  if (!e) {
+    if (facts.md5 === 'mismatch') return 'md5_mismatch'
+    if (facts.md5 === 'unset') return 'md5_unset'
+    return null
+  }
+  // flac -t (libFLAC's error status names)
+  if (/FRAME_CRC_MISMATCH|UNPARSEABLE_STREAM|ERROR_STATUS_BAD_HEADER/.test(e)) return 'corrupt_frames'
+  if (/BAD_METADATA|while decoding metadata/.test(e)) return 'bad_metadata'
+  if (/LOST_SYNC/.test(e)) {
+    const short = shortened(facts)
+    return short === null ? 'lost_sync' : short ? 'truncated' : 'extra_data'
+  }
+  if (/decoded no audio/.test(e)) return 'no_audio'
+  if (/timed out|exited with code/.test(e)) return 'tool_failed'
+  // ffmpeg; its messages are shared between decoders, so the format decides
+  if (/moov atom not found/.test(e)) return 'm4a_index'
+  if (fmt === 'flac') {
+    if (/invalid (residual|coding type|sync code|frame header|subframe|predictor|rice)|decode_frame\(\) failed|CRC mismatch|Invalid data found when processing input/.test(e)) {
+      if (/^[^:]*: Invalid data found when processing input/.test(e)) return 'bad_metadata'
+      return shortened(facts) ? 'truncated' : 'corrupt_frames'
+    }
+  }
+  if (fmt === 'mp3') {
+    if (/Header missing/.test(e)) return 'mp3_junk'
+    if (/backstep|overread|big_values|invalid block type|CRC mismatch|Invalid data found/.test(e)) return 'mp3_frames'
+  }
+  if (OGG.has(fmt) && /CRC mismatch/.test(e)) return 'ogg_crc'
+  if (/Number of bands|Pulse data|Reserved bit set|channel element|Prediction is not allowed|Input buffer exhausted|TNS filter order|Sample rate index/.test(e)) return 'aac_frames'
+  return 'unknown'
+}
+
+export interface FileAdvice extends Omit<CauseInfo, 'repairable'> {
+  cause: DecodeCause
+  /** The decoder's own line, for the details. */
+  raw: string | null
+  /** Whether Repair (lossless) is offered for this file. */
+  repair: boolean
+}
+
+/** What the health-issues route needs of a track row. */
+export interface AdviceRow {
+  path: string
+  format?: string | null
+  integrity_json?: string | null
+  file_size?: number | null
+  file_mtime?: number | null
+}
+
+const ADVISED = new Set(['decode', 'flac_md5', 'length_mismatch'])
+
+/**
+ * The advice for one track's hit of an integrity check: { advice } for the
+ * decode, FLAC MD5 and length checks, {} for others or when the probe is
+ * stale. Repairs are offered for FLAC files only.
+ */
+export function decodeAdvice(checkKey: string, row: AdviceRow): { advice?: FileAdvice } {
+  if (!ADVISED.has(checkKey)) return {}
+  const probes = currentProbes(row.integrity_json, row.file_size, row.file_mtime)
+  const format = row.format ?? row.path.split('.').pop() ?? ''
+  let cause: DecodeCause | null = null
+  let raw: string | null = null
+  if (checkKey === 'flac_md5') {
+    if (probes.structure?.flacMd5 === 'unset') cause = 'md5_unset'
+  } else if (probes.decode) {
+    if (checkKey === 'decode') {
+      cause = classifyDecode(probes.decode, format)
+      raw = probes.decode.error ?? null
+      if (cause === 'md5_unset') cause = null
+    } else if (shortened(probes.decode)) {
+      cause = 'truncated'
+    }
+  }
+  if (!cause) return {}
+  const { repairable, ...info } = DECODE_CAUSES[cause]
+  const isFlac = format.toLowerCase() === 'flac'
+  return { advice: { cause, raw, ...info, repair: repairable && isFlac, salvage: info.salvage && isFlac } }
+}
+
+const files = (n: number) => `${n} file${n === 1 ? '' : 's'}`
+const have = (n: number) => (n === 1 ? 'has' : 'have')
+
+/** One line for an issue row: how many of its files need which action. null when none has advice. */
+export function decodeIssueHint(advices: FileAdvice[]): string | null {
+  if (!advices.length) return null
+  const repair = advices.filter(a => a.action === 'repair' && a.repair).length
+  const replace = advices.filter(a => a.action === 'replace').length
+  const other = advices.length - repair - replace
+  const parts: string[] = []
+  if (repair) parts.push(`${files(repair)} can be repaired without changing the audio`)
+  if (replace) parts.push(`${files(replace)} ${have(replace)} damaged audio: replace or re-rip`)
+  if (other) parts.push(`${files(other)} need a closer look`)
+  return `${parts.join('; ')}. See each file for the cause.`
+}

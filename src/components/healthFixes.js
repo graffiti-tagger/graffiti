@@ -38,7 +38,7 @@ export const FIX_INFO = {
   },
   file: {
     title: 'Files',
-    text: 'No tag fixes these: they are about the audio files. Re-check after replacing a file, or to confirm a hit.',
+    text: 'No tag fixes these: they are about the audio files. Re-check after replacing a file, or to confirm a hit. FLAC files whose audio is intact can be repaired; each repair is previewed first.',
   },
 }
 
@@ -58,10 +58,12 @@ export const ACTION_LABEL = {
   move_surplus: 'Move out…',
   retag_surplus: 'Retag…',
   split_releases: 'Split by release…',
+  repair_file: 'Repair…',
+  salvage_file: 'Salvage (loses audio)…',
 }
 
 // Shown per file, not as a button of the group
-const FILE_ROW_ACTIONS = new Set(['spectrogram', 'keep_surplus', 'move_surplus', 'retag_surplus'])
+const FILE_ROW_ACTIONS = new Set(['spectrogram', 'keep_surplus', 'move_surplus', 'retag_surplus', 'repair_file', 'salvage_file'])
 
 /** The group's buttons, the main one first. */
 export const groupButtons = group => (group?.actions ?? []).filter(a => !FILE_ROW_ACTIONS.has(a))

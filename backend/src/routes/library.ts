@@ -11,6 +11,7 @@ import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary
 import { ALBUM_GAIN_DIFFERS, albumGainOf, albumHealth, albumIdentity, healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, storedTrackHealth } from '../pipeline/health.js'
 import { albumGainExplanation } from '../pipeline/replaygain.js'
 import { fixGroups, issueActions, issueFix, issueHint } from '../pipeline/healthFixes.js'
+import { decodeAdvice, decodeIssueHint } from '../pipeline/decodeErrors.js'
 import { duplicateDetails, resolveDuplicates, ResolveRefused } from '../pipeline/resolveDuplicates.js'
 import { fileIdentifiers } from '../pipeline/process.js'
 import { latestJob, startJob } from '../jobs.js'
@@ -381,7 +382,7 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     // Integrity hits by track, with what is wrong: the file is the thing to fix
     const tracks = rows.flatMap(row => storedTrackHealth(row, policy, ignores.tracks.get(row.path)).issues
       .filter(i => i.detail !== undefined)
-      .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), detail: i.detail, actions: issueActions(i) })))
+      .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), detail: i.detail, actions: issueActions(i), ...decodeAdvice(i.key, row) })))
     // Album checks about some files (surplus tracks): each file, with what makes it so
     const byAlbum = new Map<string, typeof rows>()
     for (const row of rows) byAlbum.set(albumIdentity(row), [...(byAlbum.get(albumIdentity(row)) ?? []), row])
@@ -401,7 +402,9 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
       total,
       issues: issues.map(i => {
         const why = i.key === ALBUM_GAIN_DIFFERS ? gainWhy : null
-        return { ...i, ...issueLabel(i), ...albumCheckFlag(i.key), fix: issueFix(i), actions: issueActions(i), hint: why ? `${why.detail} ${why.fix}` : issueHint(i), ...(why ? { detail: why.detail } : {}) }
+        // Decode errors: how many files need which action (decodeErrors.ts)
+        const advised = decodeIssueHint(tracks.flatMap(t => (t.key === i.key && t.advice ? [t.advice] : [])))
+        return { ...i, ...issueLabel(i), ...albumCheckFlag(i.key), fix: issueFix(i), actions: issueActions(i), hint: why ? `${why.detail} ${why.fix}` : advised ?? issueHint(i), ...(why ? { detail: why.detail } : {}) }
       }),
       fixes: fixGroups(issues, { hasReleaseId, mixedReleases: mixedFolders(rows).length > 0 }),
       hasReleaseId,
