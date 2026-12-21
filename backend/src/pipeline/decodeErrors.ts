@@ -73,10 +73,10 @@ export const DECODE_CAUSES: Record<DecodeCause, CauseInfo> = {
     actionText: `${REPLACE} Salvage (optional) replaces the damaged blocks with silence so the rest plays cleanly.`,
   },
   lost_sync: {
-    title: 'Decoder lost its place in the stream',
-    explanation: 'The decoder found bytes that are not audio frames. That may be extra data before or after the audio (harmless) or damage inside it.',
+    title: 'Unreadable data in the stream',
+    explanation: 'The decoder hit bytes it could not read as audio. That is either extra data before or after the audio (harmless) or damaged audio frames; the decoder\'s message alone does not tell which.',
     audio: 'unknown', action: 'check', repairable: true, salvage: true,
-    actionText: 'Open Repair: its preview inspects the file and says which it is, and whether it can be repaired without loss.',
+    actionText: 'Open Repair: its preview inspects the file and says which it is. Extra data is removed without touching the audio; damaged audio means replace or re-rip, with Salvage as an option.',
   },
   mp3_junk: {
     title: 'Data that is not MP3 frames',
@@ -157,9 +157,11 @@ export function classifyDecode(facts: Partial<DecodeFacts>, format?: string | nu
   // ffmpeg; its messages are shared between decoders, so the format decides
   if (/moov atom not found/.test(e)) return 'm4a_index'
   if (fmt === 'flac') {
-    if (/invalid (residual|coding type|sync code|frame header|subframe|predictor|rice)|decode_frame\(\) failed|CRC mismatch|Invalid data found when processing input/.test(e)) {
-      if (/^[^:]*: Invalid data found when processing input/.test(e)) return 'bad_metadata'
-      return shortened(facts) ? 'truncated' : 'corrupt_frames'
+    if (/invalid (residual|coding type|sync code|frame header|subframe|predictor|rice)|decode_frame\(\) failed|CRC mismatch|Invalid data found/.test(e)) {
+      // ffmpeg could not open it ("/path: Invalid data…", or 6.x "Error opening input…"): the header
+      if (/^\/.*: Invalid data found when processing input|^Error opening input/.test(e)) return 'bad_metadata'
+      // ffmpeg says the same for junk after the audio as for a damaged frame
+      return shortened(facts) ? 'truncated' : 'lost_sync'
     }
   }
   if (fmt === 'mp3') {
@@ -230,6 +232,6 @@ export function decodeIssueHint(advices: FileAdvice[]): string | null {
   const parts: string[] = []
   if (repair) parts.push(`${files(repair)} can be repaired without changing the audio`)
   if (replace) parts.push(`${files(replace)} ${have(replace)} damaged audio: replace or re-rip`)
-  if (other) parts.push(`${files(other)} need a closer look`)
+  if (other) parts.push(`${files(other)} ${other === 1 ? 'needs' : 'need'} a closer look`)
   return `${parts.join('; ')}. See each file for the cause.`
 }

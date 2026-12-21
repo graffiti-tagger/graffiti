@@ -25,7 +25,12 @@ test('flac -t error codes map to a cause', () => {
 
 test('ffmpeg errors map to a cause, by format where the text is shared', () => {
   assert.equal(flac({ error: 'invalid residual', headerSec: 20, decodedSec: 12 }), 'truncated')
-  assert.equal(flac({ error: 'invalid coding type', headerSec: 20, decodedSec: 19.9 }), 'corrupt_frames')
+  // ffmpeg words junk after the audio as it does a damaged frame: Repair's preview tells them apart
+  assert.equal(flac({ error: 'invalid coding type', headerSec: 20, decodedSec: 19.9 }), 'lost_sync')
+  assert.equal(flac({ error: 'Error submitting packet to decoder: Invalid data found when processing input', headerSec: 20, decodedSec: 20 }), 'lost_sync')
+  // ffmpeg could not open the file at all
+  assert.equal(flac({ error: '/music/a.flac: Invalid data found when processing input' }), 'bad_metadata')
+  assert.equal(flac({ error: 'Error opening input: Invalid data found when processing input' }), 'bad_metadata')
   assert.equal(classifyDecode({ error: 'Header missing' }, 'mp3'), 'mp3_junk')
   assert.equal(classifyDecode({ error: 'invalid new backstep -1' }, 'mp3'), 'mp3_frames')
   assert.equal(classifyDecode({ error: 'overread, skip -5 enddists: -3 -3' }, 'mp3'), 'mp3_frames')
