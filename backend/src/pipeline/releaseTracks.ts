@@ -129,36 +129,90 @@ function discTotals(tracks: Track[]): Map<number, number | undefined> {
   return out
 }
 
-/** "the 2007 9-track release", from what its files say. */
-function releaseName(tracks: Track[]): string {
+/** A release's year and number of tracks, from what its files say. */
+function releaseSize(tracks: Track[]): { year?: string; size?: number } {
   const year = mode(tracks.flatMap(t => t.f.y ?? []))
   const totals = [...discTotals(tracks).values()]
   const size = totals.every(n => n !== undefined) ? totals.reduce((a, b) => a! + b!, 0) : undefined
+  return { year, size }
+}
+
+/** "the 2007 9-track release", from what its files say. */
+function releaseName(tracks: Track[]): string {
+  const { year, size } = releaseSize(tracks)
   const words = [year, size ? `${size}-track` : null].filter(Boolean)
   return words.length ? `the ${words.join(' ')} release` : `release ${tracks[0].f.r?.slice(0, 8) ?? 'with no ID'}`
 }
 
+const parseTracks = (rows: ReleaseTrack[]): Track[] => rows.map(r => ({ path: r.path, title: r.title ?? '', f: parseFacts(r.release_facts) }))
+const byRelease = (list: Track[]) => {
+  const m = new Map<string, Track[]>()
+  for (const t of list) if (t.f.r) m.set(t.f.r, [...(m.get(t.f.r) ?? []), t])
+  return m
+}
+const byFolder = (list: Track[]) => {
+  const m = new Map<string, Track[]>()
+  for (const t of list) m.set(path.dirname(t.path), [...(m.get(path.dirname(t.path)) ?? []), t])
+  return m
+}
+/** A folder's releases, the one it agrees on (the most files) first. */
+const folderReleaseList = (list: Track[]) => [...byRelease(list)].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1))
+
+/** A release's name, year and number of tracks, from these files of it. */
+export function describeRelease(rows: ReleaseTrack[]): { name: string; year?: string; size?: number } {
+  const tracks = parseTracks(rows)
+  return { name: releaseName(tracks), ...releaseSize(tracks) }
+}
+
+/** The release ID each track's tags give, if any. */
+export const releaseIdOf = (row: ReleaseTrack): string | undefined => parseFacts(row.release_facts).r
+
+export interface FolderRelease {
+  id: string
+  /** Its files in this folder. */
+  paths: string[]
+  /** "the 2007 9-track release" */
+  name: string
+  year?: string
+  /** Its number of tracks, when every disc's total is known. */
+  size?: number
+}
+
+/**
+ * The folders holding files of more than one release (a mix): each release's
+ * files, the one the folder agrees on first, and the files with no release
+ * ID. Names, years and sizes come from all the release's files in rows.
+ */
+export function mixedFolders(rows: ReleaseTrack[]): Array<{ folder: string; releases: FolderRelease[]; noRelease: string[] }> {
+  const tracks = parseTracks(rows)
+  const all = byRelease(tracks)
+  const out = []
+  for (const [folder, list] of byFolder(tracks)) {
+    const releases = folderReleaseList(list)
+    if (releases.length < 2) continue
+    out.push({
+      folder,
+      releases: releases.map(([id, files]) => ({ id, paths: files.map(t => t.path), name: releaseName(all.get(id)!), ...releaseSize(all.get(id)!) })),
+      noRelease: list.filter(t => !t.f.r).map(t => t.path),
+    })
+  }
+  return out.sort((a, b) => (a.folder < b.folder ? -1 : 1))
+}
+
 export function releaseCheck(rows: ReleaseTrack[]): ReleaseCheck {
-  const tracks: Track[] = rows.map(r => ({ path: r.path, title: r.title ?? '', f: parseFacts(r.release_facts) }))
+  const tracks = parseTracks(rows)
   const surplus = new Map<string, SurplusFile>()
   const add = (t: Track, why: SurplusWhy, detail: string) => {
     if (surplus.has(t.path)) return
     surplus.set(t.path, { path: t.path, why, detail, fingerprint: hash([why, t.f.r ?? '', `${disc(t)}/${t.f.t ?? ''}`, normalTitle(t.title)].join('|')) })
-  }
-  const byRelease = (list: Track[]) => {
-    const m = new Map<string, Track[]>()
-    for (const t of list) if (t.f.r) m.set(t.f.r, [...(m.get(t.f.r) ?? []), t])
-    return m
   }
   const allByRelease = byRelease(tracks)
 
   // Folders: the release each agrees on; the other releases' files are surplus
   const groups = new Map<string, Track[]>()
   const mixes: string[] = []
-  const folders = new Map<string, Track[]>()
-  for (const t of tracks) folders.set(path.dirname(t.path), [...(folders.get(path.dirname(t.path)) ?? []), t])
-  for (const [folder, list] of folders) {
-    const releases = [...byRelease(list)].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1))
+  for (const [folder, list] of byFolder(tracks)) {
+    const releases = folderReleaseList(list)
     const agreed = releases[0]?.[0]
     const key = agreed ?? `folder:${folder}`
     groups.set(key, [...(groups.get(key) ?? []), ...list.filter(t => !t.f.r || t.f.r === agreed)])

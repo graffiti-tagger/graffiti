@@ -38,7 +38,8 @@ function isWithin(root: string, file: string): boolean {
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
 }
 
-function destinationFor(file: string, tagsJson: string, config: Config): string {
+/** Where the path template puts a file in the library, from its stored tags. */
+export function destinationFor(file: string, tagsJson: string, config: Config): string {
   const root = path.resolve(config.libraryPath)
   if (!isWithin(root, path.resolve(file))) throw new Error('File is outside the configured library')
   const tags: unknown = JSON.parse(tagsJson)
@@ -108,26 +109,7 @@ export async function organizeLibrary(
       const destination = destinationFor(file, row.tags_json, config)
       if (destination !== move.destination) throw new Error('Destination changed since review; refresh the list')
       if (path.resolve(file) === destination) continue
-      const realRoot = await fs.realpath(root)
-      const realSource = await fs.realpath(file)
-      if (!isWithin(realRoot, realSource) || !(await fs.lstat(file)).isFile()) throw new Error('Source is not a regular file inside the library')
-      await ensureSafeDirectory(root, path.dirname(destination))
-      try {
-        const { sourceNotRemoved } = await moveFile(file, destination, {
-          // The database follows the file before the source goes; if it can't, the move is undone
-          beforeRemovingSource: () => db.transaction(() => {
-            const updated = db.prepare('UPDATE tracks SET path = ?, dup_name_key = ? WHERE path = ?').run(destination, duplicateNameKey(destination), file)
-            if (updated.changes !== 1) throw new Error('Track changed during move')
-            moveTrackSideRows(db, file, destination)
-          })(),
-        })
-        if (sourceNotRemoved) throw new Error(`Moved in database, but source could not be removed: ${sourceNotRemoved}`)
-      } catch (error) {
-        if (error instanceof MoveRollbackError) {
-          throw new Error(`Database update failed: ${error.error.message}; could not remove destination: ${error.cleanupError.message}`)
-        }
-        throw error
-      }
+      await moveIndexedTrack(db, root, file, destination)
       results.push({ path: file, destination })
     } catch (error) {
       results.push({ path: file, error: (error as Error).message })
@@ -137,10 +119,37 @@ export async function organizeLibrary(
   return { results, folders: await uncancellable(() => tidySourceFolders(root, results)) }
 }
 
-const isAudio = (name: string) => isSupportedAudio(name) || isUnsupportedAudio(name)
+/**
+ * Moves an indexed track within the library, never over a file. The index
+ * row (and the rows that follow a track) moves before the source goes; if
+ * it can't, the move is undone.
+ */
+export async function moveIndexedTrack(db: Database.Database, root: string, file: string, destination: string): Promise<void> {
+  const realRoot = await fs.realpath(root)
+  const realSource = await fs.realpath(file)
+  if (!isWithin(realRoot, realSource) || !(await fs.lstat(file)).isFile()) throw new Error('Source is not a regular file inside the library')
+  await ensureSafeDirectory(root, path.dirname(destination))
+  try {
+    const { sourceNotRemoved } = await moveFile(file, destination, {
+      beforeRemovingSource: () => db.transaction(() => {
+        const updated = db.prepare('UPDATE tracks SET path = ?, dup_name_key = ? WHERE path = ?').run(destination, duplicateNameKey(destination), file)
+        if (updated.changes !== 1) throw new Error('Track changed during move')
+        moveTrackSideRows(db, file, destination)
+      })(),
+    })
+    if (sourceNotRemoved) throw new Error(`Moved in database, but source could not be removed: ${sourceNotRemoved}`)
+  } catch (error) {
+    if (error instanceof MoveRollbackError) {
+      throw new Error(`Database update failed: ${error.error.message}; could not remove destination: ${error.cleanupError.message}`)
+    }
+    throw error
+  }
+}
+
+export const isAudio = (name: string) => isSupportedAudio(name) || isUnsupportedAudio(name)
 // Work files of a tag write (workFile.ts) or a move (fileMove.ts), in use or
 // left by a crash: not an album's files
-const isWorkFile = (name: string) => name.startsWith('.') && (name.includes('.gt-work-') || name.includes(MOVE_WORK_MARK))
+export const isWorkFile = (name: string) => name.startsWith('.') && (name.includes('.gt-work-') || name.includes(MOVE_WORK_MARK))
 
 async function tidySourceFolders(root: string, results: PathReview[]): Promise<FolderReport[]> {
   // Source folder -> the folders its moved audio went to

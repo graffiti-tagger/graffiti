@@ -57,6 +57,7 @@ export const ACTION_LABEL = {
   keep_surplus: 'Keep it',
   move_surplus: 'Move out…',
   retag_surplus: 'Retag…',
+  split_releases: 'Split by release…',
 }
 
 // Shown per file, not as a button of the group
