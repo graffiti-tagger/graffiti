@@ -42,7 +42,7 @@ import path from 'path'
 import { createHash } from 'crypto'
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex')
-import { readFlacLayout, tagsAtEnd, isFrameHeader, parseVorbisComment, strictBody, innerBlock, NotFlacError, OggFlacError, type FlacLayout, type MetaBlock, type TagSpan } from './flacStructure.js'
+import { readFlacLayout, tagsAtEnd, isFrameHeader, parseVorbisComment, seekTableProblem, innerBlock, NotFlacError, OggFlacError, type FlacLayout, type MetaBlock, type TagSpan } from './flacStructure.js'
 import { replaceViaWorkFile } from '../workFile.js'
 import { addVorbisComment, parseFlacCommentList } from '../drivers/vorbisComments.js'
 import type { TagMap } from '../drivers/ITagDriver.js'
@@ -131,14 +131,15 @@ const isKeptAsIs = (b: MetaBlock) => b.problem === null || b.lengthFixed === tru
 const REGENERATED = new Set([1, 3])
 
 /**
- * Whether a damaged seek table can be dropped: within its own length field
- * (the next block starts where it says), its body no other kind of block
- * and holding none.
+ * Whether a seek table can be dropped (or, by a salvage, written anew):
+ * only when it is strictly a seek table. Its length a whole number of seek
+ * points, STREAMINFO's total known, every point read: samples rising and
+ * inside the stream (placeholders at the end), offsets never falling; and
+ * no other block's header in it.
  */
 function seekTableDroppable(buf: Buffer, b: MetaBlock, total: number): boolean {
-  if (b.lengthFixed) return false
   const body = buf.subarray(b.offset + 4, b.offset + 4 + b.length)
-  return ![1, 2, 4, 5, 6].some(t => strictBody(t, body, total)) && !innerBlock(buf, b.offset + 4, b.offset + 4 + b.length, total)
+  return b.length % 18 === 0 && total > 0 && seekTableProblem(body, total) === null && !innerBlock(buf, b.offset + 4, b.offset + 4 + b.length, total)
 }
 
 /**
@@ -157,13 +158,13 @@ function metadataPlan(buf: Buffer, layout: FlacLayout, mode: RepairMode): { keep
   const total = layout.streamInfo?.totalSamples ?? 0
   layout.blocks.forEach((b, i) => {
     if (i === 0 || refused) return
-    if (!isKeptAsIs(b) && b.type === 3) {
+    if (b.type === 3 && (mode === 'salvage' || !isKeptAsIs(b))) {
       if (!seekTableDroppable(buf, b, total)) {
-        refused = `The SEEKTABLE block is damaged (${b.problem}) and may hold other data, so it can't be dropped safely. Not repaired; look at the file by hand.`
-      } else dropped.push(`A damaged SEEKTABLE block (${b.problem}): players seek without it`)
+        refused = `The SEEKTABLE block ${b.problem ? `is damaged (${b.problem})` : 'can\'t be checked'}${total ? '' : ' (STREAMINFO gives no total)'}, so it may hold other data and can't be ${mode === 'salvage' ? 'replaced' : 'dropped'} safely. Not repaired; look at the file by hand.`
+      } else if (mode === 'salvage') changes.push('Write a new seek table (the old one points at the old frames)')
+      else dropped.push(`A damaged SEEKTABLE block (${b.problem}): players seek without it`)
       return
     }
-    if (mode === 'salvage' && b.type === 3) { changes.push('Write a new seek table (the old one points at the old frames)'); return }
     if (mode === 'salvage' && b.type === 5 && layout.missingAtEnd > 0) { dropped.push('The cue sheet: its tracks may point past the new end'); return }
     if (isKeptAsIs(b)) {
       keep.push(b)
@@ -196,17 +197,21 @@ function frameHeaderIn(buf: Buffer, from: number, to: number, si: NonNullable<Fl
   return false
 }
 
+/** Signatures of common files (PNG, JPEG, RIFF, Ogg, ID3, FLAC, ZIP, PDF): none of them is audio frame data. */
+const FILE_SIGNATURES = [Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from([0xff, 0xd8, 0xff]), Buffer.from('RIFF'), Buffer.from('OggS'), Buffer.from('ID3'), Buffer.from('fLaC'), Buffer.from('PK\x03\x04', 'latin1'), Buffer.from('%PDF')]
+
 /**
  * Whether from..to is one frame cut off: a frame header there, shorter than
- * the stream's largest frame, with no other frame header, no tag or stream
- * marker and no run of text in it. Anything else after the audio may be
- * data, and is not removed.
+ * the largest whole frame in the stream, with no other frame header, no
+ * tag marker or file signature and no run of text in it. Anything else
+ * after the audio may be data, and is not removed.
  */
 function partialFrame(buf: Buffer, layout: FlacLayout, from: number, to: number): boolean {
   const si = layout.streamInfo!
-  const largest = Math.max(si.maxFrame, ...layout.frames.map(f => f.end - f.start))
+  const largest = Math.max(0, ...layout.frames.filter(f => f.end > f.start).map(f => f.end - f.start))
   if (!isFrameHeader(buf, from, si) || to - from >= largest) return false
-  if (markersIn(buf, from, to).length || frameHeaderIn(buf, from + 1, to, si)) return false
+  const part = buf.subarray(from, to)
+  if (markersIn(buf, from, to).length || FILE_SIGNATURES.some(sig => part.includes(sig)) || frameHeaderIn(buf, from + 1, to, si)) return false
   let run = 0
   for (let i = from; i < to; i++) {
     const c = buf[i]
@@ -288,7 +293,7 @@ export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode
       return { ...none, refused: `Non-standard tags / unrecognised data after the audio: ${plural(after.junk, 'byte')} after the audio are not zeros and not a whole tag block at the end of the file${found.length ? ` (they hold ${found.join(', ')})` : ''}. They may hold tag data, so a repair leaves them alone. If they are tags, Move to standard tags copies them into the FLAC's own tags; otherwise look at the file by hand.` }
     }
   }
-  if (partial) changes.push(`Remove the partial frame after the last whole frame (${plural(after.junk, 'byte')}): it was cut off, so it can't be decoded`)
+  if (partial) changes.push(`Remove ${plural(after.junk, 'byte')} after the last whole frame (a cut-off frame); the original is kept in the holding folder`)
   else if (after.junk) changes.push(`Remove ${plural(after.junk, 'zero byte')} after the audio`)
   if (mode === 'lossless' && !si.md5Set) changes.push('Store the MD5 of the audio, worked out from the decoded audio')
   // Tag blocks of other formats: kept as they are, never removed here
@@ -683,12 +688,14 @@ export async function repairFile(filePath: string, mode: RepairMode, opts: Repai
     throw new RepairRefused('The original neither decodes with ffmpeg nor has an MD5, so a repair could not be proved to keep the audio.')
   }
   const same = JSON.stringify(plan)
-  let lastProblem = 'the repair could not be proved'
+  // The first proof that failed is the reason; another end that would differ from the preview is not
+  let proofProblem: string | null = null
+  let differs = false
   // One try per candidate end of the last frame, the likeliest first; only
   // those for which the repair is exactly what the preview showed
   for (const end of layout.lastFrameEnds.slice(0, 8)) {
     if (JSON.stringify(describeRepair(buf, layout, mode, end)) !== same) {
-      lastProblem = 'with the audio ending anywhere else, the repair would differ from the preview'
+      differs = true
       continue
     }
     // The original's blocks every repair must keep: all of them, but for a salvage's dropped cue sheet
@@ -764,13 +771,14 @@ export async function repairFile(filePath: string, mode: RepairMode, opts: Repai
       // Past the holding copy only the rename is left: the original is as it was
       if (heldAt) throw new RepairNotSwapped(err as Error, heldAt)
       if (!(err instanceof RepairRefused) || /changed since/.test(err.message)) throw err
-      lastProblem = err.message
+      proofProblem ??= err.message
       continue
     }
     await flush(path.dirname(filePath), true)
     return result!
   }
-  throw new RepairRefused(`Not repaired: ${lastProblem}. The file was not changed.`)
+  const why = proofProblem ?? (differs ? 'with the audio ending anywhere else, the repair would differ from the preview' : 'the repair could not be proved')
+  throw new RepairRefused(`Not repaired: ${why}. The file was not changed.`)
 }
 
 // --- As a job, on library files ------------------------------------------------------

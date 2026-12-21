@@ -477,7 +477,7 @@ function strictCuesheet(body: Buffer): boolean {
  * samples rising and inside the stream (total: STREAMINFO's, 0 unknown),
  * their offsets not falling, placeholders only at the end.
  */
-function seekTableProblem(body: Buffer, total: number): string | null {
+export function seekTableProblem(body: Buffer, total: number): string | null {
   if (body.length % 18 !== 0) return 'damaged: its length is not a whole number of seek points'
   let last = -1
   let lastOffset = -1
@@ -519,17 +519,22 @@ function strictBlock(buf: Buffer, p: number, to: number, total = 0): { type: num
 
 /**
  * Whether a block header between from and to starts a block that reads:
- * a seek table, comments or a cue sheet checked to their last byte, or
+ * a seek table, comments or a cue sheet checked to their last byte;
  * comments or a picture that read whole up to some point (their length
- * field may be what is wrong). Such a block is not to be taken into a
- * damaged block next to it.
+ * field may be what is wrong); an application block (a printable ID) or a
+ * block of a reserved type (7 to 126) whose length ends by `to`. Such a
+ * block is not to be taken into, or dropped with, a block next to it.
  */
 export function innerBlock(buf: Buffer, from: number, to: number, total = 0): boolean {
   for (let q = from; q + 4 < to; q++) {
     const type = buf[q] & 0x7f
-    if (type < 3 || type > 6) continue
+    if (type < 2 || type > 126) continue
     const length = buf.readUIntBE(q + 1, 3)
     if (length === 0) continue
+    if (type === 2 || type >= 7) {
+      if (q + 4 + length <= to && (type >= 7 || strictBody(2, buf.subarray(q + 4, q + 4 + length)))) return true
+      continue
+    }
     if (strictBlock(buf, q, to, total)) return true
     const rest = buf.subarray(q + 4, to)
     if (type === 4) { const c = parseVorbisComment(rest); if (c.comments.length && (c.problem === null || c.natural !== undefined)) return true }
