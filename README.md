@@ -239,7 +239,7 @@ curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/library/musicbrainz/search` `{artist?, album?}` | Search MusicBrainz releases |
-| `POST /api/library/musicbrainz/lookup` `{paths}` | Release candidates for an album: fingerprint matches and the album's own release |
+| `POST /api/library/musicbrainz/lookup` `{paths}` | Release candidates for an album: fingerprint matches and the album's own release (202, a job; its events say which track and step it is on) |
 | `POST /api/library/musicbrainz/preview` `{releaseId, paths, matches?}` | Each file's current and proposed tags for one release (read-only) |
 | `POST /api/library/musicbrainz/apply-tags` `{writes, prefsToSet?, prefsToClear?}` | Write the tags chosen in the release picker |
 | `GET /api/art?path=` / `GET /api/art/list?folder=&sampleTrack=` | Read embedded or folder cover art |
@@ -255,7 +255,7 @@ curl -X PUT -H 'Content-Type: application/json' -d '{"title":"New title"}' \
 
 ### Use case 6: Long-running jobs (list and cancel)
 
-Batch jobs, processing, Fix, refetch, ReplayGain (album, inbox and library), scans, rebuilds, removing ignored tags, the tag audit, organizing (path review moves), Re-check and integrity runs each run as a job. Their endpoints (`/api/inbox/process`, `/api/inbox/replaygain`, `/api/library/fix`, `/api/library/replaygain`, `/api/library/refetch-albums`, `/api/library/remove-ignored-tags`, `/api/library/scan`, `/api/library/audit-tags`, `POST /api/library/path-review`, `/api/integrity/recheck`) answer `202 {jobId, job}` at once, or 409 with the running `job` when another job holds the same files. What the request used to return is the job's `result` once it is `done`. A batch job's id is its job id; `GET /api/library/rebuild/status` and `GET /api/library/replaygain/batch` include `jobId`.
+Batch jobs, processing, Fix, refetch, ReplayGain (album, inbox and library), scans, rebuilds, removing ignored tags, the tag audit, organizing (path review moves), Re-check, the release picker's MusicBrainz lookup and integrity runs each run as a job. Their endpoints (`/api/inbox/process`, `/api/inbox/replaygain`, `/api/library/fix`, `/api/library/replaygain`, `/api/library/refetch-albums`, `/api/library/remove-ignored-tags`, `/api/library/scan`, `/api/library/audit-tags`, `POST /api/library/path-review`, `/api/integrity/recheck`, `/api/library/musicbrainz/lookup`) answer `202 {jobId, job}` at once, or 409 with the running `job` when another job holds the same files. What the request used to return is the job's `result` once it is `done`. A batch job's id is its job id; `GET /api/library/rebuild/status` and `GET /api/library/replaygain/batch` include `jobId`.
 
 No request is held open while a job runs: a browser opens only 6 connections per server over HTTP/1.1, and long requests would hold up page loads. The UI follows every job on one stream.
 

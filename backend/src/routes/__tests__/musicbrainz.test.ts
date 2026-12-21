@@ -7,6 +7,7 @@ import type { MBRecording, MBRelease, MBReleaseDetail } from '../../musicbrainz/
 import { MusicBrainzNotFoundError } from '../../musicbrainz/client.js'
 import { getDb, getTagPrefs, getTrackByPath } from '../../db.js'
 import { readTags } from '../../tagWriter.js'
+import { waitForJob, getJob, jobEvents, cancelJob } from '../../jobs.js'
 import { setupEnv, routeApp, flacFile, canTagFlac, badRequest } from './routeHelpers.js'
 
 const env = await setupEnv('musicbrainz')
@@ -53,6 +54,16 @@ async function setup(over: Partial<MusicBrainzRouteDeps> = {}, tags: Record<stri
   return { app, calls }
 }
 
+// The lookup is a job: 202 at once, then its result (or its error) once it ends
+async function lookup(app: Awaited<ReturnType<typeof setup>>['app'], paths: string[]) {
+  const res = await app.inject({ method: 'POST', url: '/api/library/musicbrainz/lookup', payload: { paths } })
+  assert.equal(res.statusCode, 202)
+  const { jobId } = res.json()
+  await waitForJob(jobId)
+  const job = getJob(jobId)!
+  return { job, body: job.result as any, events: (jobEvents(jobId) ?? []).map(e => e.event as any) }
+}
+
 const tagged = {
   '/lib/a/01.flac': { musicbrainz_recordingid: 'rec-own', musicbrainz_releaseid: 'own-release', musicbrainz_releasegroupid: 'white' },
   // Picard's name for the release ID is read too
@@ -61,9 +72,8 @@ const tagged = {
 
 test('lookup uses the album\'s own recording, release and release group IDs', async () => {
   const { app, calls } = await setup({}, tagged)
-  const res = await app.inject({ method: 'POST', url: '/api/library/musicbrainz/lookup', payload: { paths: Object.keys(tagged) } })
-  assert.equal(res.statusCode, 200)
-  const body = res.json()
+  const { job, body } = await lookup(app, Object.keys(tagged))
+  assert.equal(job.status, 'done')
   // The file's own recording is looked up, not AcoustID's first one
   assert.deepEqual(calls.recordings, ['rec-own', 'rec-other'])
   assert.equal(body.perPath[0].recordingId, 'rec-own')
@@ -77,24 +87,58 @@ test('lookup uses the album\'s own recording, release and release group IDs', as
 
 test('lookup does not look up the album\'s release again when a recording lists it', async () => {
   const { app, calls } = await setup({}, { '/lib/a/01.flac': { musicbrainz_releaseid: 'on-rec-other' } })
-  const res = await app.inject({ method: 'POST', url: '/api/library/musicbrainz/lookup', payload: { paths: ['/lib/a/01.flac'] } })
+  const { body } = await lookup(app, ['/lib/a/01.flac'])
   assert.deepEqual(calls.releases, [])
-  assert.deepEqual(res.json().albumReleases, [])
-  assert.deepEqual(res.json().fileReleaseIds, ['on-rec-other'])
+  assert.deepEqual(body.albumReleases, [])
+  assert.deepEqual(body.fileReleaseIds, ['on-rec-other'])
 })
 
 test('lookup still offers the album\'s release when the fingerprint finds nothing', async () => {
   const { app } = await setup({ acoustid: async () => [] }, tagged)
-  const body = (await app.inject({ method: 'POST', url: '/api/library/musicbrainz/lookup', payload: { paths: Object.keys(tagged) } })).json()
+  const { body } = await lookup(app, Object.keys(tagged))
   assert.equal(body.perPath[0].recordingId, null)
   assert.deepEqual(body.albumReleases.map((r: { id: string }) => r.id), ['own-release'])
 })
 
 test('lookup skips a release ID MusicBrainz does not know', async () => {
   const { app } = await setup({}, { '/lib/a/01.flac': { musicbrainz_releaseid: 'gone' } })
-  const res = await app.inject({ method: 'POST', url: '/api/library/musicbrainz/lookup', payload: { paths: ['/lib/a/01.flac'] } })
-  assert.equal(res.statusCode, 200)
-  assert.deepEqual(res.json().albumReleases, [])
+  const { job, body } = await lookup(app, ['/lib/a/01.flac'])
+  assert.equal(job.status, 'done')
+  assert.deepEqual(body.albumReleases, [])
+})
+
+test('lookup reports each track\'s step, then the album\'s release lookups', async () => {
+  const tags = {
+    '/lib/a/01.flac': { title: 'Back in the U.S.S.R.', musicbrainz_releaseid: 'own-release' },
+    '/lib/a/02.flac': {},
+  }
+  const { app } = await setup({}, tags)
+  const { job, events } = await lookup(app, Object.keys(tags))
+  assert.equal(job.kind, 'lookup')
+  assert.equal(job.unit, 'tracks')
+  const steps = events.map(e => e.stage === 'track' ? `${e.step} ${e.index}/${e.total} ${e.name}` : `${e.stage} ${e.index}/${e.total}`)
+  assert.deepEqual(steps, [
+    'fingerprint 1/2 Back in the U.S.S.R.', 'acoustid 1/2 Back in the U.S.S.R.', 'musicbrainz 1/2 Back in the U.S.S.R.',
+    // No title tag: the file name
+    'fingerprint 2/2 02.flac', 'acoustid 2/2 02.flac', 'musicbrainz 2/2 02.flac',
+    'releases 1/1',
+  ])
+})
+
+test('a cancelled lookup stops before the next track', async () => {
+  const fingerprinted: string[] = []
+  let release!: () => void
+  const held = new Promise<void>(r => { release = r })
+  const { app } = await setup({
+    fingerprint: async p => { fingerprinted.push(p); await held; return { fingerprint: 'fp', duration: 200 } },
+  })
+  const res = await app.inject({ method: 'POST', url: '/api/library/musicbrainz/lookup', payload: { paths: ['/lib/c/01.flac', '/lib/c/02.flac'] } })
+  const { jobId } = res.json()
+  assert.equal(cancelJob(jobId), 'cancelling')
+  release()
+  await waitForJob(jobId)
+  assert.equal(getJob(jobId)!.status, 'cancelled')
+  assert.deepEqual(fingerprinted, ['/lib/c/01.flac'])
 })
 
 test('lookup refuses paths outside the library and inbox', async () => {

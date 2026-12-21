@@ -4,23 +4,54 @@ import { artAfterAccept } from './acceptArt.js'
 import { fingerprintReleases } from './releaseCandidates.js'
 import { sendJSON, errorMessage } from '../lib/api.js'
 import { toast } from './Toast.jsx'
+import { jobClient, isActiveJob } from '../lib/jobClient.js'
+import { cancelJob } from './jobs.js'
+import { JobBar } from './JobProgress.jsx'
+import { lookupStageText } from './lookupProgress.js'
 
 // "Refetch from MusicBrainz" for library files: fingerprints the files, looks
-// up their recordings and the album's own release, then the shared release
-// picker. Used by the library editor and by batch refetch for one album.
+// up their recordings and the album's own release (a server job, whose
+// progress is shown track by track), then the shared release picker. Used by the library editor and by batch refetch for one album.
 // onlyKeys: only these tags can be written (finding the release ID for cover art).
 // addArt: false leaves cover art to the caller (the art step reloads its candidates).
 export default function LibraryReleaseDialog({ paths, artist, album, onClose, onApplied, onlyKeys, title = 'MUSICBRAINZ — SELECT RELEASE', note, addArt = true }) {
   const [lookup, setLookup] = React.useState(null)
   const [error, setError] = React.useState(null)
+  const [job, setJob] = React.useState(null)
+  const [stage, setStage] = React.useState(null)
+  const onCloseRef = React.useRef(onClose)
+  onCloseRef.current = onClose
+  // Callers may pass a new array on each render ([track.path]): only a change
+  // of the paths themselves starts the lookup again
+  const pathsKey = JSON.stringify(paths)
 
   React.useEffect(() => {
     let live = true
-    sendJSON('/api/library/musicbrainz/lookup', 'POST', { paths })
+    let started = null
+    const cancel = j => cancelJob(j.id).catch(() => {})
+    setJob(null); setStage(null)
+    jobClient.run('/api/library/musicbrainz/lookup', { paths: JSON.parse(pathsKey) }, {
+      onStart: j => {
+        started = j
+        // Closed before the server answered: stop it
+        if (live) setJob(j); else cancel(j)
+      },
+      onUpdate: j => { started = j; if (live) setJob(j) },
+      onEvent: e => { if (live) setStage(e) },
+    })
       .then(data => { if (live) setLookup(data) })
-      .catch(e => { if (live) setError(errorMessage(e)) })
-    return () => { live = false }
-  }, [paths])
+      .catch(e => {
+        if (!live) return
+        // Cancelled with the job bar's Cancel: nothing to pick from
+        if (e?.cancelled) onCloseRef.current()
+        else setError(errorMessage(e))
+      })
+    return () => {
+      live = false
+      // Closed while the lookup runs: stop it
+      if (started && (isActiveJob(started) || !started.status)) cancel(started)
+    }
+  }, [pathsKey])
 
   const rankInput = React.useMemo(() => lookup && ({
     fingerprint: fingerprintReleases(lookup.perPath ?? []),
@@ -74,8 +105,10 @@ export default function LibraryReleaseDialog({ paths, artist, album, onClose, on
           </>
         )}
         {!error && !lookup && (
-          <div style={{ padding: '20px 16px', fontSize: 13, color: 'var(--ink-3)' }}>
-            Fingerprinting {paths.length} track{paths.length !== 1 ? 's' : ''} and looking them up on MusicBrainz…
+          <div style={{ padding: '20px 16px' }}>
+            {job
+              ? <JobBar job={job} label={lookupStageText(stage, paths.length)} />
+              : <div style={{ fontSize: 13, color: 'var(--ink-3)' }}>{lookupStageText(null, paths.length)}</div>}
           </div>
         )}
         {lookup && (
