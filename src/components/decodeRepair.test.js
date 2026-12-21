@@ -17,6 +17,10 @@ test('adviceGroups: files grouped by cause, most needing replacement first; hits
   ]
   const { groups, other } = adviceGroups(hits)
   assert.deepEqual(groups.map(g => g.cause), ['corrupt_frames', 'mp3_frames', 'extra_data'])
+  // Non-standard tags come after the files to replace or check
+  const withTags = adviceGroups([...hits, hit('/m/t.flac', 'decode', advice('nonstandard_tags', { action: 'tags', repair: false }))])
+  assert.deepEqual(withTags.groups.map(g => g.cause), ['corrupt_frames', 'mp3_frames', 'nonstandard_tags', 'extra_data'])
+  assert.deepEqual(withTags.groups[2].repairPaths, [])
   const extra = groups.find(g => g.cause === 'extra_data')
   assert.deepEqual(extra.files.map(f => f.path), ['/m/a.flac', '/m/c.flac'])
   assert.deepEqual(extra.repairPaths, ['/m/a.flac', '/m/c.flac'])
@@ -31,7 +35,8 @@ test('adviceGroups: files grouped by cause, most needing replacement first; hits
 
 test('every audio state and action has words', () => {
   for (const a of ['intact', 'damaged', 'unknown']) assert.ok(AUDIO_WORD[a])
-  for (const a of ['repair', 'replace', 'check']) assert.ok(ACTION_WORD[a])
+  for (const a of ['repair', 'replace', 'check', 'tags']) assert.ok(ACTION_WORD[a])
+  assert.equal(ACTION_WORD.tags, 'Move to standard tags')
 })
 
 test('previewRepair and runRepair send only files the preview accepted, as previewed', async () => {
@@ -67,4 +72,7 @@ test('repairOutcome: one line for the toast', () => {
   assert.equal(repairOutcome({ repaired: [{ path: '/m/a.flac' }], refused: [] }, 'lossless'), 'Repaired 1 file')
   assert.equal(repairOutcome({ repaired: [{}, {}], refused: [{ path: '/m/c.flac', error: 'changed since the preview' }] }, 'salvage'),
     'Salvaged 2 files; 1 not changed: c.flac: changed since the preview')
+  // A copy left in the holding folder is named, so the user can find it
+  const held = repairOutcome({ repaired: [], refused: [{ path: '/m/c.flac', error: 'not swapped', heldAt: '/m/.graffiti-duplicates/c.flac' }] }, 'lossless')
+  assert.match(held, /A copy of the original is in the holding folder: \/m\/\.graffiti-duplicates\/c\.flac/)
 })

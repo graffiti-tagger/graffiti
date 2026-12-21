@@ -16,11 +16,19 @@
 // under the file's path lock; a file that changed since the preview is
 // refused. The original is copied to the holding folder first, unless the
 // user chose not to (lossless only).
+//
+// Tag data is never removed. Tag blocks of other formats around the stream
+// (ID3v2 in front; APEv2, ID3v1, Lyrics3 after the audio) are not junk: both
+// kinds of repair keep them byte for byte, and only bytes no format claims
+// are removed. Moving their values into the FLAC's own tags is the tag
+// format fix's job ("Move to standard tags"), not this one's.
 import fs from 'fs/promises'
 import { constants as fsConstants } from 'fs'
 import path from 'path'
 import { createHash } from 'crypto'
-import { readFlacLayout, NotFlacError, type FlacLayout, type MetaBlock } from './flacStructure.js'
+
+const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex')
+import { readFlacLayout, tagsAtEnd, NotFlacError, type FlacLayout, type MetaBlock, type TagSpan } from './flacStructure.js'
 import { replaceViaWorkFile } from '../workFile.js'
 import { spawnTool, runTool, timeoutForFiles, DECODE_BASE_MS, DECODE_MS_PER_MB, TAG_TOOL_TIMEOUT_MS } from '../runTool.js'
 import type Database from 'better-sqlite3'
@@ -41,6 +49,17 @@ export interface RepairBins { flac: string; ffmpeg: string; metaflac: string }
 /** Refused: nothing was changed. */
 export class RepairRefused extends Error {}
 
+/**
+ * The repaired file was proved, but could not be put in place of the
+ * original (the rename failed). The original is unchanged; the copy of it
+ * made in the holding folder is left there, at heldAt.
+ */
+export class RepairNotSwapped extends Error {
+  constructor(cause: Error, readonly heldAt: string) {
+    super(`The repaired file could not replace the original (${cause.message}). The file was not changed; a copy of the original was left in the holding folder: ${heldAt}`)
+  }
+}
+
 /** Files above this are not read into memory for a repair. */
 export const MAX_REPAIR_BYTES = 1024 * 1024 * 1024
 
@@ -56,6 +75,8 @@ export interface RepairPlan {
   changes: string[]
   /** What will not be kept. */
   dropped: string[]
+  /** Tag blocks of other formats, kept as they are. */
+  kept: string[]
   /** Salvage: the audio lost. */
   loss?: { samples: number; seconds: number; text: string }
 }
@@ -63,6 +84,8 @@ export interface RepairPlan {
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
 const secs = (s: number) => (s < 10 ? s.toFixed(2) : s.toFixed(1))
+
+const TAG_NAMES: Record<TagSpan['kind'], string> = { id3v2: 'ID3v2', id3v1: 'ID3v1', apev2: 'APEv2', lyrics3: 'Lyrics3' }
 
 function id3v1Text(tail: Buffer): string {
   const field = (from: number, to: number) => tail.toString('latin1', from, to).replace(/\0.*$/s, '').trim()
@@ -101,9 +124,9 @@ function metadataPlan(layout: FlacLayout, mode: RepairMode): { keep: MetaBlock[]
 const metadataDamaged = (layout: FlacLayout) => layout.metadataProblem !== null || layout.blocks.some(b => b.problem !== null)
 
 /** What a repair would do to a file with this layout (buf: its bytes). */
-export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode): Pick<RepairPlan, 'refused' | 'changes' | 'dropped' | 'loss'> {
+export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode): Pick<RepairPlan, 'refused' | 'changes' | 'dropped' | 'kept' | 'loss'> {
   const si = layout.streamInfo
-  const none = { changes: [], dropped: [] }
+  const none = { changes: [], dropped: [], kept: [] }
   if (!si) return { ...none, refused: 'The STREAMINFO block, which describes the audio, is damaged: it cannot be rebuilt. Replace or re-rip the file.' }
   if (layout.audioStart < 0) return { ...none, refused: 'No audio frames were found. Replace or re-rip the file.' }
   const damagedSamples = layout.damaged.reduce((n, d) => n + d.samples, 0)
@@ -122,13 +145,24 @@ export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode
   if (layout.junkBefore) changes.push(`Remove ${plural(layout.junkBefore, 'byte')} of junk before the stream`)
   changes.push(...meta.changes)
   const t = layout.trailing
-  if (t) {
-    const v1 = t.kind === 'id3v1' ? id3v1Text(buf.subarray(t.offset)) : ''
-    const kind = t.kind === 'id3v1' ? `: an ID3v1 tag${v1}` : t.kind === 'ape' ? ': an APE tag' : t.kind === 'zeros' ? ' (zeros)' : ''
-    changes.push(`Remove ${plural(t.length, 'byte')} after the audio${kind}`)
-    if (t.kind === 'id3v1' || t.kind === 'ape') dropped.push(`The ${t.kind === 'id3v1' ? 'ID3v1' : 'APE'} tag after the audio${v1}: FLAC players ignore it; the FLAC's own tags are kept`)
-  }
+  if (t?.junk) changes.push(`Remove ${plural(t.junk, 'byte')} of unrecognised data after the audio${t.junkZeros ? ' (zeros)' : ''}`)
   if (mode === 'lossless' && !si.md5Set) changes.push('Store the MD5 of the audio, worked out from the decoded audio')
+  // Tag blocks of other formats: kept as they are, never removed here
+  const tags = [
+    ...layout.frontTags.map(tag => ({ tag, where: 'before the stream' })),
+    ...endTags(buf, layout).map(tag => ({ tag, where: 'after the audio' })),
+  ]
+  const kept = tags.map(({ tag, where }) => {
+    const v1 = tag.kind === 'id3v1' ? id3v1Text(buf.subarray(tag.offset, tag.offset + 128)) : ''
+    return `Keep the ${TAG_NAMES[tag.kind]} tag ${where}${v1} as it is: Move to standard tags copies its values into the FLAC's own tags`
+  })
+  if (mode === 'lossless' && changes.length === 0) {
+    if (tags.length) {
+      const names = [...new Set(tags.map(({ tag }) => TAG_NAMES[tag.kind]))].join(' and ')
+      return { ...none, refused: `Nothing to repair: besides the audio, which is intact, the file has only non-standard tags (${names}), and Repair never removes tag data. Use Move to standard tags (the tag format fix): it copies their values into the FLAC's own tags, then removes them.` }
+    }
+    return { ...none, refused: 'Nothing to repair: the stream around the audio is sound. If the decode still fails, the audio may not match its MD5: replace or re-rip the file.' }
+  }
   let loss: RepairPlan['loss']
   if (mode === 'salvage') {
     const where = layout.damaged.map(d => clock(d.atSample / si.sampleRate))
@@ -144,10 +178,7 @@ export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode
   } else {
     changes.push(`Keep the audio frames byte for byte (${plural(layout.audioEnd - layout.audioStart, 'byte')})`)
   }
-  if (mode === 'lossless' && changes.length === 1) {
-    return { ...none, refused: 'Nothing to repair: the stream around the audio is sound. If the decode still fails, the audio may not match its MD5: replace or re-rip the file.' }
-  }
-  return { refused: null, changes, dropped, ...(loss ? { loss } : {}) }
+  return { refused: null, changes, dropped, kept, ...(loss ? { loss } : {}) }
 }
 
 async function statStamp(filePath: string) {
@@ -173,7 +204,7 @@ export async function planRepair(filePath: string, mode: RepairMode): Promise<Re
   const stamp = await statStamp(filePath)
   const base = { path: filePath, ...stamp, mode }
   const read = await readLayout(filePath)
-  if ('refused' in read) return { ...base, refused: read.refused, changes: [], dropped: [] }
+  if ('refused' in read) return { ...base, refused: read.refused, changes: [], dropped: [], kept: [] }
   return { ...base, ...describeRepair(read.buf, read.layout, mode) }
 }
 
@@ -205,13 +236,40 @@ function metadataBytes(buf: Buffer, layout: FlacLayout, keep: MetaBlock[], strea
 
 const streamInfoBody = (buf: Buffer, layout: FlacLayout) => Buffer.from(buf.subarray(layout.blocks[0].offset + 4, layout.blocks[0].offset + 4 + 34))
 
-/** The new file of a lossless repair, ending the audio at `end`; md5At: where STREAMINFO's MD5 is in it. */
-function losslessBytes(buf: Buffer, layout: FlacLayout, end: number): { data: Buffer; md5At: number } {
-  const head = buf.subarray(0, layout.id3v2Length)
+/** The tag blocks after the audio, wherever its last frame ends. */
+function endTags(buf: Buffer, layout: FlacLayout): TagSpan[] {
+  if (layout.audioStart < 0) return []
+  // From the audio's end, so one appended right after it is found too
+  const after = tagsAtEnd(buf, layout.audioEnd)
+  return after.tags.length ? after.tags : tagsAtEnd(buf, layout.audioStart).tags
+}
+
+/** Where the first tag block after the audio starts: no last frame may end past it. */
+const audioLimit = (buf: Buffer, layout: FlacLayout) => Math.min(buf.length, ...endTags(buf, layout).map(t => t.offset))
+
+/**
+ * A new file in three parts: the ID3v2 tags in front and the tag blocks
+ * after the audio, both as they were, and the FLAC stream between, which
+ * is what gets proved. md5At: where STREAMINFO's MD5 is in the stream.
+ */
+interface NewFile { head: Buffer; stream: Buffer; tail: Buffer; md5At: number }
+
+const MD5_AT = 4 + 4 + 18
+
+function tagBytes(buf: Buffer, layout: FlacLayout, end: number): { head: Buffer; tail: Buffer } {
+  const tail = tagsAtEnd(buf, end).tags
+  return {
+    head: Buffer.concat(layout.frontTags.map(t => buf.subarray(t.offset, t.offset + t.length))),
+    tail: Buffer.concat(tail.map(t => buf.subarray(t.offset, t.offset + t.length))),
+  }
+}
+
+/** The new file of a lossless repair, ending the audio at `end`. */
+function losslessBytes(buf: Buffer, layout: FlacLayout, end: number): NewFile {
   const meta = metadataDamaged(layout)
     ? metadataBytes(buf, layout, metadataPlan(layout, 'lossless').keep, streamInfoBody(buf, layout))
     : buf.subarray(layout.streamStart, layout.audioStart)
-  return { data: Buffer.concat([head, meta, buf.subarray(layout.audioStart, end)]), md5At: head.length + 8 + 18 }
+  return { ...tagBytes(buf, layout, end), stream: Buffer.concat([meta, buf.subarray(layout.audioStart, end)]), md5At: MD5_AT }
 }
 
 // CRCs as in flacStructure.ts, for the frames a salvage makes
@@ -262,7 +320,7 @@ export function silentFrame(number: number, blocksize: number, channels: number,
  * silence, ending at the last whole frame. STREAMINFO gets the new total,
  * frame sizes unknown (0) and no MD5 yet.
  */
-function salvageBytes(buf: Buffer, layout: FlacLayout, end: number): { data: Buffer; md5At: number } {
+function salvageBytes(buf: Buffer, layout: FlacLayout, end: number): NewFile {
   const si = layout.streamInfo!
   const fixed = buf[layout.audioStart + 1] === 0xf8
   const parts: Buffer[] = []
@@ -287,9 +345,8 @@ function salvageBytes(buf: Buffer, layout: FlacLayout, end: number): { data: Buf
   info[13] = (info[13] & 0xf0) | Math.floor(sample / 2 ** 32)
   info.writeUInt32BE(sample % 2 ** 32, 14)
   info.fill(0, 18, 34)
-  const head = buf.subarray(0, layout.id3v2Length)
   const meta = metadataBytes(buf, layout, metadataPlan(layout, 'salvage').keep, info)
-  return { data: Buffer.concat([head, meta, ...parts]), md5At: head.length + 8 + 18 }
+  return { ...tagBytes(buf, layout, end), stream: Buffer.concat([meta, ...parts]), md5At: MD5_AT }
 }
 
 // --- Tools -------------------------------------------------------------------------
@@ -358,6 +415,7 @@ export interface RepairResult {
   mode: RepairMode
   changes: string[]
   dropped: string[]
+  kept: string[]
   loss?: RepairPlan['loss']
   /** Where the original was kept, or null. */
   heldAt: string | null
@@ -395,38 +453,57 @@ export async function repairFile(filePath: string, mode: RepairMode, opts: Repai
   if (mode === 'lossless' && !pcmBefore && !si.md5Set) {
     throw new RepairRefused('The original neither decodes with ffmpeg nor has an MD5, so a repair could not be proved to keep the audio.')
   }
-  // One try per candidate end of the last frame, the likeliest first
-  const builds = layout.lastFrameEnds.slice(0, 8)
+  // One try per candidate end of the last frame, the likeliest first; none
+  // may end inside a tag block after the audio
+  const limit = audioLimit(buf, layout)
+  const builds = layout.lastFrameEnds.filter(end => end <= limit).slice(0, 8)
     .map(end => () => mode === 'lossless' ? losslessBytes(buf, layout, end) : salvageBytes(buf, layout, end))
   let lastProblem = 'the repair could not be proved'
   for (const build of builds) {
     let result: RepairResult | null = null
+    let heldAt: string | null = null
     try {
       await replaceViaWorkFile(filePath, async work => {
-        const { data, md5At } = build()
+        const { head, stream, tail, md5At } = build()
+        // The stream is proved on its own (tag blocks around it would read as
+        // lost sync), then put between the tags as they were
+        const bare = `${work}.stream`
+        let proved: Buffer
+        try {
+          await fs.writeFile(bare, stream, { flag: 'wx' })
+          // No MD5 (or a salvage): store the MD5 of what the new file decodes to
+          const md5 = mode === 'salvage' || !si.md5Set ? 'new' : 'original'
+          if (md5 === 'new') {
+            const sum = await decodedMd5(bare, opts.bins.flac)
+            const fh = await fs.open(bare, 'r+')
+            try { await fh.write(sum, 0, 16, md5At) } finally { await fh.close() }
+          }
+          if (mode === 'salvage') {
+            await runTool(opts.bins.metaflac, ['--add-seekpoint=10s', bare], { timeoutMs: TAG_TOOL_TIMEOUT_MS, file: filePath })
+          }
+          // The proof: a clean flac -t (frames and MD5), and for lossless the same decoded audio
+          const problem = await flacTestProblem(bare, opts.bins.flac)
+          if (problem) throw new RepairRefused(`The repaired file does not pass flac -t: ${problem}`)
+          const pcmAfter = mode === 'lossless' ? await pcmHash(bare, opts.bins.ffmpeg) : null
+          if (mode === 'lossless' && pcmBefore && pcmAfter !== pcmBefore) throw new RepairRefused('The repaired file decodes to different audio')
+          proved = await fs.readFile(bare)
+          result = { path: filePath, mode, changes: plan.changes, dropped: plan.dropped, kept: plan.kept, ...(plan.loss ? { loss: plan.loss } : {}), heldAt: null, proof: { pcmBefore, pcmAfter, md5 } }
+        } finally {
+          await fs.rm(bare, { force: true })
+        }
+        const data = Buffer.concat([head, proved, tail])
         await fs.writeFile(work, data, { flag: 'wx' })
-        // No MD5 (or a salvage): store the MD5 of what the new file decodes to
-        const md5 = mode === 'salvage' || !si.md5Set ? 'new' : 'original'
-        if (md5 === 'new') {
-          const sum = await decodedMd5(work, opts.bins.flac)
-          const fh = await fs.open(work, 'r+')
-          try { await fh.write(sum, 0, 16, md5At) } finally { await fh.close() }
-        }
-        if (mode === 'salvage') {
-          await runTool(opts.bins.metaflac, ['--add-seekpoint=10s', work], { timeoutMs: TAG_TOOL_TIMEOUT_MS, file: filePath })
-        }
         await flush(work)
-        // The proof: a clean flac -t (frames and MD5), and for lossless the same decoded audio
-        const problem = await flacTestProblem(work, opts.bins.flac)
-        if (problem) throw new RepairRefused(`The repaired file does not pass flac -t: ${problem}`)
-        const pcmAfter = mode === 'lossless' ? await pcmHash(work, opts.bins.ffmpeg) : null
-        if (mode === 'lossless' && pcmBefore && pcmAfter !== pcmBefore) throw new RepairRefused('The repaired file decodes to different audio')
+        // What is on disk is what was proved, with the tags around it
+        if (sha256(await fs.readFile(work)) !== sha256(data)) throw new RepairRefused('The repaired file did not read back as written')
         // Not changed meanwhile by anything else
         if (!sameStamp(await statStamp(filePath), opts.expect)) throw changedSince(filePath)
-        const heldAt = opts.keep ? await copyToHolding(filePath, opts.keep.root, opts.keep.holding) : null
-        result = { path: filePath, mode, changes: plan.changes, dropped: plan.dropped, ...(plan.loss ? { loss: plan.loss } : {}), heldAt, proof: { pcmBefore, pcmAfter, md5 } }
+        heldAt = opts.keep ? await copyToHolding(filePath, opts.keep.root, opts.keep.holding) : null
+        result!.heldAt = heldAt
       })
     } catch (err) {
+      // Past the holding copy only the rename is left: the original is as it was
+      if (heldAt) throw new RepairNotSwapped(err as Error, heldAt)
       if (!(err instanceof RepairRefused) || /changed since/.test(err.message)) throw err
       lastProblem = err.message
       continue
@@ -449,7 +526,8 @@ export interface RepairRequest {
 
 export interface RepairJobResult {
   repaired: RepairResult[]
-  refused: Array<{ path: string; error: string }>
+  /** heldAt: where a copy of the original was left, when the repair failed after making it. */
+  refused: Array<{ path: string; error: string; heldAt?: string }>
 }
 
 /** What the repair job needs besides the request. */
@@ -473,10 +551,10 @@ export async function previewRepairs(db: Database.Database, paths: string[], mod
   for (const p of [...new Set(paths)]) {
     const problem = await indexProblem(db, p)
     if (problem) {
-      plans.push({ path: p, size: 0, mtime: 0, mode, refused: problem, changes: [], dropped: [] })
+      plans.push({ path: p, size: 0, mtime: 0, mode, refused: problem, changes: [], dropped: [], kept: [] })
       continue
     }
-    plans.push(await planRepair(p, mode).catch(err => ({ path: p, size: 0, mtime: 0, mode, refused: (err as Error).message, changes: [], dropped: [] })))
+    plans.push(await planRepair(p, mode).catch(err => ({ path: p, size: 0, mtime: 0, mode, refused: (err as Error).message, changes: [], dropped: [], kept: [] })))
   }
   return plans
 }
@@ -505,7 +583,7 @@ export async function runRepairs(request: RepairRequest, deps: RepairJobDeps, pr
       })
       result.repaired.push(repaired)
       log.info('integrity', `${request.mode === 'salvage' ? 'Salvaged' : 'Repaired'}: ${repaired.changes.join('; ')}`, {
-        path: file.path, details: { mode: request.mode, heldAt: repaired.heldAt, dropped: repaired.dropped, loss: repaired.loss ?? null, proof: repaired.proof },
+        path: file.path, details: { mode: request.mode, heldAt: repaired.heldAt, dropped: repaired.dropped, kept: repaired.kept, loss: repaired.loss ?? null, proof: repaired.proof },
       })
       // The index and the decode result follow the new file
       await uncancellable(async () => {
@@ -516,8 +594,9 @@ export async function runRepairs(request: RepairRequest, deps: RepairJobDeps, pr
       }).catch(err => log.warn('integrity', `Repaired, but not checked again: ${(err as Error).message}`, { path: file.path }))
     } catch (err) {
       if (isCancelled(err)) throw err
-      result.refused.push({ path: file.path, error: (err as Error).message })
-      log.warn('integrity', `Not ${request.mode === 'salvage' ? 'salvaged' : 'repaired'}: ${(err as Error).message}`, { path: file.path, details: { mode: request.mode } })
+      const heldAt = err instanceof RepairNotSwapped ? err.heldAt : undefined
+      result.refused.push({ path: file.path, error: (err as Error).message, ...(heldAt ? { heldAt } : {}) })
+      log.warn('integrity', `Not ${request.mode === 'salvage' ? 'salvaged' : 'repaired'}: ${(err as Error).message}`, { path: file.path, details: { mode: request.mode, ...(heldAt ? { heldAt } : {}) } })
     }
     progress(++done)
   }

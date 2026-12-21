@@ -1,6 +1,8 @@
 // Damaged FLAC files for the decode advice and repair tests: one good file
 // (tags, a picture, a seek table, padding), then copies with junk around
-// the stream, damaged metadata, a cut, a flipped bit or a bad MD5.
+// the stream, damaged metadata, a cut, a flipped bit or a bad MD5; and copies
+// with tag blocks of other formats (ID3v2, APEv2, ID3v1), which are tag
+// data, not junk, alone or with real junk beside them.
 // Shared by test files; not a test file itself.
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -14,6 +16,29 @@ export interface DamagedFlac {
   badComment: string; badBlockLength: string
   truncated: string; bitFlip: string
   noMd5: string; badMd5: string
+  /** Tag blocks of other formats: only tags; tags with junk; a cut file with a tag. */
+  apev2: string; junkAndTags: string; id3v2Junk: string; id3v2Stacked: string; truncatedId3v1: string
+  /** The exact bytes of those tag blocks, as written. */
+  tags: { id3v2: Buffer; apev2: Buffer; id3v1: Buffer }
+}
+
+/** An APEv2 tag with a header and a footer, holding these text items. */
+export function apeTag(items: Record<string, string>): Buffer {
+  const body = Buffer.concat(Object.entries(items).map(([k, v]) => {
+    const value = Buffer.from(v, 'utf8')
+    const head = Buffer.alloc(8); head.writeUInt32LE(value.length, 0)
+    return Buffer.concat([head, Buffer.from(`${k}\0`, 'latin1'), value])
+  }))
+  const frame = (isHeader: boolean) => {
+    const b = Buffer.alloc(32)
+    b.write('APETAGEX', 0, 'latin1')
+    b.writeUInt32LE(2000, 8)
+    b.writeUInt32LE(body.length + 32, 12)
+    b.writeUInt32LE(Object.keys(items).length, 16)
+    b.writeUInt32LE((0x80000000 | (isHeader ? 0x20000000 : 0)) >>> 0, 20)
+    return b
+  }
+  return Buffer.concat([frame(true), body, frame(false)])
 }
 
 /** Offsets of each metadata block's header in a FLAC file with no ID3v2 tag. */
@@ -64,11 +89,18 @@ export function damagedFlacFixtures(): Promise<DamagedFlac | null> {
       const write = async (name: string, data: Buffer) => { const out = p(name); await writeFile(out, data); return out }
       f.junkBefore = await write('junk_before.flac', Buffer.concat([Buffer.alloc(300), good]))
       // A minimal ID3v2.3 tag: header and 16 bytes of padding
-      f.id3v2 = await write('id3v2.flac', Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 16]), Buffer.alloc(16), good]))
+      const id3 = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 16]), Buffer.alloc(16)])
+      f.id3v2 = await write('id3v2.flac', Buffer.concat([id3, good]))
       f.junkAfter = await write('junk_after.flac', Buffer.concat([good, Buffer.from('GARBAGE'.repeat(50))]))
       const v1 = Buffer.alloc(128)
       v1.write('TAG'); v1.write('Old Title', 3); v1.write('Old Artist', 33)
       f.id3v1 = await write('id3v1.flac', Buffer.concat([good, v1]))
+      const ape = apeTag({ Title: 'Ape Title', Artist: 'Ape Artist' })
+      f.tags = { id3v2: id3, apev2: ape, id3v1: v1 }
+      f.apev2 = await write('apev2.flac', Buffer.concat([good, ape]))
+      f.junkAndTags = await write('junk_and_tags.flac', Buffer.concat([good, Buffer.from('GARBAGE'.repeat(50)), ape, v1]))
+      f.id3v2Junk = await write('id3v2_junk.flac', Buffer.concat([id3, Buffer.from('JUNK'.repeat(25)), good]))
+      f.id3v2Stacked = await write('id3v2_stacked.flac', Buffer.concat([id3, id3, good]))
       const blocks = blockOffsets(good)
       const vc = blocks.find(b => b.type === 4)!
       // The vendor string's length runs far past the block
@@ -79,6 +111,7 @@ export function damagedFlacFixtures(): Promise<DamagedFlac | null> {
       longer.writeUIntBE(vc.length + 5000, vc.at + 1, 3)
       f.badBlockLength = await write('bad_block_length.flac', longer)
       f.truncated = await write('truncated.flac', good.subarray(0, Math.floor(good.length * 0.6)))
+      f.truncatedId3v1 = await write('truncated_id3v1.flac', Buffer.concat([good.subarray(0, Math.floor(good.length * 0.6)), v1]))
       const flip = Buffer.from(good)
       flip[frameNear(flip, 0.4) + 200] ^= 0x01
       f.bitFlip = await write('bit_flip.flac', flip)

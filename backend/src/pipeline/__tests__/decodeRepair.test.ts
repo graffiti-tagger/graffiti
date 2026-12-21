@@ -1,10 +1,11 @@
-import { test } from 'node:test'
+import { test, mock } from 'node:test'
+import fsp from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { copyFile, mkdtemp, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { planRepair, repairFile, RepairRefused, pcmHash, type RepairMode } from '../decodeRepair.js'
+import { planRepair, repairFile, RepairRefused, RepairNotSwapped, pcmHash, type RepairMode } from '../decodeRepair.js'
 import { decodeFacts } from '../decodeCheck.js'
 import { classifyDecode } from '../decodeErrors.js'
 import { BINS, execFileP } from '../../__tests__/helpers.js'
@@ -58,13 +59,12 @@ test('the damaged fixtures are classified from the decode, as the Health page sh
   assert.equal(await cause(f.good), null)
 })
 
-test('lossless repairs: junk before and after, an ID3v1 tag, no MD5: back to the good file byte for byte', async t => {
+test('lossless repairs: junk before and after, no MD5: back to the good file byte for byte', async t => {
   const f = await setup(t); if (!f) return
   const good = await readFile(f.good)
   for (const [src, change] of [
     [f.junkBefore, /Remove 300 bytes of junk before the stream/],
-    [f.junkAfter, /Remove 350 bytes after the audio/],
-    [f.id3v1, /ID3v1 tag/],
+    [f.junkAfter, /Remove 350 bytes of unrecognised data after the audio/],
     [f.noMd5, /Store the MD5 of the audio/],
   ] as const) {
     const lib = await library(src)
@@ -80,8 +80,74 @@ test('lossless repairs: junk before and after, an ID3v1 tag, no MD5: back to the
     assert.equal(sha(await readFile(result.heldAt!)), sha(before))
     assert.equal(await flacTest(lib.file), '')
   }
-  const v1 = await planRepair((await library(f.id3v1)).file, 'lossless')
-  assert.ok(v1.dropped.some(d => /ID3v1 tag.*Old Title.*Old Artist/.test(d)), v1.dropped.join(' | '))
+})
+
+test('tag blocks of other formats are tag data: Repair keeps them byte for byte and removes only unrecognised bytes', async t => {
+  const f = await setup(t); if (!f) return
+  const good = await readFile(f.good)
+  // Only tags around the audio: nothing for Repair to do; Move to standard tags is the fix
+  for (const src of [f.id3v1, f.apev2, f.id3v2Stacked]) {
+    const lib = await library(src)
+    const before = sha(await readFile(lib.file))
+    const plan = await planRepair(lib.file, 'lossless')
+    assert.match(plan.refused ?? '', /Move to standard tags/, src)
+    await assert.rejects(repair(lib.file, 'lossless', lib.root, lib.holding), RepairRefused)
+    assert.equal(sha(await readFile(lib.file)), before, src)
+    assert.deepEqual(await readdir(join(lib.root, 'Artist', 'Album')), ['track.flac'])
+  }
+  // Junk, then an APEv2 and an ID3v1 tag: the junk goes, the tags stay exactly as they were
+  const lib = await library(f.junkAndTags)
+  const plan = await planRepair(lib.file, 'lossless')
+  assert.equal(plan.refused, null)
+  assert.ok(plan.changes.some(c => /Remove 350 bytes of unrecognised data after the audio/.test(c)), plan.changes.join(' | '))
+  assert.ok(plan.kept.some(k => /APEv2 tag after the audio/.test(k)), plan.kept.join(' | '))
+  assert.ok(plan.kept.some(k => /ID3v1 tag after the audio.*Old Title.*Old Artist/.test(k)), plan.kept.join(' | '))
+  assert.ok(plan.kept.every(k => /Move to standard tags/.test(k)))
+  assert.deepEqual(plan.dropped, [])
+  const result = await repair(lib.file, 'lossless', lib.root, lib.holding)
+  assert.equal(sha(await readFile(lib.file)), sha(Buffer.concat([good, f.tags.apev2, f.tags.id3v1])))
+  assert.deepEqual(result.kept, plan.kept)
+  // An ID3v2 tag in front, junk after it: the tag stays
+  const front = await library(f.id3v2Junk)
+  const frontPlan = await planRepair(front.file, 'lossless')
+  assert.ok(frontPlan.changes.some(c => /Remove 100 bytes of junk before the stream/.test(c)), frontPlan.changes.join(' | '))
+  assert.ok(frontPlan.kept.some(k => /ID3v2 tag before the stream/.test(k)))
+  await repair(front.file, 'lossless', front.root, front.holding)
+  assert.equal(sha(await readFile(front.file)), sha(Buffer.concat([f.tags.id3v2, good])))
+  // Salvage keeps a tag after the audio of a file cut short
+  const cut = await library(f.truncatedId3v1)
+  const cutPlan = await planRepair(cut.file, 'salvage')
+  assert.equal(cutPlan.refused, null)
+  assert.ok(cutPlan.kept.some(k => /ID3v1 tag after the audio/.test(k)), cutPlan.kept.join(' | '))
+  await repair(cut.file, 'salvage', cut.root, cut.holding)
+  const salvaged = await readFile(cut.file)
+  assert.equal(sha(salvaged.subarray(-128)), sha(f.tags.id3v1))
+  // The stream before the tag is whole
+  const bare = join(cut.root, 'bare.flac')
+  await writeFile(bare, salvaged.subarray(0, -128))
+  assert.equal(await flacTest(bare), '')
+})
+
+test('a swap that fails after the original was copied to the holding folder says where the copy is', async t => {
+  const f = await setup(t); if (!f) return
+  const lib = await library(f.junkAfter)
+  const before = sha(await readFile(lib.file))
+  const held = join(lib.holding, 'Artist', 'Album', 'track.flac')
+  const rename = mock.method(fsp, 'rename', async () => { throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' }) })
+  let err: unknown
+  try {
+    err = await repair(lib.file, 'lossless', lib.root, lib.holding).then(() => null, e => e)
+  } finally {
+    rename.mock.restore()
+  }
+  assert.ok(err instanceof RepairNotSwapped, String(err))
+  assert.equal(err.heldAt, held)
+  assert.ok(err.message.includes(held), err.message)
+  assert.match(err.message, /EXDEV/)
+  // The file is as it was, the copy is whole, no work file is left
+  assert.equal(sha(await readFile(lib.file)), before)
+  assert.equal(sha(await readFile(held)), before)
+  assert.deepEqual(await readdir(join(lib.root, 'Artist', 'Album')), ['track.flac'])
 })
 
 test('lossless repairs: damaged metadata is rebuilt, the audio is unchanged', async t => {

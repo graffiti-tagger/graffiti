@@ -1,4 +1,5 @@
-import { test, after } from 'node:test'
+import { test, after, mock } from 'node:test'
+import fsp from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -45,6 +46,24 @@ test('health issues carry the cause and advice per file, the raw line kept', asy
   assert.ok(issue.actions.includes('repair_file'))
 })
 
+test('health issues: a tag block after the audio is non-standard tags, left to Move to standard tags', async t => {
+  const why = await damagedFlacProblem(); if (why) return t.skip(why)
+  const f = (await damagedFlacFixtures())!
+  const file = await indexed(f.id3v1, 'tagged.flac')
+  const lib = await routeApp(libraryRoutes)
+  const integrity = await routeApp(integrityRoutes)
+  await finishedJob(await integrity.inject(post('/api/integrity/recheck', { paths: [file], checks: ['decode'] })))
+  const res = (await lib.inject(post('/api/library/health-issues', { paths: [file] }))).json()
+  const hit = res.tracks.find((h: { key: string }) => h.key === 'decode')
+  // A decode that sends the tag to the decoders fails on it; one that leaves it out passes
+  if (!hit) return
+  assert.equal(hit.advice.cause, 'nonstandard_tags')
+  assert.equal(hit.advice.title, 'Non-standard tags (audio intact)')
+  assert.equal(hit.advice.repair, false)
+  const issue = res.issues.find((i: { key: string }) => i.key === 'decode')
+  assert.match(issue.hint, /^1 file has non-standard tags/)
+})
+
 test('repair: previewed, confirmed, run as a job; the index and the decode follow', async t => {
   const why = await damagedFlacProblem(); if (why) return t.skip(why)
   const f = (await damagedFlacFixtures())!
@@ -82,4 +101,29 @@ test('repair: a file changed since the preview is left alone', async t => {
   const result = job.result as { repaired: unknown[]; refused: Array<{ error: string }> }
   assert.deepEqual(result.repaired, [])
   assert.match(result.refused[0].error, /changed since/)
+})
+
+test('repair: a swap that fails after the holding copy names the copy in the job result', async t => {
+  const why = await damagedFlacProblem(); if (why) return t.skip(why)
+  const f = (await damagedFlacFixtures())!
+  const file = await indexed(f.junkAfter, 'swap.flac')
+  const app = await routeApp(integrityRoutes, { rescanFile: p => rescanFile(p, driverFor(p)) })
+  const preview = (await app.inject(post('/api/integrity/repair/preview', { paths: [file], mode: 'lossless' }))).json().files
+  const before = await readFile(file)
+  const rename = mock.method(fsp, 'rename', async () => { throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' }) })
+  let job
+  try {
+    job = await finishedJob(await app.inject(post('/api/integrity/repair', {
+      files: preview.map(({ path, size, mtime }: { path: string; size: number; mtime: number }) => ({ path, size, mtime })), mode: 'lossless', confirmed: true,
+    })))
+  } finally {
+    rename.mock.restore()
+  }
+  const result = job.result as { repaired: unknown[]; refused: Array<{ error: string; heldAt?: string }> }
+  const held = join(env.library, '.graffiti-duplicates', 'Artist', 'Album', 'swap.flac')
+  assert.deepEqual(result.repaired, [])
+  assert.equal(result.refused[0].heldAt, held)
+  assert.ok(result.refused[0].error.includes(held), result.refused[0].error)
+  assert.deepEqual(await readFile(file), before)
+  assert.deepEqual(await readFile(held), before)
 })

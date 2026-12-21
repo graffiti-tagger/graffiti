@@ -9,12 +9,16 @@
 //   some audio can be kept (FLAC), a salvage that loses the damaged part is
 //   offered as an option, never by default.
 // - check: not enough to say; listen to it, or re-check.
+// - tags: the extra bytes are a tag block of another format (ID3v1, APEv2
+//   at the end of a FLAC file). That is tag data, not junk: the tag format
+//   fix ("Move to standard tags") copies its values into the FLAC's own
+//   tags before removing it. Repair never removes tag data.
 // The tools are those of the Docker image: flac -t for FLAC, ffmpeg for all.
 import type { DecodeFacts } from './decodeCheck.js'
 import { currentProbes } from './integrityChecks.js'
 
 export type DecodeCause =
-  | 'extra_data' | 'bad_metadata' | 'md5_unset' | 'md5_mismatch' | 'truncated' | 'corrupt_frames' | 'lost_sync'
+  | 'extra_data' | 'nonstandard_tags' | 'bad_metadata' | 'md5_unset' | 'md5_mismatch' | 'truncated' | 'corrupt_frames' | 'lost_sync'
   | 'mp3_junk' | 'mp3_frames' | 'ogg_crc' | 'm4a_index' | 'aac_frames' | 'no_audio' | 'tool_failed' | 'unknown'
 
 export interface CauseInfo {
@@ -25,7 +29,7 @@ export interface CauseInfo {
   /** Whether the audio itself is affected. */
   audio: 'intact' | 'damaged' | 'unknown'
   /** The course of action. */
-  action: 'repair' | 'replace' | 'check'
+  action: 'repair' | 'replace' | 'check' | 'tags'
   actionText: string
   /** Whether a lossless repair can fix it (FLAC only). */
   repairable: boolean
@@ -38,9 +42,15 @@ const REPLACE = 'Replace it from another copy, or re-rip it.'
 export const DECODE_CAUSES: Record<DecodeCause, CauseInfo> = {
   extra_data: {
     title: 'Extra data before or after the audio',
-    explanation: 'Bytes that are not part of the FLAC stream sit before or after it: junk from a bad copy or download, or a tag of another format (ID3v1, APE) that a tagger added. All the audio decodes.',
+    explanation: 'Bytes that are not part of the FLAC stream sit before or after it, most often junk from a bad copy or download. All the audio decodes.',
     audio: 'intact', action: 'repair', repairable: true, salvage: false,
-    actionText: 'Repair: the extra bytes are removed; the audio frames are kept byte for byte.',
+    actionText: 'Repair: bytes no format claims are removed; tag blocks of other formats (ID3v2, APEv2, ID3v1) are kept as they are, and the audio frames byte for byte. The preview lists both.',
+  },
+  nonstandard_tags: {
+    title: 'Non-standard tags (audio intact)',
+    explanation: 'After the audio there is a tag block of another format (ID3v1 or APEv2) that a tagger added. FLAC has no place for it, so the decoders read it as audio that has lost sync and report an error. All the audio decodes, and the block holds tag values.',
+    audio: 'intact', action: 'tags', repairable: false, salvage: false,
+    actionText: 'Move to standard tags: the tag format fix copies its values into the FLAC\'s own tags, then removes it. If the decode still fails after that, re-check: whatever is left is junk, which Repair removes.',
   },
   bad_metadata: {
     title: 'Damaged metadata (tags, pictures or seek table)',
@@ -179,6 +189,8 @@ export interface FileAdvice extends Omit<CauseInfo, 'repairable'> {
   raw: string | null
   /** Whether Repair (lossless) is offered for this file. */
   repair: boolean
+  /** The file's format, lower case. */
+  format: string
 }
 
 /** What the health-issues route needs of a track row. */
@@ -192,12 +204,28 @@ export interface AdviceRow {
 
 const ADVISED = new Set(['decode', 'flac_md5', 'length_mismatch'])
 
+/** Causes that a tag block at the end of a FLAC file can give: whole audio, bytes after it. */
+const TAG_LOOKALIKES = new Set<DecodeCause>(['extra_data', 'lost_sync'])
+
+/** Whether this advice may really be a tag block at the end (FLAC): worth reading the file's last bytes for. */
+export const mayBeTagBlocks = (advice: FileAdvice | undefined): boolean =>
+  !!advice && TAG_LOOKALIKES.has(advice.cause) && advice.format === 'flac'
+
+/** The tag blocks at the end of the file the scan found (the tag format check's structure probe), if it looked. */
+function scannedEndTags(structure: unknown): string[] | null {
+  const blocks = (structure as { tagLayout?: { blocks?: Array<{ kind?: string; at?: string }> } } | null)?.tagLayout?.blocks
+  return Array.isArray(blocks) ? blocks.filter(b => b?.at === 'end').map(b => String(b.kind)) : null
+}
+
 /**
  * The advice for one track's hit of an integrity check: { advice } for the
  * decode, FLAC MD5 and length checks, {} for others or when the probe is
- * stale. Repairs are offered for FLAC files only.
+ * stale. Repairs are offered for FLAC files only. endTags: the kinds of tag
+ * block at the end of the file, read from it (flacEndTags), when known; the
+ * tag blocks the scan found are used otherwise. Either turns extra data after
+ * a FLAC file's audio into non-standard tags.
  */
-export function decodeAdvice(checkKey: string, row: AdviceRow): { advice?: FileAdvice } {
+export function decodeAdvice(checkKey: string, row: AdviceRow, endTags?: string[] | null): { advice?: FileAdvice } {
   if (!ADVISED.has(checkKey)) return {}
   const probes = currentProbes(row.integrity_json, row.file_size, row.file_mtime)
   const format = row.format ?? row.path.split('.').pop() ?? ''
@@ -215,9 +243,11 @@ export function decodeAdvice(checkKey: string, row: AdviceRow): { advice?: FileA
     }
   }
   if (!cause) return {}
+  const fmt = format.toLowerCase()
+  const isFlac = fmt === 'flac'
+  if (isFlac && TAG_LOOKALIKES.has(cause) && (endTags ?? scannedEndTags(probes.structure) ?? []).length > 0) cause = 'nonstandard_tags'
   const { repairable, ...info } = DECODE_CAUSES[cause]
-  const isFlac = format.toLowerCase() === 'flac'
-  return { advice: { cause, raw, ...info, repair: repairable && isFlac, salvage: info.salvage && isFlac } }
+  return { advice: { cause, raw, ...info, repair: repairable && isFlac, salvage: info.salvage && isFlac, format: fmt } }
 }
 
 const files = (n: number) => `${n} file${n === 1 ? '' : 's'}`
@@ -228,8 +258,10 @@ export function decodeIssueHint(advices: FileAdvice[]): string | null {
   if (!advices.length) return null
   const repair = advices.filter(a => a.action === 'repair' && a.repair).length
   const replace = advices.filter(a => a.action === 'replace').length
-  const other = advices.length - repair - replace
+  const tags = advices.filter(a => a.action === 'tags').length
+  const other = advices.length - repair - replace - tags
   const parts: string[] = []
+  if (tags) parts.push(`${files(tags)} ${have(tags)} non-standard tags (audio intact): Move to standard tags`)
   if (repair) parts.push(`${files(repair)} can be repaired without changing the audio`)
   if (replace) parts.push(`${files(replace)} ${have(replace)} damaged audio: replace or re-rip`)
   if (other) parts.push(`${files(other)} ${other === 1 ? 'needs' : 'need'} a closer look`)

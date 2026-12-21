@@ -3,13 +3,28 @@
 // whether it parses, where the audio frames start and end, which frames
 // are damaged, and what follows the audio.
 //
+// Tag blocks of other formats around the stream (ID3v2 in front; APEv2,
+// ID3v1, Lyrics3 or an appended ID3v2 tag after the audio) are tag data, not
+// junk: they are found and named apart, and repairs keep them byte for byte.
+// Only bytes no format claims are junk.
+//
 // Frames have no length field. A frame ends where its CRC-16 (which covers
 // the whole frame, header to footer) comes out right and the next frame
 // header follows, with the next sample number. The last frame has no next
 // header, so each place its CRC-16 comes out right is a candidate end
 // (lastFrameEnds); a repair keeps the first one whose decode proves right.
 
+import fs from 'fs/promises'
+
 export class NotFlacError extends Error {}
+
+export type TagBlockKind = 'id3v2' | 'id3v1' | 'apev2' | 'lyrics3'
+
+/** A tag block of another format in a FLAC file. */
+export interface TagSpan { kind: TagBlockKind; offset: number; length: number }
+
+/** What follows a point in a file: its tag blocks, and the bytes no format claims (junk). */
+export interface TailContents { tags: TagSpan[]; junk: number; junkZeros: boolean }
 
 export interface StreamInfo {
   minBlock: number
@@ -56,8 +71,10 @@ export interface DamagedSpan {
 export interface WholeFrame { start: number; end: number; firstSample: number; samples: number }
 
 export interface FlacLayout {
-  /** Bytes of a well-formed ID3v2 tag at the start (kept by repairs). */
+  /** Bytes of the well-formed ID3v2 tags at the start (kept by repairs). */
   id3v2Length: number
+  /** Those tags. */
+  frontTags: TagSpan[]
   /** Bytes of junk between that and the stream marker ("fLaC"). */
   junkBefore: number
   /** Offset of "fLaC". */
@@ -80,8 +97,8 @@ export interface FlacLayout {
   damaged: DamagedSpan[]
   /** Samples missing at the end (cut short), by STREAMINFO's total. */
   missingAtEnd: number
-  /** Bytes after the audio, when all the audio is there. */
-  trailing: { offset: number; length: number; kind: 'id3v1' | 'ape' | 'zeros' | 'unknown' } | null
+  /** Bytes after the audio, when all the audio is there: tag blocks, and junk. */
+  trailing: ({ offset: number; length: number } & TailContents) | null
 }
 
 // --- CRCs (FLAC: CRC-8 poly 0x07, CRC-16 poly 0x8005, both MSB first, init 0) --
@@ -310,24 +327,68 @@ function frameEnd(buf: Buffer, p: number, h: FrameHeader, si: StreamInfo): { end
   return { candidates }
 }
 
-function trailingKind(tail: Buffer): 'id3v1' | 'ape' | 'zeros' | 'unknown' {
-  if (tail.length === 128 && tail.toString('latin1', 0, 3) === 'TAG') return 'id3v1'
-  if (tail.includes('APETAGEX')) return 'ape'
-  if (tail.every(b => b === 0)) return 'zeros'
-  return 'unknown'
+/** The size of a well-formed ID3v2 tag that starts at d[0], or 0. */
+function id3v2Size(d: Buffer): number {
+  if (d.length < 10 || d.toString('latin1', 0, 3) !== 'ID3' || d[3] < 2 || d[3] > 4 || d[4] === 0xff) return 0
+  if ([6, 7, 8, 9].some(i => d[i] & 0x80)) return 0
+  const size = (d[6] << 21) | (d[7] << 14) | (d[8] << 7) | d[9]
+  return 10 + size + (d[3] === 4 && d[5] & 0x10 ? 10 : 0)
 }
 
-/** The size of a well-formed ID3v2 tag at the start, or 0. */
-function id3v2Size(buf: Buffer): number {
-  if (buf.length < 10 || buf.toString('latin1', 0, 3) !== 'ID3' || buf[3] === 0xff || buf[4] === 0xff) return 0
-  if ([6, 7, 8, 9].some(i => buf[i] & 0x80)) return 0
-  const size = (buf[6] << 21) | (buf[7] << 14) | (buf[8] << 7) | buf[9]
-  return 10 + size + (buf[5] & 0x10 ? 10 : 0)
+const text = (buf: Buffer, at: number, n: number) => (at >= 0 && at + n <= buf.length ? buf.toString('latin1', at, at + n) : '')
+
+/**
+ * The tag blocks in buf from `from` to its end: from the end backwards
+ * ID3v1, APEv2 (by its footer), Lyrics3 v2 and an ID3v2.4 tag with a footer;
+ * then an ID3v2 tag right at `from`. A block is only taken when it lies
+ * wholly after `from`. What no block claims is junk.
+ */
+export function tagsAtEnd(buf: Buffer, from: number): TailContents {
+  const tags: TagSpan[] = []
+  let p = buf.length
+  for (let guard = 0; guard < 8 && p > from; guard++) {
+    if (p - 128 >= from && text(buf, p - 128, 3) === 'TAG') {
+      tags.unshift({ kind: 'id3v1', offset: p - 128, length: 128 }); p -= 128; continue
+    }
+    if (p - 32 >= from && text(buf, p - 32, 8) === 'APETAGEX') {
+      const footer = p - 32
+      const size = buf.readUInt32LE(footer + 12)
+      const hasHeader = (buf.readUInt32LE(footer + 20) & 0x80000000) !== 0
+      const start = p - size - (hasHeader ? 32 : 0)
+      if (size >= 32 && start >= from && (!hasHeader || text(buf, start, 8) === 'APETAGEX')) {
+        tags.unshift({ kind: 'apev2', offset: start, length: p - start }); p = start; continue
+      }
+    }
+    if (p - 15 >= from && text(buf, p - 9, 9) === 'LYRICS200') {
+      const digits = text(buf, p - 15, 6)
+      const start = p - 15 - Number(digits)
+      if (/^\d{6}$/.test(digits) && start >= from && text(buf, start, 11) === 'LYRICSBEGIN') {
+        tags.unshift({ kind: 'lyrics3', offset: start, length: p - start }); p = start; continue
+      }
+    }
+    if (p - 20 >= from && text(buf, p - 10, 3) === '3DI' && [4, 3, 2, 1].every(i => !(buf[p - i] & 0x80))) {
+      // An ID3v2.4 tag with a footer: header, body, footer
+      const start = p - 20 - ((buf[p - 4] << 21) | (buf[p - 3] << 14) | (buf[p - 2] << 7) | buf[p - 1])
+      if (start >= from && id3v2Size(buf.subarray(start, p)) === p - start) {
+        tags.unshift({ kind: 'id3v2', offset: start, length: p - start }); p = start; continue
+      }
+    }
+    break
+  }
+  // An ID3v2 tag appended right after the audio
+  const appended = from < p ? id3v2Size(buf.subarray(from, p)) : 0
+  let junkFrom = from
+  if (appended && from + appended <= p) { tags.unshift({ kind: 'id3v2', offset: from, length: appended }); junkFrom = from + appended }
+  const junk = buf.subarray(junkFrom, p)
+  return { tags, junk: junk.length, junkZeros: junk.length > 0 && junk.every(b => b === 0) }
 }
+
+/** Whether what follows `end` is tag blocks or zeros only. */
+const cleanTail = (buf: Buffer, end: number) => { const t = tagsAtEnd(buf, end); return t.junk === 0 || t.junkZeros }
 
 /** Candidate ends of the last frame, the likeliest first: the end of the file, then a known tag after it, then in order. */
 function likelyFirst(buf: Buffer, candidates: number[]): number[] {
-  const rank = (end: number) => end === buf.length ? 0 : trailingKind(buf.subarray(end)) !== 'unknown' ? 1 : 2
+  const rank = (end: number) => end === buf.length ? 0 : cleanTail(buf, end) ? 1 : 2
   return [...candidates].sort((a, b) => rank(a) - rank(b) || a - b)
 }
 
@@ -372,13 +433,20 @@ const MARKERS = [Buffer.from('fLaC\x00\x00\x00\x22', 'latin1'), Buffer.from('fLa
 
 /** The layout of a FLAC file. Throws NotFlacError when there is no FLAC stream in it. */
 export function readFlacLayout(buf: Buffer): FlacLayout {
-  const id3 = id3v2Size(buf)
-  const id3v2Length = id3 > 0 && id3 <= buf.length ? id3 : 0
+  // Some taggers stack more than one ID3v2 tag
+  const frontTags: TagSpan[] = []
+  let id3v2Length = 0
+  for (let i = 0; i < 4; i++) {
+    const n = id3v2Size(buf.subarray(id3v2Length))
+    if (!n || id3v2Length + n > buf.length) break
+    frontTags.push({ kind: 'id3v2', offset: id3v2Length, length: n })
+    id3v2Length += n
+  }
   const starts = MARKERS.map(m => buf.indexOf(m, id3v2Length)).filter(i => i >= 0)
   if (!starts.length) throw new NotFlacError('No FLAC stream in the file')
   const streamStart = Math.min(...starts)
   const layout: FlacLayout = {
-    id3v2Length, junkBefore: streamStart - id3v2Length, streamStart, streamInfo: null, blocks: [], metadataProblem: null,
+    id3v2Length, frontTags, junkBefore: streamStart - id3v2Length, streamStart, streamInfo: null, blocks: [], metadataProblem: null,
     audioStart: -1, audioEnd: -1, lastFrameEnds: [], validSamples: 0, frames: [], damaged: [], missingAtEnd: 0, trailing: null,
   }
   // Metadata blocks, by their length fields; if those miss the first
@@ -459,8 +527,26 @@ export function readFlacLayout(buf: Buffer): FlacLayout {
   if (last && last.end < 0) last.end = layout.audioEnd
   if (si.totalSamples) layout.missingAtEnd = Math.max(0, si.totalSamples - nextSample)
   if (layout.missingAtEnd === 0 && layout.audioEnd < buf.length) {
-    const tail = buf.subarray(layout.audioEnd)
-    layout.trailing = { offset: layout.audioEnd, length: tail.length, kind: trailingKind(tail) }
+    layout.trailing = { offset: layout.audioEnd, length: buf.length - layout.audioEnd, ...tagsAtEnd(buf, layout.audioEnd) }
   }
   return layout
+}
+
+/**
+ * The kinds of tag block at the end of a FLAC file, read from its last
+ * 64 KB; a block larger than that is not seen. For the advice only: repairs
+ * read the whole file.
+ */
+export async function flacEndTags(filePath: string): Promise<TagBlockKind[]> {
+  const fh = await fs.open(filePath, 'r')
+  try {
+    const { size } = await fh.stat()
+    const n = Math.min(size, 64 * 1024)
+    const buf = Buffer.alloc(n)
+    await fh.read(buf, 0, n, size - n)
+    // An ID3v2 tag at the start of what was read is no tag at the end
+    return tagsAtEnd(buf, 0).tags.filter(t => t.offset > 0 || t.kind !== 'id3v2').map(t => t.kind)
+  } finally {
+    await fh.close()
+  }
 }

@@ -31,6 +31,12 @@ function FilePlan({ plan }) {
           <>
             {plan.loss && <span role="note" style={{ color: 'var(--yellow)' }}>Audio lost: {plan.loss.text}</span>}
             <ul style={{ margin: 0, paddingLeft: 18 }}>{plan.changes.map(c => <li key={c}>{c}</li>)}</ul>
+            {plan.kept?.length > 0 && (
+              <div style={{ color: 'var(--ink-3)' }}>
+                Kept as they are:
+                <ul style={{ margin: 0, paddingLeft: 18 }}>{plan.kept.map(k => <li key={k}>{k}</li>)}</ul>
+              </div>
+            )}
             {plan.dropped.length > 0 && (
               <div style={{ color: 'var(--yellow)' }}>
                 Not kept:

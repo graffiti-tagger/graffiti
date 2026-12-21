@@ -11,7 +11,8 @@ import { organizeLibrary, reviewLibraryPaths } from '../pipeline/organizeLibrary
 import { ALBUM_GAIN_DIFFERS, albumGainOf, albumHealth, albumIdentity, healthCheckDefinitions, issueLabel, healthIssues, healthPolicy, storedTrackHealth } from '../pipeline/health.js'
 import { albumGainExplanation } from '../pipeline/replaygain.js'
 import { fixGroups, issueActions, issueFix, issueHint } from '../pipeline/healthFixes.js'
-import { decodeAdvice, decodeIssueHint } from '../pipeline/decodeErrors.js'
+import { decodeAdvice, decodeIssueHint, mayBeTagBlocks } from '../pipeline/decodeErrors.js'
+import { flacEndTags } from '../pipeline/flacStructure.js'
 import { duplicateDetails, resolveDuplicates, ResolveRefused } from '../pipeline/resolveDuplicates.js'
 import { fileIdentifiers } from '../pipeline/process.js'
 import { latestJob, startJob } from '../jobs.js'
@@ -367,7 +368,9 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   // missing art, integrity checks, album gain differs) with how many tracks
   // fail it, a label, its fix (healthFixes.ts) and a hint; the issues
   // grouped by fix; and each track's integrity hits. Read
-  // from the index only, so not confined to the library folder.
+  // from the index only, so not confined to the library folder; the one
+  // exception is the last bytes of FLAC files whose decode failed on extra
+  // data, to tell a tag block from junk (decodeErrors.ts).
   // Ignored issues are left out; ignored: true lists them apart, with the
   // reasons given and when they were first ignored.
   app.post<{ Body: { paths: string[]; ignored?: boolean } }>('/api/library/health-issues', {
@@ -383,6 +386,14 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
     const tracks = rows.flatMap(row => storedTrackHealth(row, policy, ignores.tracks.get(row.path)).issues
       .filter(i => i.detail !== undefined)
       .map(i => ({ path: row.path, key: i.key, ...issueLabel(i), detail: i.detail, actions: issueActions(i), ...decodeAdvice(i.key, row) })))
+    // FLAC files whose decode failed on bytes after the audio: their last
+    // bytes say whether those are a tag block (non-standard tags) or junk
+    for (const t of tracks) {
+      if (!('advice' in t) || !mayBeTagBlocks(t.advice)) continue
+      const row = rows.find(r => r.path === t.path)!
+      const endTags = await flacEndTags(row.path).catch(() => null)
+      if (endTags) Object.assign(t, decodeAdvice(t.key, row, endTags))
+    }
     // Album checks about some files (surplus tracks): each file, with what makes it so
     const byAlbum = new Map<string, typeof rows>()
     for (const row of rows) byAlbum.set(albumIdentity(row), [...(byAlbum.get(albumIdentity(row)) ?? []), row])

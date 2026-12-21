@@ -3,9 +3,9 @@
 // (decodeRepair.ts): a preview, then the repair as previewed, as a job.
 
 export const AUDIO_WORD = { intact: 'Audio intact', damaged: 'Audio damaged', unknown: 'Audio may be affected' }
-export const ACTION_WORD = { repair: 'Repairable', replace: 'Replace or re-rip', check: 'Check it' }
+export const ACTION_WORD = { repair: 'Repairable', replace: 'Replace or re-rip', check: 'Check it', tags: 'Move to standard tags' }
 
-const ACTION_ORDER = { replace: 0, check: 1, repair: 2 }
+const ACTION_ORDER = { replace: 0, check: 1, tags: 2, repair: 3 }
 
 /**
  * The hits with advice grouped by cause, those to replace first:
@@ -65,5 +65,9 @@ export function repairOutcome(result, mode) {
   const n = result?.repaired?.length ?? 0
   const refused = result?.refused ?? []
   const done = `${mode === 'salvage' ? 'Salvaged' : 'Repaired'} ${plural(n, 'file')}`
-  return refused.length ? `${done}; ${refused.length} not changed: ${fileName(refused[0].path)}: ${refused[0].error}` : done
+  if (!refused.length) return done
+  // A repair that failed after copying the original says where the copy is
+  const held = refused.filter(r => r.heldAt).map(r => r.heldAt)
+  const where = held.length ? ` A copy of the original is in the holding folder: ${held.join(', ')}` : ''
+  return `${done}; ${refused.length} not changed: ${fileName(refused[0].path)}: ${refused[0].error}${where}`
 }
