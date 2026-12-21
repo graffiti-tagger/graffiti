@@ -5,6 +5,7 @@ import { HEALTH_INTEGRITY_CHECKS, INTEGRITY_CHECKS, currentProbes, type CheckCos
 import { DUPLICATE_TRACKS, duplicateSets, normalTitle, withoutCopySuffix, type DuplicateKeys } from './duplicates.js'
 import { MISSING_TRACKS, SURPLUS_TRACKS, releaseCheck, releaseFactsOf } from './releaseTracks.js'
 import { normalizeTagFormats, type TagFormatPrefs } from '../tagFormats.js'
+import { decodeKeptTags } from './decodeErrors.js'
 
 export { durationSeconds, TRACK_LENGTH } from './integrityChecks.js'
 
@@ -346,7 +347,10 @@ export function trackHealth(fileTags: Record<string, unknown>, facts: boolean | 
     const scored = check.severity !== 'info'
     if (scored) mandatory.push(check.id)
     const detail = check.test(withTags, settings)
-    if (detail) failing.push({ kind: check.id, key: check.id, detail, severity: check.severity })
+    // A decode error that is only tags the Tag formats setting keeps is not
+    // damage: shown, as info, but not scored (decodeErrors.ts)
+    const severity = check.id === 'decode' && decodeKeptTags(known.probes, policy.tagFormats) ? 'info' : check.severity
+    if (detail) failing.push({ kind: check.id, key: check.id, detail, severity })
   }
   const { issues, ignored: skipped } = splitIgnored(failing, ignored)
   const missing = issues.filter(i => i.severity !== 'info').map(i => i.key)
@@ -613,6 +617,8 @@ export interface IssueCount {
   total: number
   /** Album checks: what is wrong (of the first album with it). */
   detail?: string
+  /** 'info' when every hit is an info hit of a check that is otherwise scored (decode errors from kept tags). */
+  severity?: Severity
 }
 
 export interface HealthIssues {
@@ -634,9 +640,12 @@ export function healthIssues(
   const counts = new Map<string, IssueCount>()
   const ignoredCounts = new Map<string, IssueCount>()
   let checked = false
+  // Per map, the keys with a hit that is scored
+  const scoredHits = new Map<Map<string, IssueCount>, Set<string>>([[counts, new Set()], [ignoredCounts, new Set()]])
   const count = (into: Map<string, IssueCount>) => (issue: HealthIssue, n: number) => {
     const c = into.get(issue.key) ?? { key: issue.key, kind: issue.kind, missing: 0, total: tracks.length }
     c.missing += n
+    if (issue.severity !== 'info') scoredHits.get(into)!.add(issue.key)
     into.set(issue.key, c)
   }
   const add = count(counts)
@@ -667,6 +676,10 @@ export function healthIssues(
     }
   }
   if (!checked) return { issues: [], ignored: [], total: 0 }
+  // A check scored elsewhere whose every hit here is info (decode errors from kept tags) says so
+  for (const [m, scored] of scoredHits) {
+    for (const c of m.values()) if (c.missing > 0 && !scored.has(c.key) && issueLabel(c).severity !== 'info') c.severity = 'info'
+  }
   const sorted = (m: Map<string, IssueCount>) => [...m.values()].filter(c => c.missing > 0).sort((a, b) => b.missing - a.missing)
   return { issues: sorted(counts), ignored: sorted(ignoredCounts), total: tracks.length }
 }

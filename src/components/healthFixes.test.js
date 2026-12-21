@@ -176,3 +176,8 @@ test('the tag formats fix has its text and button', () => {
   assert.equal(ACTION_LABEL.convert_tag_formats, 'Convert tag formats…')
   assert.deepEqual(groupButtons({ fix: 'tag_formats', actions: ['convert_tag_formats'] }), ['convert_tag_formats'])
 })
+
+test('decode errors from non-standard tags: Convert tag formats… per file, not a button of the group', () => {
+  assert.equal(ACTION_LABEL.convert_file_tags, 'Convert tag formats…')
+  assert.deepEqual(groupButtons({ fix: 'file', actions: ['recheck', 'repair_file', 'salvage_file', 'convert_file_tags', 'open_library'] }), ['recheck', 'open_library'])
+})

@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { setupEnv, routeApp, finishedJob } from './routeHelpers.js'
 import { integrityRoutes } from '../integrity.js'
 import { libraryRoutes } from '../library.js'
-import { getDb, getTrackByPath } from '../../db.js'
+import { getDb, getTrackByPath, upsertTrack } from '../../db.js'
+import { readConfig } from '../../config.js'
 import { rescanFile } from '../../scanner.js'
 import { driverFor } from '../../drivers/index.js'
 import { damagedFlacFixtures, damagedFlacProblem } from '../../__tests__/damagedFlac.js'
@@ -62,6 +63,42 @@ test('health issues: a tag block after the audio is non-standard tags, left to C
   assert.equal(hit.advice.repair, false)
   const issue = res.issues.find((i: { key: string }) => i.key === 'decode')
   assert.match(issue.hint, /^1 file has non-standard tags/)
+})
+
+test('health issues: a stored decode error from tags after the audio follows the Tag formats setting', async () => {
+  // As stored by a decode that sent the tag block to the decoders
+  const file = join(env.library, 'Artist', 'Kept', 'kept.flac')
+  upsertTrack(getDb(), {
+    path: file, format: 'flac', file_size: 10, file_mtime: 5, file_birthtime: 1, title: null, artist: null,
+    albumartist: 'Artist', album: 'Kept', tracknumber: null, discnumber: null, date: null, genre: null, duration: '0:20', tags_json: '{}',
+    health_score: 0, has_cover_art: 0, picture_types: '[]',
+    integrity_json: JSON.stringify({
+      decode: { size: 10, mtime: 5, at: 1, error: 'Got error code 0:FLAC__STREAM_DECODER_ERROR_STATUS_LOST_SYNC', headerSec: 20, decodedSec: 20 },
+      structure: { size: 10, mtime: 5, at: 1, tagLayout: { container: 'flac', blocks: [{ kind: 'id3v1', at: 'end' }] } },
+    }),
+  })
+  const config = await readConfig()
+  const issuesWith = async (flac: 'keep' | 'remove') => {
+    const lib = await routeApp(libraryRoutes, { config: async () => ({ ...config, tagFormats: { ...config.tagFormats, flac: { other: flac } } }) })
+    return (await lib.inject(post('/api/library/health-issues', { paths: [file] }))).json()
+  }
+  // Removed by the setting: Convert tag formats… for the file, from the decode issue
+  const removed = await issuesWith('remove')
+  const hit = removed.tracks.find((h: { key: string }) => h.key === 'decode')
+  assert.equal(hit.advice.cause, 'nonstandard_tags')
+  assert.equal(hit.advice.convert, true)
+  assert.ok(hit.actions.includes('convert_file_tags'))
+  assert.ok(removed.fixes.find((g: { fix: string }) => g.fix === 'file').actions.includes('convert_file_tags'))
+  assert.equal(removed.issues.find((i: { key: string }) => i.key === 'decode').severity, 'error')
+  // Kept by the setting: no action needed, and not scored
+  const kept = await issuesWith('keep')
+  const keptHit = kept.tracks.find((h: { key: string }) => h.key === 'decode')
+  assert.equal(keptHit.advice.cause, 'kept_tags')
+  assert.equal(keptHit.advice.convert, false)
+  assert.equal(keptHit.severity, 'info')
+  const issue = kept.issues.find((i: { key: string }) => i.key === 'decode')
+  assert.equal(issue.severity, 'info')
+  assert.match(issue.hint, /kept by your Tag formats setting/)
 })
 
 test('repair: previewed, confirmed, run as a job; the index and the decode follow', async t => {

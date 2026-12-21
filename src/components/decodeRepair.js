@@ -3,13 +3,20 @@
 // (decodeRepair.ts): a preview, then the repair as previewed, as a job.
 
 export const AUDIO_WORD = { intact: 'Audio intact', damaged: 'Audio damaged', unknown: 'Audio may be affected' }
-export const ACTION_WORD = { repair: 'Repairable', replace: 'Replace or re-rip', check: 'Check it', tags: 'Convert tag formats…' }
+export const ACTION_WORD = { repair: 'Repairable', replace: 'Replace or re-rip', check: 'Check it', tags: 'Convert tag formats…', none: 'No action needed' }
 
-const ACTION_ORDER = { replace: 0, check: 1, tags: 2, repair: 3 }
+const ACTION_ORDER = { replace: 0, check: 1, tags: 2, repair: 3, none: 4 }
+
+/** Where the Tag formats setting is (SettingsView opens the section in state). */
+export const TAG_FORMATS_SETTINGS = { to: '/settings', state: { section: 'tags' }, label: 'Settings → Tags → Tag formats' }
+
+/** A link the advice points to: the Tag formats setting for tags it keeps; else null. */
+export const adviceLink = advice => advice?.cause === 'kept_tags' ? TAG_FORMATS_SETTINGS : null
 
 /**
  * The hits with advice grouped by cause, those to replace first:
- * { groups: [{ cause, advice, files, repairPaths, salvagePaths }], other }.
+ * { groups: [{ cause, advice, files, repairPaths, salvagePaths, convertPaths }], other }.
+ * convertPaths: the files the tag format fix (Convert tag formats…) is for.
  * A file listed by two checks with the same cause (decode, length) is
  * listed once.
  */
@@ -18,11 +25,12 @@ export function adviceGroups(hits) {
   const other = []
   for (const h of hits ?? []) {
     if (!h.advice) { other.push(h); continue }
-    const g = groups.get(h.advice.cause) ?? { cause: h.advice.cause, advice: h.advice, files: [], repairPaths: [], salvagePaths: [] }
+    const g = groups.get(h.advice.cause) ?? { cause: h.advice.cause, advice: h.advice, files: [], repairPaths: [], salvagePaths: [], convertPaths: [] }
     if (!g.files.some(f => f.path === h.path)) {
       g.files.push(h)
       if (h.advice.repair) g.repairPaths.push(h.path)
       if (h.advice.salvage) g.salvagePaths.push(h.path)
+      if (h.advice.convert) g.convertPaths.push(h.path)
     }
     groups.set(h.advice.cause, g)
   }

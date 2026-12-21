@@ -54,7 +54,7 @@ test('integrity hits are about the file: re-check it, never a MusicBrainz lookup
   // Reviewing the match is offered, as a choice of its own
   assert.deepEqual(issueActions(check('acoustid_recording')), ['recheck', 'review_match'])
   // Decode errors: repair and salvage per file, where the file's advice says so
-  assert.deepEqual(issueActions(check('decode')), ['recheck', 'repair_file', 'salvage_file'])
+  assert.deepEqual(issueActions(check('decode')), ['recheck', 'repair_file', 'salvage_file', 'convert_file_tags'])
   assert.deepEqual(issueActions(check('flac_md5')), ['recheck', 'repair_file'])
   // A check this module does not know yet is still about the file
   assert.equal(issueFix(check('some_new_check')), 'file')
@@ -85,7 +85,7 @@ test('fixGroups: one group per fix, in a fixed order, only for the issues presen
     ['manual', ['genre']],
     ['file', ['decode', 'fake_lossless']],
   ])
-  assert.deepEqual(all[4].actions, ['recheck', 'repair_file', 'salvage_file', 'spectrogram', 'open_library'])
+  assert.deepEqual(all[4].actions, ['recheck', 'repair_file', 'salvage_file', 'convert_file_tags', 'spectrogram', 'open_library'])
   assert.deepEqual(fixGroups([], { hasReleaseId: false }), [])
 })
 

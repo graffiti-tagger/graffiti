@@ -12,13 +12,16 @@
 // - tags: the extra bytes are a tag block of another format (ID3v1, APEv2
 //   at the end of a FLAC file). That is tag data, not junk: the tag format
 //   fix ("Convert tag formats…") copies its values into the FLAC's own
-//   tags before removing it. Repair never removes tag data.
+//   tags before removing it. Repair never removes tag data. When the user's
+//   Tag formats setting keeps such blocks on FLAC files, the cause is
+//   kept_tags: nothing to do, and health does not score it as damage.
 // The tools are those of the Docker image: flac -t for FLAC, ffmpeg for all.
 import type { DecodeFacts } from './decodeCheck.js'
-import { currentProbes } from './integrityChecks.js'
+import { currentProbes, type Probes } from './integrityChecks.js'
+import { DEFAULT_TAG_FORMATS, type TagFormatPrefs } from '../tagFormats.js'
 
 export type DecodeCause =
-  | 'extra_data' | 'nonstandard_tags' | 'bad_metadata' | 'md5_unset' | 'md5_mismatch' | 'truncated' | 'corrupt_frames' | 'lost_sync'
+  | 'extra_data' | 'nonstandard_tags' | 'kept_tags' | 'bad_metadata' | 'md5_unset' | 'md5_mismatch' | 'truncated' | 'corrupt_frames' | 'lost_sync'
   | 'mp3_junk' | 'mp3_frames' | 'ogg_crc' | 'm4a_index' | 'aac_frames' | 'no_audio' | 'tool_failed' | 'unknown'
 
 export interface CauseInfo {
@@ -29,7 +32,7 @@ export interface CauseInfo {
   /** Whether the audio itself is affected. */
   audio: 'intact' | 'damaged' | 'unknown'
   /** The course of action. */
-  action: 'repair' | 'replace' | 'check' | 'tags'
+  action: 'repair' | 'replace' | 'check' | 'tags' | 'none'
   actionText: string
   /** Whether a lossless repair can fix it (FLAC only). */
   repairable: boolean
@@ -51,6 +54,12 @@ export const DECODE_CAUSES: Record<DecodeCause, CauseInfo> = {
     explanation: 'After the audio there is a tag block of another format (ID3v1 or APEv2) that a tagger added. FLAC has no place for it, so the decoders read it as audio that has lost sync and report an error. All the audio decodes, and the block holds tag values.',
     audio: 'intact', action: 'tags', repairable: false, salvage: false,
     actionText: 'Convert tag formats…: the tag format fix copies its values into the FLAC\'s own tags, then removes it. If the decode still fails after that, re-check: whatever is left is junk, which Repair removes.',
+  },
+  kept_tags: {
+    title: 'Non-standard tags, kept by your setting (audio intact)',
+    explanation: 'After the audio there is a tag block of another format (ID3v1 or APEv2) that a tagger added. FLAC has no place for it, so the decoders read it as audio that has lost sync and report an error. All the audio decodes.',
+    audio: 'intact', action: 'none', repairable: false, salvage: false,
+    actionText: 'Your Tag formats setting keeps these tags on FLAC files, so they stay, and this is not counted as damage. The audio is fine: no action is needed. To remove them, change Settings → Tags → Tag formats, then use Convert tag formats….',
   },
   bad_metadata: {
     title: 'Damaged metadata (tags, pictures or seek table)',
@@ -189,6 +198,8 @@ export interface FileAdvice extends Omit<CauseInfo, 'repairable'> {
   raw: string | null
   /** Whether Repair (lossless) is offered for this file. */
   repair: boolean
+  /** Whether the tag format fix (Convert tag formats…) is offered for this file. */
+  convert: boolean
   /** The file's format, lower case. */
   format: string
 }
@@ -218,14 +229,27 @@ function scannedEndTags(structure: unknown): string[] | null {
 }
 
 /**
+ * Whether a file's decode error is only a tag block after a FLAC file's
+ * whole audio, as the scan found it, that the Tag formats setting keeps.
+ * Health does not score such an error as damage.
+ */
+export function decodeKeptTags(probes: Probes | undefined, prefs: TagFormatPrefs): boolean {
+  const layout = probes?.structure?.tagLayout
+  if (prefs.flac.other !== 'keep' || layout?.container !== 'flac' || !probes?.decode) return false
+  const cause = classifyDecode(probes.decode, 'flac')
+  return cause !== null && TAG_LOOKALIKES.has(cause) && (scannedEndTags(probes.structure) ?? []).length > 0
+}
+
+/**
  * The advice for one track's hit of an integrity check: { advice } for the
  * decode, FLAC MD5 and length checks, {} for others or when the probe is
  * stale. Repairs are offered for FLAC files only. endTags: the kinds of tag
  * block at the end of the file, read from it (flacEndTags), when known; the
  * tag blocks the scan found are used otherwise. Either turns extra data after
- * a FLAC file's audio into non-standard tags.
+ * a FLAC file's audio into non-standard tags: kept_tags when prefs (the
+ * Tag formats setting) keep them on FLAC files.
  */
-export function decodeAdvice(checkKey: string, row: AdviceRow, endTags?: string[] | null): { advice?: FileAdvice } {
+export function decodeAdvice(checkKey: string, row: AdviceRow, endTags?: string[] | null, prefs: TagFormatPrefs = DEFAULT_TAG_FORMATS): { advice?: FileAdvice } {
   if (!ADVISED.has(checkKey)) return {}
   const probes = currentProbes(row.integrity_json, row.file_size, row.file_mtime)
   const format = row.format ?? row.path.split('.').pop() ?? ''
@@ -245,9 +269,11 @@ export function decodeAdvice(checkKey: string, row: AdviceRow, endTags?: string[
   if (!cause) return {}
   const fmt = format.toLowerCase()
   const isFlac = fmt === 'flac'
-  if (isFlac && TAG_LOOKALIKES.has(cause) && (endTags ?? scannedEndTags(probes.structure) ?? []).length > 0) cause = 'nonstandard_tags'
+  if (isFlac && TAG_LOOKALIKES.has(cause) && (endTags ?? scannedEndTags(probes.structure) ?? []).length > 0) {
+    cause = prefs.flac.other === 'keep' ? 'kept_tags' : 'nonstandard_tags'
+  }
   const { repairable, ...info } = DECODE_CAUSES[cause]
-  return { advice: { cause, raw, ...info, repair: repairable && isFlac, salvage: info.salvage && isFlac, format: fmt } }
+  return { advice: { cause, raw, ...info, repair: repairable && isFlac, convert: cause === 'nonstandard_tags', salvage: info.salvage && isFlac, format: fmt } }
 }
 
 const files = (n: number) => `${n} file${n === 1 ? '' : 's'}`
@@ -259,8 +285,10 @@ export function decodeIssueHint(advices: FileAdvice[]): string | null {
   const repair = advices.filter(a => a.action === 'repair' && a.repair).length
   const replace = advices.filter(a => a.action === 'replace').length
   const tags = advices.filter(a => a.action === 'tags').length
-  const other = advices.length - repair - replace - tags
+  const kept = advices.filter(a => a.action === 'none').length
+  const other = advices.length - repair - replace - tags - kept
   const parts: string[] = []
+  if (kept) parts.push(`${files(kept)} ${have(kept)} non-standard tags kept by your Tag formats setting (audio intact): no action needed`)
   if (tags) parts.push(`${files(tags)} ${have(tags)} non-standard tags (audio intact): Convert tag formats…`)
   if (repair) parts.push(`${files(repair)} can be repaired without changing the audio`)
   if (replace) parts.push(`${files(replace)} ${have(replace)} damaged audio: replace or re-rip`)
