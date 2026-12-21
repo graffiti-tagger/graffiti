@@ -30,20 +30,27 @@ export function adviceGroups(hits) {
   return { groups: list, other }
 }
 
-/** What a repair of these files would do (POST /api/integrity/repair/preview). */
+/** Files per preview request: the server reads each one whole. */
+export const PREVIEW_BATCH = 50
+
+/** What a repair of these files would do (POST /api/integrity/repair/preview), PREVIEW_BATCH files at a time. */
 export async function previewRepair(sendJSON, paths, mode) {
-  const data = await sendJSON('/api/integrity/repair/preview', 'POST', { paths, mode })
-  if (!Array.isArray(data?.files)) throw new Error('Unexpected response from /api/integrity/repair/preview')
-  return data.files
+  const files = []
+  for (let i = 0; i < paths.length; i += PREVIEW_BATCH) {
+    const data = await sendJSON('/api/integrity/repair/preview', 'POST', { paths: paths.slice(i, i + PREVIEW_BATCH), mode })
+    if (!Array.isArray(data?.files)) throw new Error('Unexpected response from /api/integrity/repair/preview')
+    files.push(...data.files)
+  }
+  return files
 }
 
 /**
- * Repairs the files the preview accepted, as previewed (their size and
- * mtime), as a job. runJob(url, body) resolves with the job's result:
+ * Repairs the files the preview accepted, as previewed (their size, mtime
+ * and the preview's token), as a job. runJob(url, body) resolves with the job's result:
  * { repaired, refused }.
  */
 export async function runRepair(runJob, plans, mode, keepOriginal) {
-  const files = plans.filter(p => !p.refused).map(({ path, size, mtime }) => ({ path, size, mtime }))
+  const files = plans.filter(p => !p.refused && p.token).map(({ path, size, mtime, token }) => ({ path, size, mtime, token }))
   if (!files.length) throw new Error('Nothing to repair')
   return runJob('/api/integrity/repair', { files, mode, keepOriginal, confirmed: true })
 }

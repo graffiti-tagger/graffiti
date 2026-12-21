@@ -17,6 +17,9 @@ export interface IntegrityRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFil
   spectrogram: (filePath: string, ffmpegBin: string) => Promise<Buffer>
 }
 
+/** Files per repair preview request: each is read whole. */
+export const MAX_REPAIR_PREVIEW = 50
+
 export const integrityRoutes: FastifyPluginAsync<IntegrityRouteDeps> = async (app, deps) => {
   // Each run with its cost, what is left to check, an estimate and its latest job
   app.get('/api/integrity/runs', async () => {
@@ -75,17 +78,21 @@ export const integrityRoutes: FastifyPluginAsync<IntegrityRouteDeps> = async (ap
   // Repairs of FLAC files the full decode flags (pipeline/decodeRepair.ts).
   // The preview reads each file and says what would change, what is lost and
   // why a file is refused; the repair runs only as previewed (each file's
-  // size and mtime), once the user confirmed, as a job.
+  // size, mtime and the preview's token: its bytes and its plan), once the
+  // user confirmed, as a job. A preview reads whole files: at most
+  // MAX_REPAIR_PREVIEW per request.
   const modeSchema = { type: 'string', enum: ['lossless', 'salvage'] }
   app.post<{ Body: { paths: string[]; mode: RepairMode } }>('/api/integrity/repair/preview', {
-    schema: { body: object({ paths: pathList, mode: modeSchema }, ['paths', 'mode']) },
+    schema: { body: object({ paths: { ...pathList, maxItems: MAX_REPAIR_PREVIEW }, mode: modeSchema }, ['paths', 'mode']) },
   }, async req => {
     await deps.guardPaths(req.body.paths)
     return { files: await previewRepairs(deps.db(), req.body.paths, req.body.mode) }
   })
 
-  const repairFileItem = object({ path: pathString, size: { type: 'integer', minimum: 0 }, mtime: { type: 'integer', minimum: 0 } }, ['path', 'size', 'mtime'])
-  app.post<{ Body: { files: Array<{ path: string; size: number; mtime: number }>; mode: RepairMode; keepOriginal?: boolean; confirmed: true } }>('/api/integrity/repair', {
+  const repairFileItem = object({
+    path: pathString, size: { type: 'integer', minimum: 0 }, mtime: { type: 'integer', minimum: 0 }, token: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+  }, ['path', 'size', 'mtime', 'token'])
+  app.post<{ Body: { files: Array<{ path: string; size: number; mtime: number; token: string }>; mode: RepairMode; keepOriginal?: boolean; confirmed: true } }>('/api/integrity/repair', {
     schema: {
       body: object({
         files: { type: 'array', items: repairFileItem, minItems: 1, maxItems: 500 },

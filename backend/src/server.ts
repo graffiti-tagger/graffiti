@@ -17,6 +17,7 @@ import { folderProblems } from './folderAccess.js'
 import { createApp } from './app.js'
 import { appDeps, registerRoutes, reportSymlinked } from './routes/index.js'
 import { startAcoustIDQueueChecks } from './acoustidQueue.js'
+import { removeStaleWorkFiles } from './workFile.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT ?? 3001)
@@ -49,6 +50,14 @@ async function start() {
   await registerRoutes(app, appDeps())
 
   startAcoustIDQueueChecks()
+
+  // Work files a crash left in the library (workFile.ts): older than an hour, in the background
+  if (config.libraryPath) {
+    removeStaleWorkFiles(config.libraryPath, 3600_000).then(
+      removed => { if (removed.length) log.info('system', `Removed ${removed.length} work file(s) left by an earlier crash`, { details: { files: removed } }) },
+      err => log.warn('system', `Could not look for stale work files: ${(err as Error).message}`),
+    )
+  }
 
   startInboxWatcher(
     readConfig,

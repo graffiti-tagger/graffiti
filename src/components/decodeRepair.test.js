@@ -44,15 +44,16 @@ test('previewRepair and runRepair send only files the preview accepted, as previ
   const sendJSON = async (url, method, body) => {
     calls.push([url, body])
     return { files: [
-      { path: '/m/a.flac', size: 10, mtime: 5, refused: null, changes: ['x'], dropped: [] },
-      { path: '/m/b.flac', size: 0, mtime: 0, refused: 'damaged', changes: [], dropped: [] },
+      { path: '/m/a.flac', size: 10, mtime: 5, refused: null, changes: ['x'], dropped: [], token: 'a'.repeat(64) },
+      { path: '/m/b.flac', size: 0, mtime: 0, refused: 'damaged', changes: [], dropped: [], token: null },
     ] }
   }
   const plans = await previewRepair(sendJSON, ['/m/a.flac', '/m/b.flac'], 'lossless')
   assert.deepEqual(calls[0], ['/api/integrity/repair/preview', { paths: ['/m/a.flac', '/m/b.flac'], mode: 'lossless' }])
   const jobs = []
   await runRepair(async (url, body) => { jobs.push([url, body]); return { repaired: [], refused: [] } }, plans, 'lossless', true)
-  assert.deepEqual(jobs, [['/api/integrity/repair', { files: [{ path: '/m/a.flac', size: 10, mtime: 5 }], mode: 'lossless', keepOriginal: true, confirmed: true }]])
+  // Each file goes with its preview token: the repair runs only on the bytes and plan previewed
+  assert.deepEqual(jobs, [['/api/integrity/repair', { files: [{ path: '/m/a.flac', size: 10, mtime: 5, token: 'a'.repeat(64) }], mode: 'lossless', keepOriginal: true, confirmed: true }]])
   await assert.rejects(runRepair(async () => ({}), [plans[1]], 'lossless', true), /Nothing to repair/)
   await assert.rejects(previewRepair(async () => ({}), ['/m/a.flac'], 'lossless'), /Unexpected response/)
 })
@@ -66,6 +67,18 @@ test('salvageWarning names the audio lost, per file and in total', () => {
   assert.match(text, /about 8\.2 s of audio/)
   assert.match(text, /2 files/)
   assert.match(text, /holding folder/)
+})
+
+test('previewRepair asks for at most 50 files at a time, in order', async () => {
+  const asked = []
+  const sendJSON = async (url, method, body) => {
+    asked.push(body.paths.length)
+    return { files: body.paths.map(path => ({ path, refused: null })) }
+  }
+  const paths = Array.from({ length: 120 }, (_, i) => `/m/${i}.flac`)
+  const plans = await previewRepair(sendJSON, paths, 'lossless')
+  assert.deepEqual(asked, [50, 50, 20])
+  assert.deepEqual(plans.map(p => p.path), paths)
 })
 
 test('repairOutcome: one line for the toast', () => {

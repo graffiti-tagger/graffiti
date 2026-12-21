@@ -90,11 +90,22 @@ test('the last-block flag set too early: the blocks after it are kept', async t 
   }
 })
 
+test('a block of a reserved type is kept as it is', async t => {
+  const f = await setup(t); if (!f) return
+  const b = Buffer.from(await readFile(f.noMd5))
+  b[blockOffsets(b).find(x => x.type === 3)!.at] = 126
+  const lib = await library(b)
+  const { plan } = await previewAndRepair(lib.file, 'lossless', lib.root, lib.holding)
+  assert.deepEqual(plan.dropped, [])
+  const after = await readFile(lib.file)
+  assert.deepEqual(blockOffsets(after).map(x => x.type), blockOffsets(b).map(x => x.type))
+})
+
 test('bytes in the metadata that no block accounts for: refused, nothing changed', async t => {
   const f = await setup(t); if (!f) return
   const b = Buffer.from(await readFile(f.good))
-  // The seek table's header no longer names a block type
-  b[blockOffsets(b).find(x => x.type === 3)!.at] = 0x7e
+  // The seek table's header is garbage: no block type, a length past the file
+  b.fill(0x7e, blockOffsets(b).find(x => x.type === 3)!.at, blockOffsets(b).find(x => x.type === 3)!.at + 4)
   const lib = await library(b)
   const plan = await planRepair(lib.file, 'lossless')
   assert.match(plan.refused ?? '', /cannot be accounted for/)

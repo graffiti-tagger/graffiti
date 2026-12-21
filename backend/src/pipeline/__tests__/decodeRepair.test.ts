@@ -29,8 +29,6 @@ async function setup(t: { skip: (why: string) => void }): Promise<DamagedFlac | 
   return damagedFlacFixtures()
 }
 
-}
-
 /** Previews, then repairs as previewed (its size, mtime and token). A refused preview gets a token that matches nothing. */
 async function repair(file: string, mode: RepairMode, root: string, holding: string, keepOriginal = true) {
   const plan = await planRepair(file, mode)

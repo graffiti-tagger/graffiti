@@ -18,6 +18,9 @@ import fs from 'fs/promises'
 
 export class NotFlacError extends Error {}
 
+/** FLAC in an Ogg container (Ogg FLAC): not handled by the repairs. */
+export class OggFlacError extends NotFlacError {}
+
 export type TagBlockKind = 'id3v2' | 'id3v1' | 'apev2' | 'lyrics3'
 
 /** A tag block of another format in a FLAC file. */
@@ -60,6 +63,8 @@ export interface MetaBlock {
   comments?: string[]
   /** VORBIS_COMMENT: whether every comment was read (false: those after the damage are lost). */
   commentsComplete?: boolean
+  /** Bytes between the block's own end and the next block, left out (a damaged block's tail). */
+  extraBytes?: number
 }
 
 export interface DamagedSpan {
@@ -83,6 +88,10 @@ export interface FlacLayout {
   blocks: MetaBlock[]
   /** What is wrong with the metadata as a whole (lengths, order), or null. */
   metadataProblem: string | null
+  /** Stretches of the metadata that no block accounts for: a repair can't say what they held. */
+  metadataUnexplained: Array<{ offset: number; length: number }>
+  /** STREAMINFO's total is reached, yet audio frames go on after it. */
+  audioPastTotal: boolean
   /** Offset of the first frame; -1 when none was found. */
   audioStart: number
   /** End of the last whole frame (the first candidate end of the last frame). */
@@ -242,7 +251,8 @@ function blockProblem(type: number, body: Buffer, seenStreamInfo: boolean): Bloc
     case 6: return parsePicture(body)
     case 2: return { problem: body.length >= 4 ? null : 'damaged: too short' }
     case 1: return { problem: null }
-    default: return { problem: `reserved block type ${type}` }
+    // Reserved types: decoders skip them; kept as they are
+    default: return { problem: type === 127 ? 'not a metadata block (type 127)' : null }
   }
 }
 
@@ -337,6 +347,41 @@ function id3v2Size(d: Buffer): number {
 
 const text = (buf: Buffer, at: number, n: number) => (at >= 0 && at + n <= buf.length ? buf.toString('latin1', at, at + n) : '')
 
+const syncsafe = (buf: Buffer, at: number) => ((buf[at] & 0x7f) << 21) | ((buf[at + 1] & 0x7f) << 14) | ((buf[at + 2] & 0x7f) << 7) | (buf[at + 3] & 0x7f)
+
+/**
+ * The length of the ID3v2 tag at p, ending by `limit`, or 0 when there is
+ * none. Its size field is not trusted alone (some taggers write it wrong,
+ * or not synchsafe): the tag runs to the end of its frames and the zero
+ * padding after them, or to its declared size, whichever is longer. A tag
+ * that can be delimited neither way runs to `limit`.
+ */
+function id3v2Extent(buf: Buffer, p: number, limit: number): number {
+  const ver = buf[p + 3]
+  if (p + 10 > limit || text(buf, p, 3) !== 'ID3' || ver < 2 || ver > 4 || buf[p + 4] === 0xff) return 0
+  const flags = buf[p + 5]
+  const declaredEnd = p + 10 + syncsafe(buf, p + 6) + (ver === 4 && flags & 0x10 ? 10 : 0)
+  const idLength = ver === 2 ? 3 : 4
+  const headerLength = ver === 2 ? 6 : 10
+  let q = p + 10
+  if (ver >= 3 && flags & 0x40 && q + 4 <= limit) q += ver === 3 ? 4 + buf.readUInt32BE(q) : syncsafe(buf, q)
+  let frames = 0
+  while (q + headerLength <= limit && /^[A-Z0-9]+$/.test(text(buf, q, idLength))) {
+    let size = ver === 2 ? buf.readUIntBE(q + 3, 3) : ver === 3 ? buf.readUInt32BE(q + 4) : syncsafe(buf, q + 4)
+    // Some ID3v2.4 taggers write frame sizes as plain numbers
+    if (ver === 4 && q + headerLength + size > limit) size = buf.readUInt32BE(q + 4)
+    if (size === 0 || q + headerLength + size > limit) break
+    q += headerLength + size
+    frames++
+  }
+  while (q < limit && buf[q] === 0) q++
+  if (text(buf, q, 3) === '3DI') q = Math.min(limit, q + 10)
+  const byFrames = frames > 0 || q > p + 10 ? q : 0
+  const byDeclared = declaredEnd <= limit ? declaredEnd : 0
+  const end = Math.max(byFrames, byDeclared)
+  return (end > p + 10 ? end : limit) - p
+}
+
 /**
  * The tag blocks in buf from `from` to its end: from the end backwards
  * ID3v1, APEv2 (by its footer), Lyrics3 v2 and an ID3v2.4 tag with a footer;
@@ -386,9 +431,14 @@ export function tagsAtEnd(buf: Buffer, from: number): TailContents {
 /** Whether what follows `end` is tag blocks or zeros only. */
 const cleanTail = (buf: Buffer, end: number) => { const t = tagsAtEnd(buf, end); return t.junk === 0 || t.junkZeros }
 
-/** Candidate ends of the last frame, the likeliest first: the end of the file, then a known tag after it, then in order. */
+/**
+ * Candidate ends of the last frame, the likeliest first: those followed only
+ * by tag blocks or zeros (or nothing), the earliest first (zeros after a
+ * frame's CRC keep it right, and a tag block can by chance), then the rest
+ * in order.
+ */
 function likelyFirst(buf: Buffer, candidates: number[]): number[] {
-  const rank = (end: number) => end === buf.length ? 0 : cleanTail(buf, end) ? 1 : 2
+  const rank = (end: number) => end === buf.length || cleanTail(buf, end) ? 0 : 1
   return [...candidates].sort((a, b) => rank(a) - rank(b) || a - b)
 }
 
@@ -427,55 +477,210 @@ function walkBlocks(buf: Buffer, streamStart: number, natural: boolean): BlockWa
   return { blocks, end: problem ? -1 : p, problem, streamInfo }
 }
 
+/** Block types whose bodies are checked to the last byte. */
+const STRICT_TYPES = new Set([1, 3, 4, 6])
+
+/** Whether a block body is exactly a block of this type: parses to its last byte, nothing left over. */
+function strictBody(type: number, body: Buffer): boolean {
+  switch (type) {
+    case 1: return body.every(b => b === 0)
+    case 2: return body.length >= 4 && body.subarray(0, 4).every(b => b >= 0x20 && b < 0x7f)
+    case 3: {
+      if (body.length % 18 !== 0) return false
+      let last = -1
+      let placeholders = false
+      for (let i = 0; i < body.length; i += 18) {
+        const hi = body.readUInt32BE(i)
+        const lo = body.readUInt32BE(i + 4)
+        if (hi === 0xffffffff && lo === 0xffffffff) { placeholders = true; continue }
+        const sample = hi * 2 ** 32 + lo
+        if (placeholders || sample <= last) return false
+        last = sample
+      }
+      return true
+    }
+    case 4: return parseVorbisComment(body).problem === null
+    case 5: return body.length >= 396
+    case 6: return pictureProblem(body) === null && body.readUInt32BE(0) <= 20
+    default: return false
+  }
+}
+
+/** The block at p if it is a whole, valid block ending by `to`: its type and body length. */
+function strictBlock(buf: Buffer, p: number, to: number): { type: number; length: number } | null {
+  if (p + 4 > to) return null
+  const type = buf[p] & 0x7f
+  const length = buf.readUIntBE(p + 1, 3)
+  if (type < 1 || type > 6 || p + 4 + length > to) return null
+  return strictBody(type, buf.subarray(p + 4, p + 4 + length)) ? { type, length } : null
+}
+
+interface MetadataScan { blocks: MetaBlock[]; problems: string[]; unexplained: Array<{ offset: number; length: number }> }
+
+/**
+ * The metadata blocks between STREAMINFO's end and the first frame, read
+ * strictly: a block is taken as it is only when its body is exactly a block
+ * of its type and the next block starts where it ends. Where that fails the
+ * blocks are damaged up to the next place from which valid blocks run
+ * exactly to the first frame. The damaged stretch is then one block (its
+ * header says which) whose length field is wrong: kept with the right
+ * length when its body is valid, its comments recovered, or named as
+ * dropped. Bytes that are no block at all are unexplained.
+ */
+function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
+  const blocks: MetaBlock[] = []
+  const problems: string[] = []
+  const unexplained: MetadataScan['unexplained'] = []
+  const tilesMemo = new Map<number, boolean>()
+  // Whether valid blocks run from p exactly to the first frame
+  const tiles = (start: number): boolean => {
+    const seen: number[] = []
+    let q = start
+    let ok = false
+    for (;;) {
+      if (q === to) { ok = true; break }
+      const known = tilesMemo.get(q)
+      if (known !== undefined) { ok = known; break }
+      seen.push(q)
+      const b = strictBlock(buf, q, to)
+      if (!b) break
+      q += 4 + b.length
+    }
+    for (const x of seen) tilesMemo.set(x, ok)
+    return ok
+  }
+  const name = (type: number) => BLOCK_NAMES[type] ?? `type ${type}`
+  let p = from
+  while (p < to) {
+    const b = strictBlock(buf, p, to)
+    const end = b ? p + 4 + b.length : -1
+    // Padding, a seek table, comments and a picture are checked to their
+    // last byte; an application block or a cue sheet only loosely, so the
+    // next block must start where one of those ends
+    if (b && (STRICT_TYPES.has(b.type) || end === to || strictBlock(buf, end, to))) {
+      blocks.push({ type: b.type, name: name(b.type), offset: p, length: b.length, problem: null })
+      p = end
+      continue
+    }
+    // Damaged from p to where the blocks line up again
+    let r = p + 1
+    while (r < to && !tiles(r)) r++
+    const type = buf[p] & 0x7f
+    const declaredLength = p + 4 <= to ? buf.readUIntBE(p + 1, 3) : 0
+    // Zero bytes hold nothing: padding whose length field is short, or left between blocks
+    if (buf.subarray(p, r).every(x => x === 0)) {
+      const prev = blocks[blocks.length - 1]
+      if (prev?.type === 1) {
+        const declared = prev.length
+        prev.length += r - p
+        prev.lengthFixed = true
+        prev.problem = `its length field was wrong (${declared} bytes, the block has ${prev.length})`
+        problems.push('the PADDING block\'s length field is wrong')
+      } else {
+        problems.push(`${r - p} zero bytes between the blocks`)
+      }
+      p = r
+      continue
+    }
+    if (r - p < 4 || type < 1 || type > 6) {
+      unexplained.push({ offset: p, length: r - p })
+      problems.push(`${r - p} bytes at offset ${p} are not a metadata block`)
+      p = r
+      continue
+    }
+    const body = buf.subarray(p + 4, r)
+    const length = body.length
+    const wrongLength = `its length field was wrong (${declaredLength} bytes, the block has ${length})`
+    if (strictBody(type, body)) {
+      blocks.push({ type, name: name(type), offset: p, length, problem: wrongLength, lengthFixed: true })
+    } else if (type === 4) {
+      const { natural, ...parsed } = parseVorbisComment(body)
+      blocks.push({ type, name: name(type), offset: p, length, ...parsed, problem: parsed.problem ?? wrongLength, ...(natural !== undefined ? { extraBytes: length - natural } : {}) })
+    } else if (type === 6 && typeof pictureProblem(body) === 'number') {
+      const natural = pictureProblem(body) as number
+      blocks.push({ type, name: name(type), offset: p, length: natural, problem: wrongLength, lengthFixed: true, extraBytes: length - natural })
+    } else {
+      blocks.push({ type, name: name(type), offset: p, length, problem: `damaged, and ${wrongLength}` })
+    }
+    problems.push(`the ${name(type)} block's length field is wrong`)
+    p = r
+  }
+  // The last-block flag: on the last block only
+  const flagged = [buf[from - 38] & 0x80, ...blocks.map(b => buf[b.offset] & 0x80)]
+  if (flagged.slice(0, -1).some(f => f) || !flagged[flagged.length - 1]) problems.push('the last-block flag is on the wrong block')
+  return { blocks, problems, unexplained }
+}
+
+/** The first frame (sample 0) after p that is whole: its CRC-16 ends it. -1: none (then any frame header). */
+function firstWholeFrame(buf: Buffer, p: number, si: StreamInfo): number {
+  for (let at = nextFrame(buf, p, si, 0); at >= 0; at = nextFrame(buf, at + 1, si, 0)) {
+    const h = frameHeader(buf, at, si)!
+    if (h.firstSample !== 0) continue
+    const found = frameEnd(buf, at, h, si)
+    if ('end' in found || found.candidates.length) return at
+  }
+  return nextFrame(buf, p, si, 0)
+}
+
 // --- The layout ------------------------------------------------------------------
 
 const MARKERS = [Buffer.from('fLaC\x00\x00\x00\x22', 'latin1'), Buffer.from('fLaC\x80\x00\x00\x22', 'latin1')]
 
 /** The layout of a FLAC file. Throws NotFlacError when there is no FLAC stream in it. */
 export function readFlacLayout(buf: Buffer): FlacLayout {
-  // Some taggers stack more than one ID3v2 tag
-  const frontTags: TagSpan[] = []
-  let id3v2Length = 0
-  for (let i = 0; i < 4; i++) {
-    const n = id3v2Size(buf.subarray(id3v2Length))
-    if (!n || id3v2Length + n > buf.length) break
-    frontTags.push({ kind: 'id3v2', offset: id3v2Length, length: n })
-    id3v2Length += n
+  if (text(buf, 0, 4) === 'OggS') throw new OggFlacError('FLAC in an Ogg container')
+  // Past the well-formed ID3v2 tags in front, by their size fields; the
+  // marker is looked for from there, so one inside a tag is not taken
+  let past = 0
+  for (let i = 0; i < 8; i++) {
+    const n = id3v2Size(buf.subarray(past))
+    if (!n || past + n > buf.length) break
+    past += n
   }
-  const starts = MARKERS.map(m => buf.indexOf(m, id3v2Length)).filter(i => i >= 0)
+  const starts = MARKERS.map(m => buf.indexOf(m, past)).filter(i => i >= 0)
   if (!starts.length) throw new NotFlacError('No FLAC stream in the file')
   const streamStart = Math.min(...starts)
+  if (buf.subarray(0, streamStart).includes('OggS')) throw new OggFlacError('FLAC in an Ogg container')
+  // In front of the stream: ID3v2 tags (stacked, or with junk around them), and junk
+  const frontTags: TagSpan[] = []
+  for (let p = 0; p < streamStart;) {
+    const n = id3v2Extent(buf, p, streamStart)
+    if (n > 0) { frontTags.push({ kind: 'id3v2', offset: p, length: n }); p += n } else p++
+  }
+  const id3v2Length = frontTags.reduce((n, t) => n + t.length, 0)
   const layout: FlacLayout = {
     id3v2Length, frontTags, junkBefore: streamStart - id3v2Length, streamStart, streamInfo: null, blocks: [], metadataProblem: null,
+    metadataUnexplained: [], audioPastTotal: false,
     audioStart: -1, audioEnd: -1, lastFrameEnds: [], validSamples: 0, frames: [], damaged: [], missingAtEnd: 0, trailing: null,
   }
-  // Metadata blocks, by their length fields; if those miss the first
-  // frame, again with each comment and picture block's own length
+  // Metadata blocks, by their length fields. When they lead straight to the
+  // first frame they are the metadata; otherwise the first frame is found
+  // from the audio side and the bytes before it are read again, strictly
+  // (scanMetadata): nothing in them goes unaccounted for.
   const declared = walkBlocks(buf, streamStart, false)
   const si = declared.streamInfo
   layout.streamInfo = si
   if (!si) { layout.blocks = declared.blocks; layout.metadataProblem = declared.problem ?? 'STREAMINFO is damaged'; return layout }
   const atFrame = (p: number) => p >= 0 && frameHeader(buf, p, si)?.firstSample === 0
-  let walk = declared
-  if (!atFrame(walk.end)) {
-    const natural = walkBlocks(buf, streamStart, true)
-    if (atFrame(natural.end)) walk = { ...natural, problem: natural.problem ?? 'a block\'s length field is wrong' }
-  }
-  layout.blocks = walk.blocks
-  layout.metadataProblem = walk.problem
-  let audioStart = atFrame(walk.end) ? walk.end : -1
-  if (audioStart < 0) {
-    audioStart = nextFrame(buf, streamStart + 8 + 34, si, 0)
+  const syncAt = (p: number) => p >= 0 && buf[p] === 0xff && (buf[p + 1] & 0xfe) === 0xf8
+  let audioStart: number
+  if (!declared.problem && atFrame(declared.end)) {
+    layout.blocks = declared.blocks
+    audioStart = declared.end
+  } else if (!declared.problem && syncAt(declared.end) && nextFrame(buf, declared.end + 1, si, 0) > declared.end) {
     // A frame header where the blocks end: the first frame is damaged, not the metadata
-    const firstFrameDamaged = !walk.problem && walk.end >= 0 && audioStart > walk.end && buf[walk.end] === 0xff && (buf[walk.end + 1] & 0xfe) === 0xf8
-    if (!firstFrameDamaged) {
-      layout.metadataProblem ??= 'the metadata block lengths do not line up with the first audio frame'
-      // Blocks that run into the audio are not kept
-      for (const b of layout.blocks) {
-        if (b.type !== 0 && (audioStart < 0 || b.offset + 4 + b.length > audioStart)) b.problem ??= 'overlaps the audio'
-      }
+    layout.blocks = declared.blocks
+    audioStart = declared.end
+  } else {
+    audioStart = firstWholeFrame(buf, streamStart + 8 + 34, si)
+    if (audioStart < 0) {
+      layout.blocks = declared.blocks
+      layout.metadataProblem = declared.problem ?? 'the metadata block lengths do not line up with the first audio frame'
     } else {
-      audioStart = walk.end
+      const scan = scanMetadata(buf, streamStart + 8 + 34, audioStart)
+      layout.blocks = [declared.blocks[0], ...scan.blocks]
+      layout.metadataUnexplained = scan.unexplained
+      layout.metadataProblem = scan.problems.join('; ') || declared.problem || 'the metadata block lengths do not line up with the first audio frame'
     }
   }
   layout.audioStart = audioStart
@@ -526,6 +731,8 @@ export function readFlacLayout(buf: Buffer): FlacLayout {
   const last = layout.frames[layout.frames.length - 1]
   if (last && last.end < 0) last.end = layout.audioEnd
   if (si.totalSamples) layout.missingAtEnd = Math.max(0, si.totalSamples - nextSample)
+  // Frames after STREAMINFO's total: the total is wrong, not the audio
+  layout.audioPastTotal = si.totalSamples > 0 && nextSample >= si.totalSamples && layout.audioEnd < buf.length && frameHeader(buf, layout.audioEnd, si) !== null
   if (layout.missingAtEnd === 0 && layout.audioEnd < buf.length) {
     layout.trailing = { offset: layout.audioEnd, length: buf.length - layout.audioEnd, ...tagsAtEnd(buf, layout.audioEnd) }
   }
