@@ -42,9 +42,9 @@ const REPLACE = 'Replace it from another copy, or re-rip it.'
 export const DECODE_CAUSES: Record<DecodeCause, CauseInfo> = {
   extra_data: {
     title: 'Extra data before or after the audio',
-    explanation: 'Bytes that are not part of the FLAC stream sit before or after it, most often junk from a bad copy or download. All the audio decodes.',
+    explanation: 'Bytes that are not part of the FLAC stream sit before or after it: zeros from a bad copy or download, or data of another kind, which may be tags. All the audio decodes.',
     audio: 'intact', action: 'repair', repairable: true, salvage: false,
-    actionText: 'Repair: bytes no format claims are removed; tag blocks of other formats (ID3v2, APEv2, ID3v1) are kept as they are, and the audio frames byte for byte. The preview lists both.',
+    actionText: 'Repair removes only zeros after the audio; tag blocks of other formats are kept as they are, and the audio frames byte for byte. Anything else (non-zero bytes after the audio that are not a whole tag block, or bytes before the stream that are not an ID3v2 tag) may be tag data, so the preview refuses it and says why: Move to standard tags if it is tags, otherwise look at the file by hand.',
   },
   nonstandard_tags: {
     title: 'Non-standard tags (audio intact)',

@@ -67,7 +67,7 @@ test('health issues: a tag block after the audio is non-standard tags, left to M
 test('repair: previewed, confirmed, run as a job; the index and the decode follow', async t => {
   const why = await damagedFlacProblem(); if (why) return t.skip(why)
   const f = (await damagedFlacFixtures())!
-  const file = await indexed(f.junkAfter, 'repair.flac')
+  const file = await indexed(f.zerosAfter, 'repair.flac')
   const app = await routeApp(integrityRoutes, { rescanFile: p => rescanFile(p, driverFor(p)) })
   const preview = (await app.inject(post('/api/integrity/repair/preview', { paths: [file], mode: 'lossless' }))).json().files
   assert.equal(preview[0].refused, null)
@@ -95,7 +95,7 @@ test('repair: previewed, confirmed, run as a job; the index and the decode follo
 test('repair: a file changed since the preview is left alone', async t => {
   const why = await damagedFlacProblem(); if (why) return t.skip(why)
   const f = (await damagedFlacFixtures())!
-  const file = await indexed(f.junkAfter, 'changed.flac')
+  const file = await indexed(f.zerosAfter, 'changed.flac')
   const app = await routeApp(integrityRoutes)
   const preview = (await app.inject(post('/api/integrity/repair/preview', { paths: [file], mode: 'lossless' }))).json().files
   await writeFile(file, Buffer.concat([await readFile(file), Buffer.from('x')]))
@@ -110,7 +110,7 @@ test('repair: a file changed since the preview is left alone', async t => {
 test('repair: a swap that fails after the holding copy names the copy in the job result', async t => {
   const why = await damagedFlacProblem(); if (why) return t.skip(why)
   const f = (await damagedFlacFixtures())!
-  const file = await indexed(f.junkAfter, 'swap.flac')
+  const file = await indexed(f.zerosAfter, 'swap.flac')
   const app = await routeApp(integrityRoutes, { rescanFile: p => rescanFile(p, driverFor(p)) })
   const preview = (await app.inject(post('/api/integrity/repair/preview', { paths: [file], mode: 'lossless' }))).json().files
   const before = await readFile(file)

@@ -30,13 +30,17 @@
 // are removed. Moving their values into the FLAC's own tags is the tag
 // format fix's job ("Move to standard tags"), not this one's.
 import fs from 'fs/promises'
-import { constants as fsConstants } from 'fs'
+import { createReadStream } from 'fs'
+import { isDeepStrictEqual } from 'util'
 import path from 'path'
 import { createHash } from 'crypto'
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex')
-import { readFlacLayout, tagsAtEnd, NotFlacError, OggFlacError, type FlacLayout, type MetaBlock, type TagSpan } from './flacStructure.js'
+import { readFlacLayout, tagsAtEnd, isFrameHeader, parseVorbisComment, NotFlacError, OggFlacError, type FlacLayout, type MetaBlock, type TagSpan } from './flacStructure.js'
 import { replaceViaWorkFile } from '../workFile.js'
+import { addVorbisComment, parseFlacCommentList } from '../drivers/vorbisComments.js'
+import type { TagMap } from '../drivers/ITagDriver.js'
+import { extractAllFlacArt } from '../art.js'
 import { spawnTool, runTool, timeoutForFiles, DECODE_BASE_MS, DECODE_MS_PER_MB, TAG_TOOL_TIMEOUT_MS } from '../runTool.js'
 import type Database from 'better-sqlite3'
 import type { Config } from '../config.js'
@@ -114,12 +118,14 @@ function id3v1Text(tail: Buffer): string {
   return parts.length ? ` (${parts.map(([k, v]) => `${k} "${v}"`).join(', ')})` : ''
 }
 
-const isRebuilt = (b: MetaBlock) => b.problem !== null && b.type === 4 && b.vendor !== undefined
+/** A damaged comment block rebuilt from its comments: never an empty one. */
+const isRebuilt = (b: MetaBlock) => b.problem !== null && b.type === 4 && b.vendor !== undefined && (b.comments?.length ?? 0) > 0
 /** A block whose body is whole and valid: only its length field was wrong, if anything. */
 const isKeptAsIs = (b: MetaBlock) => b.problem === null || b.lengthFixed === true
 
 /** The metadata blocks a repair keeps, and the lines that say what happens to the others. */
-function metadataPlan(layout: FlacLayout, mode: RepairMode): { keep: MetaBlock[]; changes: string[]; dropped: string[] } {
+function metadataPlan(layout: FlacLayout, mode: RepairMode): { keep: MetaBlock[]; changes: string[]; dropped: string[]; refused: string | null } {
+  let refused: string | null = null
   const keep: MetaBlock[] = []
   const changes: string[] = []
   const dropped: string[] = []
@@ -127,7 +133,6 @@ function metadataPlan(layout: FlacLayout, mode: RepairMode): { keep: MetaBlock[]
     if (i === 0) return
     if (mode === 'salvage' && b.type === 3) { if (b.problem === null) changes.push('Write a new seek table (the old one points at the old frames)'); return }
     if (mode === 'salvage' && b.type === 5 && layout.missingAtEnd > 0) { dropped.push('The cue sheet: its tracks may point past the new end'); return }
-    if (b.extraBytes) dropped.push(`${plural(b.extraBytes, 'byte')} after the end of the ${b.name} block, which its length field took in`)
     if (isKeptAsIs(b)) {
       keep.push(b)
       if (b.lengthFixed) changes.push(`Correct the length field of the ${b.name} block`)
@@ -135,16 +140,49 @@ function metadataPlan(layout: FlacLayout, mode: RepairMode): { keep: MetaBlock[]
       keep.push(b)
       changes.push(`Rebuild the tag block (${b.problem}): ${plural(b.comments!.length, 'comment')} kept`)
       if (b.commentsComplete === false) dropped.push('Any comments after the damage in the tag block: re-tag the file afterwards to fill them')
+    } else if (b.type === 4) {
+      refused = `The tag block (VORBIS_COMMENT) is damaged and none of its comments can be read (${b.problem}): a repair would lose the tags. Not repaired; replace the file, or repair it by hand.`
     } else {
       dropped.push(`A damaged ${b.name} block (${b.problem})${b.type === 6 ? ': add the picture again afterwards' : b.type === 3 ? ': players seek without it' : ''}`)
     }
   })
   if (layout.metadataProblem) changes.unshift(`Rebuild the metadata blocks: ${layout.metadataProblem}`)
-  return { keep, changes, dropped }
+  return { keep, changes, dropped, refused }
 }
 
 /** Whether the metadata must be rebuilt rather than copied as it is. */
 const metadataDamaged = (layout: FlacLayout) => layout.metadataProblem !== null || layout.blocks.some(b => b.problem !== null)
+
+/** Markers of tag formats, and of FLAC itself, in bytes a repair would remove. */
+const MARKERS = ['ID3', '3DI', 'APETAGEX', 'LYRICSBEGIN', 'LYRICS200', 'TAG', 'fLaC']
+
+/** The markers in buf between from and to. */
+const markersIn = (buf: Buffer, from: number, to: number) => {
+  const part = buf.subarray(from, to)
+  return MARKERS.filter(m => part.includes(m, 0, 'latin1'))
+}
+
+/** Whether a frame header whose CRC-8 is right starts between from and to. */
+function frameHeaderIn(buf: Buffer, from: number, to: number, si: NonNullable<FlacLayout['streamInfo']>): boolean {
+  for (let i = buf.indexOf(0xff, from); i >= 0 && i < to; i = buf.indexOf(0xff, i + 1)) {
+    if (i + 1 < buf.length && (buf[i + 1] & 0xfe) === 0xf8 && isFrameHeader(buf, i, si)) return true
+  }
+  return false
+}
+
+/** The stretches of the file a repair of the metadata leaves out: whole blocks dropped, and bytes between blocks. */
+function droppedRanges(layout: FlacLayout, keep: MetaBlock[]): Array<[number, number]> {
+  const kept = new Set(keep.map(b => b.offset))
+  const ranges: Array<[number, number]> = []
+  let p = layout.blocks[0].offset
+  for (const b of layout.blocks) {
+    if (b.offset > p) ranges.push([p, b.offset])
+    if (b.offset !== layout.blocks[0].offset && !kept.has(b.offset)) ranges.push([b.offset, b.offset + 4 + b.length])
+    p = Math.max(p, b.offset + 4 + b.length)
+  }
+  if (layout.audioStart > p) ranges.push([p, layout.audioStart])
+  return ranges
+}
 
 /**
  * What a repair would do to a file with this layout (buf: its bytes), with
@@ -161,6 +199,17 @@ export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode
     const n = layout.metadataUnexplained.reduce((sum, u) => sum + u.length, 0)
     return { ...none, refused: `${plural(n, 'byte')} of the metadata cannot be accounted for: no block header says what they are, so a repair could lose tags or pictures without knowing. Not repaired; replace or re-rip the file, or repair it by hand.` }
   }
+  if (layout.junkBefore) {
+    const found = markersIn(buf, 0, layout.streamStart)
+    return { ...none, refused: `${plural(layout.junkBefore, 'byte')} before the stream are not an ID3v2 tag${found.length ? ` (they hold ${found.join(', ')})` : ''}: they may be tag data of a kind not known here, and a repair never removes anything before the stream. Not repaired; look at the file by hand.` }
+  }
+  const nonZeroPadding = layout.blocks.find(b => b.type === 1 && b.problem !== null && !b.lengthFixed)
+  if (nonZeroPadding) {
+    return { ...none, refused: `A PADDING block holds bytes that are not zeros: they may be another block (tags or a picture) whose header is damaged. Not repaired; replace the file, or repair it by hand.` }
+  }
+  if (layout.blocks.filter(b => b.type === 4).length > 1) {
+    return { ...none, refused: 'There are two tag blocks (VORBIS_COMMENT); a FLAC file has one, and a repair would have to choose. Not repaired; look at the file by hand.' }
+  }
   if (layout.audioPastTotal) {
     return { ...none, refused: 'The audio runs past the length STREAMINFO gives (the file is longer than STREAMINFO says): STREAMINFO is wrong, not the audio, and this repair does not rewrite it. Not repaired.' }
   }
@@ -174,13 +223,26 @@ export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode
     return { ...none, refused: `${what[0].toUpperCase()}${what.slice(1)}: no lossless repair can bring it back. Replace or re-rip it; Salvage (optional) keeps the rest.` }
   }
   if (mode === 'salvage' && !audioLost) return { ...none, refused: 'No audio is damaged or missing, so nothing would be salvaged. Use Repair, which keeps all the audio.' }
-  const meta = mode === 'salvage' || metadataDamaged(layout) ? metadataPlan(layout, mode) : { keep: [], changes: [], dropped: [] }
+  const rebuild = mode === 'salvage' || metadataDamaged(layout)
+  const meta = rebuild ? metadataPlan(layout, mode) : { keep: [], changes: [], dropped: [], refused: null }
+  if (meta.refused) return { ...none, refused: meta.refused }
+  // What a rebuild of the metadata leaves out must hold no stream and no frame
+  if (rebuild && droppedRanges(layout, meta.keep).some(([a, b]) => buf.subarray(a, b).includes('fLaC') || frameHeaderIn(buf, a, b, si))) {
+    return { ...none, refused: 'The metadata that a repair would leave out holds what looks like FLAC audio (a stream marker or a frame header). Not repaired; look at the file by hand.' }
+  }
   const changes: string[] = []
   const dropped = [...meta.dropped]
-  if (layout.junkBefore) changes.push(`Remove ${plural(layout.junkBefore, 'byte')} of junk before the stream`)
   changes.push(...meta.changes)
+  // After the audio: tag blocks are kept; zeros are removed; anything else is refused
   const after = tagsAtEnd(buf, end)
-  if (layout.missingAtEnd === 0 && after.junk) changes.push(`Remove ${plural(after.junk, 'byte')} of unrecognised data after the audio${after.junkZeros ? ' (zeros)' : ''}`)
+  if (after.junk && !after.junkZeros) {
+    const found = markersIn(buf, end, end + after.junk)
+    const cutShort = mode === 'salvage' && layout.missingAtEnd > 0
+    if (!cutShort || found.length) {
+      return { ...none, refused: `Non-standard tags / unrecognised data after the audio: ${plural(after.junk, 'byte')} after the audio are not zeros and not a whole tag block at the end of the file${found.length ? ` (they hold ${found.join(', ')})` : ''}. They may hold tag data, so a repair leaves them alone. If they are tags, Move to standard tags copies them into the FLAC's own tags; otherwise look at the file by hand.` }
+    }
+  }
+  if (layout.missingAtEnd === 0 && after.junk) changes.push(`Remove ${plural(after.junk, 'zero byte')} after the audio`)
   if (mode === 'lossless' && !si.md5Set) changes.push('Store the MD5 of the audio, worked out from the decoded audio')
   // Tag blocks of other formats: kept as they are, never removed here
   const tags = [
@@ -188,12 +250,13 @@ export function describeRepair(buf: Buffer, layout: FlacLayout, mode: RepairMode
     ...after.tags.map(tag => ({ tag, where: 'after the audio' })),
   ]
   const kept = tags.map(({ tag, where }) => {
+    if (where === 'before the stream') return `Keep the ${plural(tag.length, 'byte')} before the stream (an ID3v2 tag) as they are: Move to standard tags copies its values into the FLAC's own tags`
     const v1 = tag.kind === 'id3v1' ? id3v1Text(buf.subarray(tag.offset, tag.offset + 128)) : ''
     return `Keep the ${TAG_NAMES[tag.kind]} tag ${where}${v1} as it is: Move to standard tags copies its values into the FLAC's own tags`
   })
   if (mode === 'lossless' && changes.length === 0) {
     if (tags.length) {
-      const names = [...new Set(tags.map(({ tag }) => TAG_NAMES[tag.kind]))].join(' and ')
+      const names = [...new Set(tags.map(({ tag, where }) => `${TAG_NAMES[tag.kind]} ${where}`))].join(' and ')
       return { ...none, refused: `Nothing to repair: besides the audio, which is intact, the file has only non-standard tags (${names}), and Repair never removes tag data. Use Move to standard tags (the tag format fix): it copies their values into the FLAC's own tags, then removes them.` }
     }
     return { ...none, refused: 'Nothing to repair: the stream around the audio is sound. If the decode still fails, the audio may not match its MD5: replace or re-rip the file.' }
@@ -289,7 +352,7 @@ const streamInfoBody = (buf: Buffer, layout: FlacLayout) => Buffer.from(buf.suba
  * after the audio, both as they were, and the FLAC stream between, which
  * is what gets proved. md5At: where STREAMINFO's MD5 is in the stream.
  */
-interface NewFile { head: Buffer; stream: Buffer; tail: Buffer; md5At: number }
+interface NewFile { head: Buffer; stream: Buffer; tail: Buffer; md5At: number; blocks: MetaBlock[] }
 
 const MD5_AT = 4 + 4 + 18
 
@@ -303,10 +366,12 @@ function tagBytes(buf: Buffer, layout: FlacLayout, end: number): { head: Buffer;
 
 /** The new file of a lossless repair, ending the audio at `end`. */
 function losslessBytes(buf: Buffer, layout: FlacLayout, end: number): NewFile {
-  const meta = metadataDamaged(layout)
-    ? metadataBytes(buf, layout, metadataPlan(layout, 'lossless').keep, streamInfoBody(buf, layout))
+  const keep = metadataDamaged(layout) ? metadataPlan(layout, 'lossless').keep : null
+  const meta = keep
+    ? metadataBytes(buf, layout, keep, streamInfoBody(buf, layout))
     : buf.subarray(layout.streamStart, layout.audioStart)
-  return { ...tagBytes(buf, layout, end), stream: Buffer.concat([meta, buf.subarray(layout.audioStart, end)]), md5At: MD5_AT }
+  const blocks = keep ? [layout.blocks[0], ...keep] : layout.blocks
+  return { ...tagBytes(buf, layout, end), stream: Buffer.concat([meta, buf.subarray(layout.audioStart, end)]), md5At: MD5_AT, blocks }
 }
 
 // CRCs as in flacStructure.ts, for the frames a salvage makes
@@ -382,8 +447,9 @@ function salvageBytes(buf: Buffer, layout: FlacLayout, end: number): NewFile {
   info[13] = (info[13] & 0xf0) | Math.floor(sample / 2 ** 32)
   info.writeUInt32BE(sample % 2 ** 32, 14)
   info.fill(0, 18, 34)
-  const meta = metadataBytes(buf, layout, metadataPlan(layout, 'salvage').keep, info)
-  return { ...tagBytes(buf, layout, end), stream: Buffer.concat([meta, ...parts]), md5At: MD5_AT }
+  const keep = metadataPlan(layout, 'salvage').keep
+  const meta = metadataBytes(buf, layout, keep, info)
+  return { ...tagBytes(buf, layout, end), stream: Buffer.concat([meta, ...parts]), md5At: MD5_AT, blocks: [layout.blocks[0], ...keep] }
 }
 
 // --- Tools -------------------------------------------------------------------------
@@ -415,14 +481,53 @@ async function flacTestProblem(filePath: string, flac: string): Promise<string |
   return null
 }
 
+/**
+ * Whether the new stream's metadata reads back as intended, by metaflac and
+ * by Graffiti's own FLAC tag and picture readers: the blocks in order
+ * (padding and seek tables aside), every comment, every picture. null when
+ * it does, else what differs.
+ */
+async function metadataReadBack(bare: string, buf: Buffer, blocks: MetaBlock[], metaflac: string): Promise<string | null> {
+  const listed = await spawnTool(metaflac, ['--list', bare], { timeoutMs: TAG_TOOL_TIMEOUT_MS, file: bare, allowFailure: true })
+  if (listed.code !== 0) return `metaflac --list failed: ${listed.stderr.trim().split('\n')[0]}`
+  const types = (list: number[]) => list.filter(t => t !== 1 && t !== 3).join(',')
+  const read = [...listed.stdout.matchAll(/^\s*type: (\d+)/gm)].map(m => Number(m[1]))
+  if (types(read) !== types(blocks.map(b => b.type))) return `metaflac lists blocks ${types(read)}, not ${types(blocks.map(b => b.type))}`
+  // Comments, as the FLAC driver reads them
+  const want: TagMap = {}
+  for (const b of blocks.filter(x => x.type === 4)) {
+    const comments = isRebuilt(b) ? b.comments! : parseVorbisComment(buf.subarray(b.offset + 4, b.offset + 4 + b.length)).comments
+    for (const c of comments) addVorbisComment(want, c)
+  }
+  const vc = await spawnTool(metaflac, ['--no-utf8-convert', '--with-filename', '--list', '--block-type=VORBIS_COMMENT', bare], { timeoutMs: TAG_TOOL_TIMEOUT_MS, file: bare, allowFailure: true })
+  const got = vc.code === 0 ? parseFlacCommentList(vc.stdout, [bare])?.[0] : null
+  if (!got || !isDeepStrictEqual(got, want)) return 'the tags do not read back as they were'
+  // Pictures, as the art reader reads them
+  const pictures = blocks.filter(b => b.type === 6).length
+  if ((await extractAllFlacArt(bare)).length !== pictures) return 'the pictures do not read back as they were'
+  return null
+}
+
+/** SHA-256 of a file, read as a stream. */
+async function hashFile(p: string): Promise<string> {
+  const h = createHash('sha256')
+  for await (const chunk of createReadStream(p)) h.update(chunk as Buffer)
+  return h.digest('hex')
+}
+
 async function flush(p: string, folder = false): Promise<void> {
   let fh: fs.FileHandle
   try { fh = await fs.open(p, 'r') } catch (err) { if (folder) return; throw err }
   try { await fh.sync() } catch (err) { if (!folder) throw err } finally { await fh.close() }
 }
 
-/** Copies a file into the holding folder under its path in the library; a name taken gets " (2)"... Never replaces. */
-export async function copyToHolding(file: string, root: string, holding: string): Promise<string> {
+/**
+ * Writes the original's bytes (data, as read for the repair) into the
+ * holding folder under the file's path in the library; a name taken gets
+ * " (2)"... Never replaces. The copy is flushed and read back, and every
+ * folder on the way flushed, so it is on disk before the original is.
+ */
+export async function copyToHolding(data: Buffer, file: string, root: string, holding: string): Promise<string> {
   if (!isWithin(root, path.resolve(file))) throw new RepairRefused('Only files in the library can be repaired.')
   if (!isWithin(root, holding)) throw new RepairRefused('The holding folder must be inside the library.')
   const wanted = path.join(holding, path.relative(root, file))
@@ -430,16 +535,25 @@ export async function copyToHolding(file: string, root: string, holding: string)
   const ext = path.extname(wanted)
   for (let n = 1; n <= 1000; n++) {
     const dest = n === 1 ? wanted : path.join(path.dirname(wanted), `${path.basename(wanted, ext)} (${n})${ext}`)
+    let fh: fs.FileHandle
     try {
-      await fs.copyFile(file, dest, fsConstants.COPYFILE_EXCL)
+      fh = await fs.open(dest, 'wx')
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue
       throw err
     }
-    const [a, b] = await Promise.all([fs.stat(file), fs.stat(dest)])
-    if (a.size !== b.size) { await fs.rm(dest, { force: true }); throw new Error('The copy in the holding folder is incomplete') }
-    await flush(dest)
-    await flush(path.dirname(dest), true)
+    try {
+      await fh.writeFile(data)
+      await fh.sync()
+    } finally {
+      await fh.close()
+    }
+    if (await hashFile(dest) !== sha256(data)) { await fs.rm(dest, { force: true }); throw new Error('The copy in the holding folder did not read back as written') }
+    // Each folder's entry, up to the library's root
+    for (let dir = path.dirname(dest); ; dir = path.dirname(dir)) {
+      await flush(dir, true)
+      if (dir === path.resolve(root) || dir === path.dirname(dir)) break
+    }
     return dest
   }
   throw new Error('No free name in the holding folder')
@@ -493,6 +607,7 @@ export async function repairFile(filePath: string, mode: RepairMode, opts: Repai
   if ('refused' in read) throw new RepairRefused(read.refused)
   const { buf, layout } = read
   if (buf.length !== opts.expect.size) throw changedSince(filePath)
+  const original = sha256(buf)
   // The plan must be the preview's, for the same bytes
   const plan = describeRepair(buf, layout, mode)
   if (planToken(buf, plan) !== opts.expect.token) throw changedSince(filePath)
@@ -517,7 +632,10 @@ export async function repairFile(filePath: string, mode: RepairMode, opts: Repai
       lastProblem = 'with the audio ending anywhere else, the repair would differ from the preview'
       continue
     }
-    const { head, stream, tail, md5At } = mode === 'lossless' ? losslessBytes(buf, layout, end) : salvageBytes(buf, layout, end)
+    const { head, stream, tail, md5At, blocks } = mode === 'lossless' ? losslessBytes(buf, layout, end) : salvageBytes(buf, layout, end)
+    // Only zeros are removed after the audio (describeRepair refuses anything else)
+    const after = tagsAtEnd(buf, end)
+    const onlyZerosRemoved = after.junk === 0 || after.junkZeros
     let result: RepairResult | null = null
     let heldAt: string | null = null
     try {
@@ -541,10 +659,13 @@ export async function repairFile(filePath: string, mode: RepairMode, opts: Repai
           // The proof: a clean flac -t (frames and MD5), and for lossless the same decoded audio
           const testProblem = await flacTestProblem(bare, opts.bins.flac)
           if (testProblem) throw new RepairRefused(`The repaired file does not pass flac -t: ${testProblem}`)
+          // Every block, comment and picture reads back
+          const readBack = await metadataReadBack(bare, buf, blocks, opts.bins.metaflac)
+          if (readBack) throw new RepairRefused(`The repaired file's metadata does not read back as intended: ${readBack}`)
           const pcmAfter = mode === 'lossless' ? await pcmHash(bare, opts.bins.ffmpeg) : null
           const pcmMatch = pcmAfter === pcmBefore
           // ffmpeg may misread an original whose metadata is damaged; the MD5 the encoder stored is the proof then
-          if (mode === 'lossless' && pcmBefore && !pcmMatch && !(md5 === 'original' && plan.originalKept)) {
+          if (mode === 'lossless' && pcmBefore && !pcmMatch && !(md5 === 'original' && plan.originalKept && onlyZerosRemoved)) {
             throw new RepairRefused('The repaired file decodes to different audio')
           }
           proved = await fs.readFile(bare)
@@ -565,10 +686,17 @@ export async function repairFile(filePath: string, mode: RepairMode, opts: Repai
           await fh.close()
         }
         // What is on disk is what was proved, with the tags around it
-        if (sha256(await fs.readFile(work)) !== wrote.digest('hex')) throw new RepairRefused('The repaired file did not read back as written')
+        if (await hashFile(work) !== wrote.digest('hex')) throw new RepairRefused('The repaired file did not read back as written')
         // Not changed meanwhile by anything else
         if (!sameStamp(await statStamp(filePath), opts.expect)) throw changedSince(filePath)
-        heldAt = keepCopy ? await copyToHolding(filePath, keepCopy.root, keepCopy.holding) : null
+        // The copy is of the bytes the repair read, not of what is on disk now
+        const copy = keepCopy ? await copyToHolding(buf, filePath, keepCopy.root, keepCopy.holding) : null
+        // Last, before the rename: the original's bytes are still the ones read
+        if (await hashFile(filePath) !== original) {
+          if (copy) await fs.rm(copy, { force: true })
+          throw changedSince(filePath)
+        }
+        heldAt = copy
         result!.heldAt = heldAt
       })
     } catch (err) {

@@ -3,10 +3,13 @@
 // whether it parses, where the audio frames start and end, which frames
 // are damaged, and what follows the audio.
 //
-// Tag blocks of other formats around the stream (ID3v2 in front; APEv2,
-// ID3v1, Lyrics3 or an appended ID3v2 tag after the audio) are tag data, not
-// junk: they are found and named apart, and repairs keep them byte for byte.
-// Only bytes no format claims are junk.
+// Tag data is never taken for junk. In front of the stream, everything from
+// an ID3v2 tag at the start up to "fLaC" is kept as one stretch, whatever
+// its size fields say. After the audio, only tag blocks that end exactly at
+// the end of the file (or one another) are recognised (ID3v1, APEv2,
+// Lyrics3, ID3v2 with a footer, and an ID3v2 tag that fills exactly the
+// space after the audio); every other byte there is unrecognised, and only
+// zeros are ever removed (decodeRepair.ts).
 //
 // Frames have no length field. A frame ends where its CRC-16 (which covers
 // the whole frame, header to footer) comes out right and the next frame
@@ -26,7 +29,7 @@ export type TagBlockKind = 'id3v2' | 'id3v1' | 'apev2' | 'lyrics3'
 /** A tag block of another format in a FLAC file. */
 export interface TagSpan { kind: TagBlockKind; offset: number; length: number }
 
-/** What follows a point in a file: its tag blocks, and the bytes no format claims (junk). */
+/** What follows a point in a file: its tag blocks, and the bytes no format claims (junk, right after that point). */
 export interface TailContents { tags: TagSpan[]; junk: number; junkZeros: boolean }
 
 export interface StreamInfo {
@@ -63,8 +66,6 @@ export interface MetaBlock {
   comments?: string[]
   /** VORBIS_COMMENT: whether every comment was read (false: those after the damage are lost). */
   commentsComplete?: boolean
-  /** Bytes between the block's own end and the next block, left out (a damaged block's tail). */
-  extraBytes?: number
 }
 
 export interface DamagedSpan {
@@ -76,11 +77,11 @@ export interface DamagedSpan {
 export interface WholeFrame { start: number; end: number; firstSample: number; samples: number }
 
 export interface FlacLayout {
-  /** Bytes of the well-formed ID3v2 tags at the start (kept by repairs). */
+  /** Bytes from an ID3v2 tag at the start up to the stream marker ("fLaC"): kept by repairs, as they are. */
   id3v2Length: number
-  /** Those tags. */
+  /** That stretch, as one span (none when the file does not start with "ID3"). */
   frontTags: TagSpan[]
-  /** Bytes of junk between that and the stream marker ("fLaC"). */
+  /** Bytes before the stream marker that do not start with "ID3": a repair refuses them. */
   junkBefore: number
   /** Offset of "fLaC". */
   streamStart: number
@@ -187,7 +188,7 @@ function recoverComments(body: Buffer): { vendor: string; comments: string[] } |
 }
 
 /** The comments of a VORBIS_COMMENT body, and what is wrong with it. */
-function parseVorbisComment(body: Buffer): CommentsParse {
+export function parseVorbisComment(body: Buffer): CommentsParse {
   const comments: string[] = []
   let vendor = ''
   let p = 0
@@ -222,12 +223,7 @@ function parseVorbisComment(body: Buffer): CommentsParse {
   return { vendor, comments, problem: null }
 }
 
-/** What is wrong with a PICTURE body, or null; natural: its length by its own fields. */
-function parsePicture(body: Buffer): { problem: string | null; natural?: number } {
-  const r = pictureProblem(body)
-  return typeof r === 'number' ? { problem: `damaged: ${body.length - r} bytes after the image`, natural: r } : { problem: r }
-}
-
+/** What is wrong with a PICTURE body, or null; a number: it is whole but ends there, before the body does. */
 function pictureProblem(body: Buffer): string | number | null {
   let p = 0
   const skip = (n: number) => { p += n; return p <= body.length }
@@ -248,9 +244,10 @@ function blockProblem(type: number, body: Buffer, seenStreamInfo: boolean): Bloc
     case 3: return { problem: body.length % 18 === 0 ? null : 'damaged: its length is not a whole number of seek points' }
     case 4: return parseVorbisComment(body)
     case 5: return { problem: body.length >= 396 ? null : 'damaged: too short' }
-    case 6: return parsePicture(body)
+    // Bytes after the image, inside the block's length, are kept with it
+    case 6: { const r = pictureProblem(body); return { problem: typeof r === 'string' ? r : null } }
     case 2: return { problem: body.length >= 4 ? null : 'damaged: too short' }
-    case 1: return { problem: null }
+    case 1: return { problem: body.every(b => b === 0) ? null : 'it holds bytes that are not zeros' }
     // Reserved types: decoders skip them; kept as they are
     default: return { problem: type === 127 ? 'not a metadata block (type 127)' : null }
   }
@@ -298,6 +295,9 @@ function frameHeader(buf: Buffer, p: number, si: StreamInfo): FrameHeader | null
   q++
   return { blocksize, firstSample: variable ? value : value * si.maxBlock, headerLength: q - p }
 }
+
+/** Whether a frame header consistent with STREAMINFO, its CRC-8 right, starts at p. */
+export const isFrameHeader = (buf: Buffer, p: number, si: StreamInfo) => frameHeader(buf, p, si) !== null
 
 /** The next frame header at or after p whose first sample is at least minSample, or -1. */
 function nextFrame(buf: Buffer, p: number, si: StreamInfo, minSample: number): number {
@@ -347,46 +347,12 @@ function id3v2Size(d: Buffer): number {
 
 const text = (buf: Buffer, at: number, n: number) => (at >= 0 && at + n <= buf.length ? buf.toString('latin1', at, at + n) : '')
 
-const syncsafe = (buf: Buffer, at: number) => ((buf[at] & 0x7f) << 21) | ((buf[at + 1] & 0x7f) << 14) | ((buf[at + 2] & 0x7f) << 7) | (buf[at + 3] & 0x7f)
-
-/**
- * The length of the ID3v2 tag at p, ending by `limit`, or 0 when there is
- * none. Its size field is not trusted alone (some taggers write it wrong,
- * or not synchsafe): the tag runs to the end of its frames and the zero
- * padding after them, or to its declared size, whichever is longer. A tag
- * that can be delimited neither way runs to `limit`.
- */
-function id3v2Extent(buf: Buffer, p: number, limit: number): number {
-  const ver = buf[p + 3]
-  if (p + 10 > limit || text(buf, p, 3) !== 'ID3' || ver < 2 || ver > 4 || buf[p + 4] === 0xff) return 0
-  const flags = buf[p + 5]
-  const declaredEnd = p + 10 + syncsafe(buf, p + 6) + (ver === 4 && flags & 0x10 ? 10 : 0)
-  const idLength = ver === 2 ? 3 : 4
-  const headerLength = ver === 2 ? 6 : 10
-  let q = p + 10
-  if (ver >= 3 && flags & 0x40 && q + 4 <= limit) q += ver === 3 ? 4 + buf.readUInt32BE(q) : syncsafe(buf, q)
-  let frames = 0
-  while (q + headerLength <= limit && /^[A-Z0-9]+$/.test(text(buf, q, idLength))) {
-    let size = ver === 2 ? buf.readUIntBE(q + 3, 3) : ver === 3 ? buf.readUInt32BE(q + 4) : syncsafe(buf, q + 4)
-    // Some ID3v2.4 taggers write frame sizes as plain numbers
-    if (ver === 4 && q + headerLength + size > limit) size = buf.readUInt32BE(q + 4)
-    if (size === 0 || q + headerLength + size > limit) break
-    q += headerLength + size
-    frames++
-  }
-  while (q < limit && buf[q] === 0) q++
-  if (text(buf, q, 3) === '3DI') q = Math.min(limit, q + 10)
-  const byFrames = frames > 0 || q > p + 10 ? q : 0
-  const byDeclared = declaredEnd <= limit ? declaredEnd : 0
-  const end = Math.max(byFrames, byDeclared)
-  return (end > p + 10 ? end : limit) - p
-}
-
 /**
  * The tag blocks in buf from `from` to its end: from the end backwards
  * ID3v1, APEv2 (by its footer), Lyrics3 v2 and an ID3v2.4 tag with a footer;
- * then an ID3v2 tag right at `from`. A block is only taken when it lies
- * wholly after `from`. What no block claims is junk.
+ * then an ID3v2 tag at `from` whose size field ends it exactly where those
+ * start. A block is only taken when it lies wholly after `from`. What no
+ * block claims is junk: the bytes from `from` up to the first block.
  */
 export function tagsAtEnd(buf: Buffer, from: number): TailContents {
   const tags: TagSpan[] = []
@@ -420,11 +386,12 @@ export function tagsAtEnd(buf: Buffer, from: number): TailContents {
     }
     break
   }
-  // An ID3v2 tag appended right after the audio
-  const appended = from < p ? id3v2Size(buf.subarray(from, p)) : 0
-  let junkFrom = from
-  if (appended && from + appended <= p) { tags.unshift({ kind: 'id3v2', offset: from, length: appended }); junkFrom = from + appended }
-  const junk = buf.subarray(junkFrom, p)
+  // An ID3v2 tag appended right after the audio, filling the space exactly
+  if (from < p && id3v2Size(buf.subarray(from, p)) === p - from) {
+    tags.unshift({ kind: 'id3v2', offset: from, length: p - from })
+    p = from
+  }
+  const junk = buf.subarray(from, p)
   return { tags, junk: junk.length, junkZeros: junk.length > 0 && junk.every(b => b === 0) }
 }
 
@@ -478,7 +445,32 @@ function walkBlocks(buf: Buffer, streamStart: number, natural: boolean): BlockWa
 }
 
 /** Block types whose bodies are checked to the last byte. */
-const STRICT_TYPES = new Set([1, 3, 4, 6])
+const STRICT_TYPES = new Set([1, 3, 4, 5, 6])
+
+/** Block types a damaged stretch may be taken to end at: checked to the last byte, and never empty. */
+const RESYNC_TYPES = new Set([3, 4, 5, 6])
+
+/** Whether a body is exactly a CUESHEET by the spec, its reserved bytes zero. */
+function strictCuesheet(body: Buffer): boolean {
+  const zeros = (from: number, to: number) => to <= body.length && body.subarray(from, to).every(b => b === 0)
+  // Catalog (128), lead-in (8), flags (1: CD bit, 7 reserved) and 258 reserved, track count (1)
+  if (body.length < 396 || body[136] & 0x7f || !zeros(137, 395)) return false
+  const tracks = body[395]
+  if (tracks === 0) return false
+  let p = 396
+  for (let t = 0; t < tracks; t++) {
+    // Offset (8), number (1), ISRC (12), flags (1: type, pre-emphasis, 6 reserved) and 13 reserved, index count (1)
+    if (p + 36 > body.length || body[p + 21] & 0x3f || !zeros(p + 22, p + 35)) return false
+    const indexes = body[p + 35]
+    p += 36
+    for (let i = 0; i < indexes; i++) {
+      // Offset (8), number (1), 3 reserved
+      if (p + 12 > body.length || !zeros(p + 9, p + 12)) return false
+      p += 12
+    }
+  }
+  return p === body.length
+}
 
 /** Whether a block body is exactly a block of this type: parses to its last byte, nothing left over. */
 function strictBody(type: number, body: Buffer): boolean {
@@ -500,7 +492,7 @@ function strictBody(type: number, body: Buffer): boolean {
       return true
     }
     case 4: return parseVorbisComment(body).problem === null
-    case 5: return body.length >= 396
+    case 5: return strictCuesheet(body)
     case 6: return pictureProblem(body) === null && body.readUInt32BE(0) <= 20
     default: return false
   }
@@ -515,22 +507,46 @@ function strictBlock(buf: Buffer, p: number, to: number): { type: number; length
   return strictBody(type, buf.subarray(p + 4, p + 4 + length)) ? { type, length } : null
 }
 
+/**
+ * Whether a block header between from and to starts a block that reads:
+ * a seek table, comments or a cue sheet checked to their last byte, or
+ * comments or a picture that read whole up to some point (their length
+ * field may be what is wrong). Such a block is not to be taken into a
+ * damaged block next to it.
+ */
+function innerBlock(buf: Buffer, from: number, to: number): boolean {
+  for (let q = from; q + 4 < to; q++) {
+    const type = buf[q] & 0x7f
+    if (type < 3 || type > 6) continue
+    const length = buf.readUIntBE(q + 1, 3)
+    if (length === 0) continue
+    if (strictBlock(buf, q, to)) return true
+    const rest = buf.subarray(q + 4, to)
+    if (type === 4) { const c = parseVorbisComment(rest); if (c.comments.length && (c.problem === null || c.natural !== undefined)) return true }
+    if (type === 6 && rest.length >= 32 && rest.readUInt32BE(0) <= 20 && typeof pictureProblem(rest) !== 'string') return true
+  }
+  return false
+}
+
 interface MetadataScan { blocks: MetaBlock[]; problems: string[]; unexplained: Array<{ offset: number; length: number }> }
 
 /**
  * The metadata blocks between STREAMINFO's end and the first frame, read
  * strictly: a block is taken as it is only when its body is exactly a block
  * of its type and the next block starts where it ends. Where that fails the
- * blocks are damaged up to the next place from which valid blocks run
- * exactly to the first frame. The damaged stretch is then one block (its
- * header says which) whose length field is wrong: kept with the right
- * length when its body is valid, its comments recovered, or named as
- * dropped. Bytes that are no block at all are unexplained.
+ * blocks are damaged up to the next block checked to its last byte from
+ * which valid blocks run exactly to the first frame. The damaged stretch is
+ * then one block (its header says which) whose length field is wrong: kept
+ * with the right length when its body is valid or every comment in it
+ * reads, a seek table named as dropped. Anything else (an application block
+ * or picture that does not parse, comments that cannot all be read,
+ * another block inside the stretch, bytes that are no block) is
+ * unexplained: the repair refuses the file.
  */
 function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
   const blocks: MetaBlock[] = []
   const problems: string[] = []
-  const unexplained: MetadataScan['unexplained'] = []
+  const unexplainedSpans: MetadataScan['unexplained'] = []
   const tilesMemo = new Map<number, boolean>()
   // Whether valid blocks run from p exactly to the first frame
   const tiles = (start: number): boolean => {
@@ -550,6 +566,7 @@ function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
     return ok
   }
   const name = (type: number) => BLOCK_NAMES[type] ?? `type ${type}`
+  const resyncAt = (q: number) => { const b = strictBlock(buf, q, to); return b !== null && RESYNC_TYPES.has(b.type) && b.length > 0 }
   let p = from
   while (p < to) {
     const b = strictBlock(buf, p, to)
@@ -562,11 +579,19 @@ function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
       p = end
       continue
     }
-    // Damaged from p to where the blocks line up again
+    // Damaged from p to where the blocks line up again: the next place
+    // where a block checked to its last byte (never padding or an
+    // application block, which any bytes can look like) starts a run of
+    // valid blocks to the first frame
     let r = p + 1
-    while (r < to && !tiles(r)) r++
+    while (r < to && !(resyncAt(r) && tiles(r))) r++
     const type = buf[p] & 0x7f
     const declaredLength = p + 4 <= to ? buf.readUIntBE(p + 1, 3) : 0
+    const unexplained = (why: string) => {
+      unexplainedSpans.push({ offset: p, length: r - p })
+      problems.push(`${r - p} bytes at offset ${p} ${why}`)
+      p = r
+    }
     // Zero bytes hold nothing: padding whose length field is short, or left between blocks
     if (buf.subarray(p, r).every(x => x === 0)) {
       const prev = blocks[blocks.length - 1]
@@ -582,25 +607,25 @@ function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
       p = r
       continue
     }
-    if (r - p < 4 || type < 1 || type > 6) {
-      unexplained.push({ offset: p, length: r - p })
-      problems.push(`${r - p} bytes at offset ${p} are not a metadata block`)
-      p = r
-      continue
-    }
+    // Padding is taken only when it is zeros to its last byte
+    if (r - p < 4 || !(RESYNC_TYPES.has(type) || type === 1)) { unexplained('are not a metadata block that can be read'); continue }
+    // Another block inside the stretch: it would be taken in, or lost
+    if (innerBlock(buf, p + 4, r)) { unexplained(`hold more than one block (a ${name(type)} block and another)`); continue }
     const body = buf.subarray(p + 4, r)
     const length = body.length
     const wrongLength = `its length field was wrong (${declaredLength} bytes, the block has ${length})`
     if (strictBody(type, body)) {
       blocks.push({ type, name: name(type), offset: p, length, problem: wrongLength, lengthFixed: true })
     } else if (type === 4) {
+      // Comments: kept only when every one of them reads, to the last byte
       const { natural, ...parsed } = parseVorbisComment(body)
-      blocks.push({ type, name: name(type), offset: p, length, ...parsed, problem: parsed.problem ?? wrongLength, ...(natural !== undefined ? { extraBytes: length - natural } : {}) })
-    } else if (type === 6 && typeof pictureProblem(body) === 'number') {
-      const natural = pictureProblem(body) as number
-      blocks.push({ type, name: name(type), offset: p, length: natural, problem: wrongLength, lengthFixed: true, extraBytes: length - natural })
-    } else {
+      if (natural !== undefined || parsed.commentsComplete === false || parsed.comments.length === 0) { unexplained('are a VORBIS_COMMENT block whose comments cannot all be read'); continue }
+      blocks.push({ type, name: name(type), offset: p, length, ...parsed, problem: parsed.problem ?? wrongLength })
+    } else if (type === 3) {
       blocks.push({ type, name: name(type), offset: p, length, problem: `damaged, and ${wrongLength}` })
+    } else {
+      unexplained(`are a ${name(type)} block that does not parse`)
+      continue
     }
     problems.push(`the ${name(type)} block's length field is wrong`)
     p = r
@@ -608,7 +633,7 @@ function scanMetadata(buf: Buffer, from: number, to: number): MetadataScan {
   // The last-block flag: on the last block only
   const flagged = [buf[from - 38] & 0x80, ...blocks.map(b => buf[b.offset] & 0x80)]
   if (flagged.slice(0, -1).some(f => f) || !flagged[flagged.length - 1]) problems.push('the last-block flag is on the wrong block')
-  return { blocks, problems, unexplained }
+  return { blocks, problems, unexplained: unexplainedSpans }
 }
 
 /** The first frame (sample 0) after p that is whole: its CRC-16 ends it. -1: none (then any frame header). */
@@ -641,13 +666,11 @@ export function readFlacLayout(buf: Buffer): FlacLayout {
   if (!starts.length) throw new NotFlacError('No FLAC stream in the file')
   const streamStart = Math.min(...starts)
   if (buf.subarray(0, streamStart).includes('OggS')) throw new OggFlacError('FLAC in an Ogg container')
-  // In front of the stream: ID3v2 tags (stacked, or with junk around them), and junk
-  const frontTags: TagSpan[] = []
-  for (let p = 0; p < streamStart;) {
-    const n = id3v2Extent(buf, p, streamStart)
-    if (n > 0) { frontTags.push({ kind: 'id3v2', offset: p, length: n }); p += n } else p++
-  }
-  const id3v2Length = frontTags.reduce((n, t) => n + t.length, 0)
+  // In front of the stream: an ID3v2 tag at the start, and everything from it
+  // to "fLaC" with it, whatever its size fields say (some taggers write them
+  // wrong); anything else there is junk, and a repair refuses it
+  const frontTags: TagSpan[] = streamStart > 0 && text(buf, 0, 3) === 'ID3' ? [{ kind: 'id3v2', offset: 0, length: streamStart }] : []
+  const id3v2Length = frontTags.length ? streamStart : 0
   const layout: FlacLayout = {
     id3v2Length, frontTags, junkBefore: streamStart - id3v2Length, streamStart, streamInfo: null, blocks: [], metadataProblem: null,
     metadataUnexplained: [], audioPastTotal: false,

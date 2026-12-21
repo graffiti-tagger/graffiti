@@ -215,7 +215,7 @@ test('zero padding after the last frame is removed, not taken for part of it', a
   const good = await readFile(f.good)
   const lib = await library(Buffer.concat([good, Buffer.alloc(1000)]))
   const { plan } = await previewAndRepair(lib.file, 'lossless', lib.root, lib.holding)
-  assert.ok(plan.changes.some(c => /Remove 1000 bytes of unrecognised data after the audio \(zeros\)/.test(c)), plan.changes.join(' | '))
+  assert.ok(plan.changes.some(c => /Remove 1000 zero bytes after the audio/.test(c)), plan.changes.join(' | '))
   assert.equal(sha(await readFile(lib.file)), sha(good))
 })
 

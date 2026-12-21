@@ -72,23 +72,27 @@ test('tag blocks at the end of any bytes: ID3v1, APEv2, Lyrics3, an ID3v2 tag ap
   assert.deepEqual(at(v1).tags.map(t => t.kind), ['id3v1'])
   assert.deepEqual(at(ape, v1).tags.map(t => t.kind), ['apev2', 'id3v1'])
   assert.deepEqual(at(lyrics, v1).tags.map(t => t.kind), ['lyrics3', 'id3v1'])
-  assert.deepEqual(at(id3, Buffer.from('junk'), v1), { tags: [{ kind: 'id3v2', offset: 100, length: 14 }, { kind: 'id3v1', offset: 118, length: 128 }], junk: 4, junkZeros: false })
+  // An appended ID3v2 tag only when its size ends it exactly where the next block starts
+  assert.deepEqual(at(id3, v1), { tags: [{ kind: 'id3v2', offset: 100, length: 14 }, { kind: 'id3v1', offset: 114, length: 128 }], junk: 0, junkZeros: false })
+  assert.deepEqual(at(id3, Buffer.from('junk'), v1), { tags: [{ kind: 'id3v1', offset: 118, length: 128 }], junk: 18, junkZeros: false })
+  assert.deepEqual(at(Buffer.alloc(4), id3), { tags: [], junk: 18, junkZeros: false })
   assert.deepEqual(at(Buffer.alloc(9)), { tags: [], junk: 9, junkZeros: true })
   // A footer whose size points before the audio's end is not a tag
   const bad = Buffer.from(ape); bad.writeUInt32LE(5000, bad.length - 32 + 12)
   assert.deepEqual(at(bad).tags, [])
 })
 
-test('ID3v2 tags in front, stacked, are kept apart from junk', async t => {
+test('in front: everything from an ID3v2 tag at the start to the stream is kept as one stretch', async t => {
   const why = await damagedFlacProblem(); if (why) return t.skip(why)
   const f = (await damagedFlacFixtures())!
   const n = f.tags.id3v2.length
   const stacked = readFlacLayout(await readFile(f.id3v2Stacked))
   assert.equal(stacked.id3v2Length, 2 * n)
   assert.equal(stacked.junkBefore, 0)
+  // Bytes after the tag may be its own data (a size field written wrong): never taken for junk
   const junk = readFlacLayout(await readFile(f.id3v2Junk))
-  assert.equal(junk.id3v2Length, n)
-  assert.equal(junk.junkBefore, 100)
+  assert.deepEqual(junk.frontTags, [{ kind: 'id3v2', offset: 0, length: n + 100 }])
+  assert.equal(junk.junkBefore, 0)
 })
 
 test('damaged metadata: a bad comment block, and lengths that miss the audio', async t => {

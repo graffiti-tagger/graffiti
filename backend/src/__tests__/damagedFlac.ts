@@ -13,6 +13,8 @@ export interface DamagedFlac {
   dir: string
   good: string
   junkBefore: string; id3v2: string; junkAfter: string; id3v1: string
+  /** Zeros after the audio (the only bytes a repair removes there); and zeros, then tag blocks. */
+  zerosAfter: string; zerosAndTags: string
   badComment: string; badBlockLength: string
   truncated: string; bitFlip: string
   noMd5: string; badMd5: string
@@ -98,6 +100,8 @@ export function damagedFlacFixtures(): Promise<DamagedFlac | null> {
       const ape = apeTag({ Title: 'Ape Title', Artist: 'Ape Artist' })
       f.tags = { id3v2: id3, apev2: ape, id3v1: v1 }
       f.apev2 = await write('apev2.flac', Buffer.concat([good, ape]))
+      f.zerosAfter = await write('zeros_after.flac', Buffer.concat([good, Buffer.alloc(350)]))
+      f.zerosAndTags = await write('zeros_and_tags.flac', Buffer.concat([good, Buffer.alloc(350), ape, v1]))
       f.junkAndTags = await write('junk_and_tags.flac', Buffer.concat([good, Buffer.from('GARBAGE'.repeat(50)), ape, v1]))
       f.id3v2Junk = await write('id3v2_junk.flac', Buffer.concat([id3, Buffer.from('JUNK'.repeat(25)), good]))
       f.id3v2Stacked = await write('id3v2_stacked.flac', Buffer.concat([id3, id3, good]))
