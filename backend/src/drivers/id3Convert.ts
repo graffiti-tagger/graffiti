@@ -5,6 +5,7 @@
 //
 // - Text: ID3v2.4's UTF-8 and UTF-16BE become UTF-16 in 2.3. Several values
 //   in one frame become one, joined with "/" as Picard (mutagen) writes them
+//   (listed: the join can't be undone)
 //   for 2.3 (listed). 2.3's text is valid in 2.4 as it is.
 // - The date: TDRC <-> TYER, TDAT, TIME; TDOR <-> TORY; IPLS <-> TIPL and
 //   TMCL. A TDRC or TDOR 2.3 can't hold (a month with no day, a full original
@@ -13,7 +14,8 @@
 //   are kept as they are: most readers, Picard among them, read them in 2.3
 //   too (listed). Graffiti reads them there as well.
 // - Frames the other version has no place for at all (RVA2, EQU2, ASPI,
-//   SEEK, SIGN in 2.3; TRDA, TSIZ, RVAD, EQUA in 2.4), and frames whose text
+//   SEEK, SIGN in 2.3; TRDA, TSIZ, RVAD, EQUA in 2.4), chapters (CHAP, CTOC:
+//   their sub-frames are not converted), and frames whose text
 //   encoding 2.3 lacks that can't be re-encoded here (GEOB, SYLT, USER...),
 //   are returned in notMoved: the caller does not convert such a tag unless
 //   the user accepts their loss.
@@ -48,6 +50,15 @@ const V24_ONLY = new Set(['RVA2', 'EQU2', 'ASPI', 'SEEK', 'SIGN'])
 const V23_ONLY = new Set(['TRDA', 'TSIZ', 'RVAD', 'EQUA'])
 /** Frames with a text encoding byte this converter does not re-encode. */
 const ENCODED_OTHER = new Set(['GEOB', 'SYLT', 'USER', 'OWNE', 'COMR'])
+/** How a join for ID3v2.3 is listed: it can't be undone. */
+const JOIN_NOTE = 'joined into one with "/": ID3v2.3 holds one value per frame, and the join can\'t be split back (a value may hold "/")'
+
+/**
+ * Frames that hold frames (chapters, their table of contents): their
+ * sub-frames would need converting too, which this does not do.
+ */
+const NESTED = new Set(['CHAP', 'CTOC'])
+
 /** TIPL roles (Picard's); other roles in IPLS are musicians (TMCL). */
 const TIPL_ROLES = new Set(['arranger', 'engineer', 'producer', 'dj-mix', 'mix'])
 
@@ -87,7 +98,7 @@ function toV23(input: Id3Frame[], lossy: string[], notMoved: string[]): Id3Frame
   for (const f of input) {
     const body = f.body!
     const enc = body[0]
-    if (V24_ONLY.has(f.id)) { notMoved.push(f.id); continue }
+    if (V24_ONLY.has(f.id) || NESTED.has(f.id)) { notMoved.push(f.id); continue }
     if (f.id === 'TDRC') {
       const values = textValues(body)
       const m = values.length === 1 ? values[0].match(/^(\d{4})(?:-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::\d\d)?)?)?$/) : null
@@ -113,7 +124,7 @@ function toV23(input: Id3Frame[], lossy: string[], notMoved: string[]): Id3Frame
       const { text: desc, rest } = splitEncoded(enc, body.subarray(1))
       const values = decode(enc, rest).split('\0')
       while (values.length > 1 && values[values.length - 1] === '') values.pop()
-      if (values.length > 1) lossy.push(`TXXX:${desc}: ${values.length} values joined with "/"`)
+      if (values.length > 1) lossy.push(`TXXX:${desc}: ${values.length} values ${JOIN_NOTE}`)
       if (enc <= 1 && values.length <= 1) { out.push(frame('TXXX', body)); continue }
       const d = encode(3, desc)
       const v = encode(3, values.join('/'))
@@ -124,14 +135,19 @@ function toV23(input: Id3Frame[], lossy: string[], notMoved: string[]): Id3Frame
       const values = textValues(body)
       const pairs = f.id === 'TIPL' || f.id === 'TMCL'
       if (V24_TEXT_KEPT.has(f.id)) lossy.push(`${f.id} kept as it is: it is not part of ID3v2.3, though most players read it`)
-      if (!pairs && values.length > 1) lossy.push(`${f.id}: ${values.length} values joined with "/"`)
+      if (!pairs && values.length > 1) lossy.push(`${f.id}: ${values.length} values ${JOIN_NOTE}`)
       if (enc <= 1 && (pairs || values.length <= 1)) { out.push(frame(f.id, body)); continue }
       out.push(frame(f.id, v23Text(values.join(pairs ? '\0' : '/'))))
       continue
     }
     if ((f.id === 'COMM' || f.id === 'USLT') && (enc === 2 || enc === 3)) {
       const { text: desc, rest } = splitEncoded(enc, body.subarray(4))
-      const { enc: e, bytes } = encode(3, `${desc}\0${decode(enc, rest).split('\0')[0]}`)
+      const values = decode(enc, rest).split('\0')
+      while (values.length > 1 && values[values.length - 1] === '') values.pop()
+      if (values.length > 1) {
+        lossy.push(`${f.id}${desc ? `:${desc}` : ''}: ${values.length} values, ID3v2.3 holds one; dropped: ${values.slice(1).map(v => `"${v}"`).join(', ')}`)
+      }
+      const { enc: e, bytes } = encode(3, `${desc}\0${values[0]}`)
       out.push(frame(f.id, Buffer.concat([Buffer.from([e]), body.subarray(1, 4), bytes])))
       continue
     }
@@ -166,7 +182,7 @@ function toV24(input: Id3Frame[], notMoved: string[]): Id3Frame[] {
     && (text('TDAT') === null || !!day) && (text('TIME') === null || (!!time && !!day))
   for (const f of input) {
     const body = f.body!
-    if (V23_ONLY.has(f.id)) { notMoved.push(f.id); continue }
+    if (V23_ONLY.has(f.id) || NESTED.has(f.id)) { notMoved.push(f.id); continue }
     if (f.id === 'TYER' || f.id === 'TDAT' || f.id === 'TIME') {
       if (!dateOk) { notMoved.push(f.id); continue }
       if (f.id !== 'TYER') continue

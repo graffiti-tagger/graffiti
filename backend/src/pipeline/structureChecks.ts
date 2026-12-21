@@ -202,7 +202,7 @@ export interface StructureFacts {
   /** M4A: what is wrong with the box structure; null when nothing is. */
   m4a?: string | null
   /** FLAC, MP3, Ogg: the tag blocks around the audio (drivers/tagBlocks.ts), for the tag format check. */
-  tagLayout?: { container: Container; blocks: BlockFacts[] }
+  tagLayout?: { container: Container; blocks: BlockFacts[]; problem?: string }
 }
 
 export interface StructureWanted { mp3: boolean; flacMd5: boolean; m4a: boolean; tagFormats?: boolean }
@@ -211,7 +211,11 @@ export interface StructureWanted { mp3: boolean; flacMd5: boolean; m4a: boolean;
 export async function tagLayoutFacts(filePath: string): Promise<StructureFacts['tagLayout']> {
   if (!containerOf(filePath)) return undefined
   const layout = await readTagLayout(filePath)
-  return layout ? { container: layout.container, blocks: layout.blocks.map(({ kind, at, version }) => ({ kind, at, ...(version ? { version } : {}) })) } : undefined
+  return layout ? {
+    container: layout.container,
+    blocks: layout.blocks.map(({ kind, at, version }) => ({ kind, at, ...(version ? { version } : {}) })),
+    ...(layout.problem ? { problem: layout.problem } : {}),
+  } : undefined
 }
 
 /** The structure checks for one file, those wanted for its format. Unreadable: the error. */

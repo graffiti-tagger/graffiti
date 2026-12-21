@@ -11,7 +11,7 @@ import { mp3Seconds } from './audioLength.js'
 import { extractAllMp3Art } from '../art.js'
 import { replaceViaWorkFile } from '../workFile.js'
 import { currentTagFormats } from '../tagFormats.js'
-import { buildId3v1, bufferSource, readId3v1, tagLayoutOf } from './tagBlocks.js'
+import { buildId3v1, bufferSource, patchId3v1, tagLayoutOf } from './tagBlocks.js'
 
 export class Mp3Driver extends BaseTagDriver {
   readonly name = 'mp3'
@@ -39,28 +39,30 @@ export class Mp3Driver extends BaseTagDriver {
     const tag = parseId3(file)
     const prefs = currentTagFormats().mp3
     if (tag.size === 0 && !tag.problem) tag.version = prefs.id3v2
-    // Only a real ID3v1 tag is replaced: "TAG" 128 bytes from the end can be
-    // audio. When the end can't be told apart from the audio, it is left as
-    // it is.
-    const layout = prefs.id3v1 === 'remove' ? null : await tagLayoutOf('mp3', bufferSource(file))
-    const v1 = layout && !layout.problem ? layout.blocks.find(b => b.kind === 'id3v1') : undefined
-    const oldV1 = v1 ? readId3v1(file.subarray(v1.start)) : {}
-    // A key written with the value it has keeps its frames as they are; one
-    // only ID3v1 holds counts as held, so clearing it clears it there
+    // What to write is decided against ID3v2 alone: a value only ID3v1
+    // holds is still written to ID3v2 when saved
     const current = readId3Tags(tag.frames, tag.version, this.keys)
-    const held = (key: string) => current[key] ?? oldV1[key]
-    const changed = Object.fromEntries(Object.entries(tags).filter(([key, value]) => !sameValues(value, held(canonicalKey(key)))))
-    if (Object.keys(changed).length === 0) return
-    assertWritable(tag, filePath)
-    applyId3Tags(tag, changed, this.keys)
-    let out = buildId3File(file, tag)
-    if (layout && !layout.problem && (v1 || prefs.id3v1 === 'write')) {
-      // Values only the old ID3v1 tag holds stay in it, unless this write sets or clears them
-      const written = new Set(Object.keys(tags).map(canonicalKey))
-      const kept = Object.fromEntries(Object.entries(oldV1).filter(([k]) => !written.has(k)))
-      const bytes = buildId3v1({ ...kept, ...readId3Tags(tag.frames, tag.version, this.keys) }).bytes
-      out = Buffer.concat([v1 ? out.subarray(0, out.length - 128) : out, bytes])
+    const changed = Object.fromEntries(Object.entries(tags).filter(([key, value]) => !sameValues(value, current[canonicalKey(key)])))
+    // ID3v1, when kept or wanted. Only a real ID3v1 tag is touched: "TAG"
+    // 128 bytes from the end can be audio. When the end can't be told apart
+    // from the audio (layout.problem), the bytes there are left as they are.
+    const layout = prefs.id3v1 === 'remove' ? null : await tagLayoutOf('mp3', bufferSource(file))
+    const usable = layout && !layout.problem ? layout : null
+    const v1 = usable?.blocks.find(b => b.kind === 'id3v1')
+    const written = new Set(Object.keys(tags).map(canonicalKey))
+    let v1Bytes: Buffer | null = null
+    if (v1) {
+      // Only the fields written change; every other byte stays as it is
+      const old = file.subarray(v1.start, v1.end)
+      const patched = patchId3v1(old, { ...current, ...Object.fromEntries(Object.entries(tags).map(([k, v]) => [canonicalKey(k), v])) }, written).bytes
+      if (!patched.equals(old)) v1Bytes = patched
     }
+    if (Object.keys(changed).length === 0 && !v1Bytes) return
+    assertWritable(tag, filePath)
+    if (Object.keys(changed).length) applyId3Tags(tag, changed, this.keys)
+    let out = buildId3File(file, tag)
+    if (v1Bytes) out = Buffer.concat([out.subarray(0, out.length - 128), v1Bytes])
+    else if (!v1 && usable && prefs.id3v1 === 'write') out = Buffer.concat([out, buildId3v1(readId3Tags(tag.frames, tag.version, this.keys)).bytes])
     await replaceViaWorkFile(filePath, work => writeFile(work, out))
   }
 

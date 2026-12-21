@@ -92,9 +92,10 @@ export async function readTagLayout(filePath: string): Promise<TagLayout | null>
  * and the count is right), and the audio must end exactly where the first
  * block starts (the MPEG frames or the Ogg pages walked from the start land
  * there, or the last FLAC frame's CRC ends there). "TAG" 128 bytes from the
- * end can be audio; a damaged APEv2 size would cut audio. When the end can't
- * be told apart from the audio, no block is given there and `problem` says
- * why: nothing at the end is ever removed then.
+ * end can be audio; a damaged APEv2 size would cut audio. When the end shows
+ * a block ("TAG", an APEv2 footer) that doesn't check out, no block is given
+ * there and `problem` says why: nothing at the end is ever removed, added or
+ * rewritten then.
  */
 export async function tagLayoutOf(container: Container, src: ByteSource): Promise<TagLayout | null> {
   const { size } = src
@@ -114,22 +115,22 @@ export async function tagLayoutOf(container: Container, src: ByteSource): Promis
   if (magic && (await src.read(pos, 4)).toString('latin1') !== magic) return null
   const dataStart = pos
 
-  // The readings of the end: with an ID3v1 tag (when "TAG" is there), and without
+  // The end: "TAG" 128 bytes from it means an ID3v1 tag, or audio that
+  // happens to hold those bytes; an APEv2 footer before it (or at the end)
+  // means an APEv2 tag. Either must check out (the APEv2 tag parses, the
+  // audio ends exactly where the blocks start): a file whose end shows a
+  // block that doesn't is never given a clean layout, only a problem.
   const hasTag = size - 128 >= dataStart && (await src.read(size - 128, 3)).toString('latin1') === 'TAG'
-  const readings = hasTag ? [size - 128, size] : [size]
-  let problem: string | undefined
-  for (const end of readings) {
-    const tail: TagBlock[] = end < size ? [{ kind: 'id3v1', at: 'end', start: end, end: size }] : []
-    let audioEnd = end
-    const ape = await apeAt(src, end, dataStart)
-    if (ape && 'problem' in ape) { problem ??= ape.problem; continue }
-    if (ape) { tail.unshift({ kind: 'apev2', at: 'end', start: ape.start, end }); audioEnd = ape.start }
-    if (!tail.length) return { container, size, blocks }
-    const why = await audioEndProblem(container, src, dataStart, audioEnd)
-    if (!why) return { container, size, blocks: [...blocks, ...tail] }
-    problem ??= why
-  }
-  return { container, size, blocks, problem: problem ?? 'the end of the file could not be read' }
+  const end = hasTag ? size - 128 : size
+  const tail: TagBlock[] = hasTag ? [{ kind: 'id3v1', at: 'end', start: end, end: size }] : []
+  const ape = await apeAt(src, end, dataStart)
+  if (ape && 'problem' in ape) return { container, size, blocks, problem: ape.problem }
+  let audioEnd = end
+  if (ape) { tail.unshift({ kind: 'apev2', at: 'end', start: ape.start, end }); audioEnd = ape.start }
+  if (!tail.length) return { container, size, blocks }
+  const why = await audioEndProblem(container, src, dataStart, audioEnd)
+  if (!why) return { container, size, blocks: [...blocks, ...tail] }
+  return { container, size, blocks, problem: why }
 }
 
 /** An APEv2 tag ending at `end`: its start, or what is wrong with it; null when there is none. */
@@ -343,6 +344,40 @@ export function buildId3v1(tags: TagMap): { bytes: Buffer; losses: Id3v1Loss[] }
   const idx = ID3V1_GENRES.findIndex(g => g.toLowerCase() === genre.toLowerCase())
   b[127] = idx >= 0 ? idx : 255
   if (genre && idx < 0) losses.push({ key: 'genre', value: genre, stored: '' })
+  return { bytes: b, losses }
+}
+
+/** Where each ID3v1 field is in the 128 bytes. */
+const V1_FIELDS: Record<string, [number, number]> = {
+  title: [3, 33], artist: [33, 63], album: [63, 93], date: [93, 97], genre: [127, 128],
+}
+
+/**
+ * An existing ID3v1 tag with only these fields (Graffiti's keys) set from
+ * tags: every other byte stays as it is, so text in a code page other than
+ * Latin-1 (cp1251...) is never re-encoded. Keys with no ID3v1 field are
+ * ignored. losses: what the fields written could not hold in full.
+ */
+export function patchId3v1(old: Buffer, tags: TagMap, keys: Iterable<string>): { bytes: Buffer; losses: Id3v1Loss[] } {
+  const b = Buffer.from(old.subarray(0, 128))
+  const fresh = buildId3v1(tags)
+  const wanted = new Set(keys)
+  const v11 = b[125] === 0 && b[126] !== 0
+  const losses = fresh.losses.filter(l => wanted.has(l.key))
+  for (const [key, [from, to]] of Object.entries(V1_FIELDS)) if (wanted.has(key)) fresh.bytes.copy(b, from, from, to)
+  if (wanted.has('comment')) {
+    fresh.bytes.copy(b, 97, 97, 125)
+    // A 30-byte comment (ID3v1.0) ran into the track bytes: they go with it
+    if (!v11) { b[125] = 0; b[126] = 0 }
+  }
+  if (wanted.has('tracknumber')) {
+    if (!v11 && !wanted.has('comment') && (b[125] !== 0 || b[126] !== 0) && fresh.bytes[126] !== 0) {
+      const comment = v1Text(b, 97, 30)
+      losses.push({ key: 'comment', value: comment, stored: v1Text(b, 97, 28) })
+    }
+    b[125] = 0
+    b[126] = fresh.bytes[126]
+  }
   return { bytes: b, losses }
 }
 

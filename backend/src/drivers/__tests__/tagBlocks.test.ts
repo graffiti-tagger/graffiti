@@ -132,7 +132,7 @@ test('convertId3: 2.4 to 2.3 and back keeps every value, the date, and binary fr
   const v23 = conv.tag
   assert.equal(v23.version, 3)
   assert.deepEqual(conv.notMoved, [])
-  assert.deepEqual(conv.lossy, ['TPE1: 2 values joined with "/"'])
+  assert.deepEqual(conv.lossy, ['TPE1: 2 values joined into one with "/": ID3v2.3 holds one value per frame, and the join can\'t be split back (a value may hold "/")'])
   const back = parseId3(buildId3File(Buffer.alloc(0), v23))
   assert.equal(back.version, 3)
   const tags = readId3Tags(back.frames, 3, keys)

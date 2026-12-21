@@ -294,7 +294,7 @@ test('MP3: ID3v2.3, APEv2 and ID3v1 become one ID3v2.4 tag; the audio frames are
       id3Tag(3, [textFrame(3, 'TIT2', ['Title']), textFrame(3, 'TYER', ['1979']), priv()]),
       audio,
       apeBlock([['Artist', 'Ape Artist'], ['Album', 'Ape Album'], ['Title', 'Ape Title']]),
-      buildId3v1({ title: 'Title', comment: 'v1 comment' }).bytes,
+      buildId3v1({ title: 'Ape Title', comment: 'v1 comment' }).bytes,
     ]))
     const audioBefore = await mp3Audio(f)
     const plan = await convertTagFormats(f, await expectedOf(f), ctx(f))

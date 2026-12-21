@@ -55,9 +55,9 @@ import { convertId3, id3ConvertProblem } from '../drivers/id3Convert.js'
 import { isId3TextId, isId3UrlId, otherName, otherNameKey } from '../drivers/standardTags.js'
 import { normaliseMime, parseFlacPictureFull, buildFlacPicture } from '../drivers/flacPicture.js'
 import { fromVorbis, vorbisName } from '../drivers/vorbisComments.js'
-import { picardFrame, picardName } from '../drivers/picardNames.js'
+import { NOT_MOVED_TO_VORBIS, picardFrame, picardName } from '../drivers/picardNames.js'
 import {
-  apeToTags, blockName, buildId3v1, parseApe, readBlock, readId3v1, readTagLayout,
+  apeToTags, blockName, buildId3v1, parseApe, patchId3v1, readBlock, readId3v1, readTagLayout,
   type Id3v1Loss, type TagBlock, type TagLayout,
 } from '../drivers/tagBlocks.js'
 import { formatChanges, type FormatChanges, type TagFormatPrefs } from '../tagFormats.js'
@@ -137,11 +137,13 @@ interface Built {
   main: Main
   /** MP3: the ID3v2 tag in the version wanted. */
   id3?: Id3Tag
+  /** MP3: the ID3v1 tag written, when one is. */
+  v1Bytes?: Buffer
 }
 
 interface Main { tags: TagMap; pictures: PictureImage[]; id3?: Id3Tag }
 
-interface Source { name: string; rank: number; tags: TagMap; pictures: PictureImage[]; notMoved: string[]; addOnly?: boolean }
+interface Source { name: string; rank: number; tags: TagMap; pictures: PictureImage[]; notMoved: string[]; lossy?: string[]; addOnly?: boolean }
 
 // The fuller format wins over the others when blocks being removed disagree
 const RANK = { id3v2: 0, apev2: 1, id3v1: 2 }
@@ -254,9 +256,13 @@ async function readSource(filePath: string, block: TagBlock, keys: KeyTables): P
   const name = blockName(block)
   if (block.kind === 'id3v1') {
     const tags = readId3v1(bytes)
+    const lossy: string[] = []
     // Genre byte 0 (Blues) or 12 (Other): what taggers leave when there is no genre
-    if (bytes[127] === 0 || bytes[127] === 12) delete tags.genre
-    return { name, rank: RANK.id3v1, tags, pictures: [], notMoved: [] }
+    if (bytes[127] === 0 || bytes[127] === 12) {
+      lossy.push(`ID3v1 genre "${tags.genre}" not moved: genre byte ${bytes[127]} is what taggers leave when there is no genre`)
+      delete tags.genre
+    }
+    return { name, rank: RANK.id3v1, tags, pictures: [], notMoved: [], lossy }
   }
   if (block.kind === 'apev2') {
     const { items, problem } = parseApe(bytes)
@@ -285,7 +291,14 @@ async function readSource(filePath: string, block: TagBlock, keys: KeyTables): P
     }
     const mapped = f.id === 'POPM' ? popmTags(body) : f.id === 'PCNT' ? pcntTags(body) : f.id === 'RVA2' ? rva2Tags(body) : undefined
     if (mapped !== undefined) {
-      if (mapped) { for (const [k, v] of Object.entries(mapped)) if (tags[k] === undefined) tags[k] = v; continue }
+      if (mapped) {
+        for (const [k, v] of Object.entries(mapped)) {
+          if (tags[k] === undefined) tags[k] = v
+          // The same field held twice (a TXXX and this frame) with values that disagree: one would be lost
+          else if (!sameValues(tags[k], v)) notMoved.push(`${f.id} (${k.toUpperCase()} "${asList(v).join('; ')}" disagrees with "${asList(tags[k]).join('; ')}")`)
+        }
+        continue
+      }
       notMoved.push(f.id)
       continue
     }
@@ -293,11 +306,31 @@ async function readSource(filePath: string, block: TagBlock, keys: KeyTables): P
       || (f.id === 'UFID' && body.toString('latin1', 0, 22) === 'http://musicbrainz.org')
     if (!asTag) notMoved.push(f.id)
   }
-  // Frames with no key of their own, under Picard's names (TSOP: artistsort)
+  // Frames with no key of their own, under Picard's Vorbis names (TSOP:
+  // artistsort). Any other such frame (a COMM or WXXX with a description, a
+  // frame Picard does not move to Vorbis comments) has no place there.
+  const add = (key: string, value: TagValue, frame: string) => {
+    if (tags[key] === undefined) tags[key] = value
+    else if (!sameValues(tags[key], value)) notMoved.push(`${frame} (${key.toUpperCase()} "${asList(value).join('; ')}" disagrees with "${asList(tags[key]).join('; ')}")`)
+  }
   for (const key of Object.keys(tags)) {
     const frameName = otherName(key)
-    const picard = frameName && frameName.length === 4 ? picardName(frameName) : undefined
-    if (picard && tags[picard] === undefined) { tags[picard] = tags[key]; delete tags[key] }
+    const id = frameName?.slice(0, 4).toUpperCase() ?? ''
+    if (!frameName || !/^[a-z0-9]{4}(:|$)/.test(frameName)
+      || !(isId3TextId(id) || isId3UrlId(id) || ['COMM', 'USLT', 'WXXX', 'GRP1', 'MVNM', 'MVIN'].includes(id))) continue
+    const frame = frameName.toUpperCase()
+    const value = tags[key]
+    delete tags[key]
+    const picard = frame.length === 4 && !NOT_MOVED_TO_VORBIS.has(frame) ? picardName(frame) : undefined
+    if (picard) { add(picard, value, frame); continue }
+    // MVIN: Picard's movement number and total ("2/4")
+    const mvin = frame === 'MVIN' ? asList(value)[0]?.match(/^(\d+)(?:\/(\d+))?$/) : null
+    if (mvin && asList(value).length === 1) {
+      add('movement', mvin[1], frame)
+      if (mvin[2]) add('movementtotal', mvin[2], frame)
+      continue
+    }
+    notMoved.push(frame)
   }
   return { name, rank: RANK.id3v2, tags, pictures, notMoved }
 }
@@ -409,6 +442,12 @@ async function build(real: string, shown: string, ctx: ConvertContext): Promise<
     return { plan, ...b }
   }
   if (!layout) { plan.problem = `${path.basename(shown)} does not start as its format should, so its tags were left alone`; return done() }
+  if (layout.problem) {
+    // The end shows a tag block that doesn't check out: nothing is touched
+    plan.reasons = ['The tags at the end of the file can\'t be told apart from the audio']
+    plan.skipped = `Skipped: ${layout.problem}`
+    return done()
+  }
   const changes = formatChanges(layout.container, layout.blocks, ctx.prefs)
   if (!changes.reasons.length) return done()
   plan.reasons = changes.reasons
@@ -445,10 +484,22 @@ async function build(real: string, shown: string, ctx: ConvertContext): Promise<
   sources.sort((a, b) => a.rank - b.rank)
   for (const src of sources) {
     if (layout.container !== 'mp3') {
-      // Keyed as the main format reads them back: a frame with no field of
-      // its own ("name:tenc") is a plain Vorbis comment (TENC) in FLAC and Ogg
+      // Keyed as the main format reads them back
       src.tags = fromVorbis(Object.fromEntries(Object.entries(src.tags).map(([k, v]) => [vorbisName(k, ctx.keys.vorbis).toLowerCase(), v])), ctx.keys.vorbis)
     } else {
+      // Picard's movement number and total: one MVIN frame ("2/4")
+      const t = src.tags
+      if ((t.movement !== undefined || t.movementtotal !== undefined) && !ctx.keys.id3.spec('movement')) {
+        const n = asList(t.movement)
+        const total = asList(t.movementtotal)
+        if (n.length === 1 && /^\d+$/.test(n[0]) && total.length <= 1 && total.every(x => /^\d+$/.test(x))) {
+          t[otherNameKey('MVIN')] = total.length ? `${n[0]}/${total[0]}` : n[0]
+        } else {
+          src.notMoved.push(`MOVEMENT "${n.join('; ')}"${total.length ? ` / MOVEMENTTOTAL "${total.join('; ')}"` : ''} (no movement number ID3 can hold)`)
+        }
+        delete t.movement
+        delete t.movementtotal
+      }
       // Picard's names with a frame of their own (ARTISTSORT: TSOP)
       src.tags = Object.fromEntries(Object.entries(src.tags).map(([k, v]) => {
         if (ctx.keys.id3.spec(k)) return [k, v]
@@ -463,21 +514,36 @@ async function build(real: string, shown: string, ctx: ConvertContext): Promise<
   }
 
   const write: TagMap = {}
-  const seen = new Set<string>()
+  // The value each key takes from the blocks: the fullest format's
+  const taken = new Map<string, string[]>()
+  // ID3v1's copy of a value is that value cut down to fit, at best
+  const cutDown = (key: string, vals: string[], full: string[]) => {
+    const asV1 = readId3v1(buildId3v1({ [key]: full }).bytes)[key]
+    return asV1 !== undefined && asV1 === vals[0]
+  }
   for (const src of sources) {
     plan.notMoved.push(...src.notMoved.map(n => `${n} (${src.name})`))
+    plan.lossy.push(...src.lossy ?? [])
     for (const [key, value] of Object.entries(src.tags)) {
       const vals = asList(value)
-      if (!vals.length || seen.has(key)) continue
-      seen.add(key)
+      if (!vals.length) continue
+      const prev = taken.get(key)
+      if (prev) {
+        // Two blocks disagree: the fuller one's value is taken. The other is
+        // listed and, as no tag keeps it, counts as data that can't be moved
+        if (sameValues(vals, prev) || (src.rank === RANK.id3v1 && cutDown(key, vals, prev))) continue
+        plan.fields.push({ key, value: vals, from: src.name, current: prev, action: 'keep' })
+        if (!src.addOnly) plan.notMoved.push(`${key} "${vals.join('; ')}" (${src.name}: another tag being removed holds "${prev.join('; ')}")`)
+        continue
+      }
+      taken.set(key, vals)
       const current = asList(main.tags[key])
       if (!current.length) { plan.fields.push({ key, value: vals, from: src.name, action: 'add' }); write[key] = value; continue }
       if (sameValues(vals, current)) continue
       if (src.rank === RANK.id3v1) {
-        // ID3v1 never wins: what it holds is the main value cut down to fit, at best
-        const asV1 = readId3v1(buildId3v1({ [key]: current }).bytes)[key]
-        if (asV1 !== undefined && asV1 === vals[0]) continue
-        if (!src.addOnly) plan.fields.push({ key, value: vals, from: src.name, current, action: 'keep' })
+        // ID3v1 never wins
+        if (cutDown(key, vals, current)) continue
+        plan.fields.push({ key, value: vals, from: src.name, current, action: 'keep' })
         continue
       }
       const action = ctx.prefs.conflict === 'other' ? 'replace' : 'keep'
@@ -488,14 +554,18 @@ async function build(real: string, shown: string, ctx: ConvertContext): Promise<
 
   // Pictures: every one moves, with its description; one already there is not added twice
   const pictures: PictureImage[] = []
-  const have = new Set(main.pictures.map(p => `${p.pictureType}|${sha(p.data)}`))
+  const have = new Map(main.pictures.map(p => [`${p.pictureType}|${sha(p.data)}`, p.description ?? '']))
   const descs = new Set(main.pictures.map(p => p.description ?? ''))
   const types = new Set(main.pictures.map(p => p.pictureType))
   for (const src of sources) {
     for (const pic of src.pictures) {
       const id = `${pic.pictureType}|${sha(pic.data)}`
-      if (have.has(id)) continue
-      have.add(id)
+      if (have.has(id)) {
+        const there = have.get(id)!
+        if (there !== (pic.description ?? '')) plan.lossy.push(`A picture described "${pic.description ?? ''}" (${src.name}) is not added: the same image of the same type is already there, described "${there}"`)
+        continue
+      }
+      have.set(id, pic.description ?? '')
       // One file icon (types 1 and 2) per file, in every format
       if ((pic.pictureType === 1 || pic.pictureType === 2) && types.has(pic.pictureType)) {
         plan.notMoved.push(`a second file icon picture (${src.name})`)
@@ -516,10 +586,31 @@ async function build(real: string, shown: string, ctx: ConvertContext): Promise<
     }
   }
 
+  let v1Bytes: Buffer | undefined
   if (layout.container === 'mp3') {
     if (changes.addId3v1) plan.id3v1 = 'add'
     else if (keepsV1) plan.id3v1 = 'update'
-    if (plan.id3v1) plan.id3v1Losses = buildId3v1({ ...main.tags, ...write }).losses
+    if (plan.id3v1) {
+      // ID3v1 from the ID3v2 tag as it will be
+      const final: Id3Tag = { ...id3!, frames: [...id3!.frames] }
+      applyId3Tags(final, write, ctx.keys.id3)
+      const target = readId3Tags(final.frames, final.version, ctx.keys.id3)
+      if (plan.id3v1 === 'add') {
+        const built = buildId3v1(target)
+        v1Bytes = built.bytes
+        plan.id3v1Losses = built.losses
+      } else {
+        // Only the fields that differ are rewritten, each listed; the other bytes stay
+        const old = await readBlock(real, layout.blocks[v1Index])
+        const before = readId3v1(old)
+        const after = readId3v1(buildId3v1(target).bytes)
+        const differ = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(k => before[k] !== after[k])
+        const patched = patchId3v1(old, target, differ)
+        v1Bytes = patched.bytes
+        plan.id3v1Losses = patched.losses
+        for (const k of differ) plan.lossy.push(`ID3v1 ${k} "${before[k] ?? ''}" becomes "${after[k] ?? ''}"`)
+      }
+    }
   }
 
   if (st.nlink > 1) plan.skipped = `Skipped: the file has ${st.nlink} hard links, which replacing it would split`
@@ -527,7 +618,7 @@ async function build(real: string, shown: string, ctx: ConvertContext): Promise<
   // Data with no place in the main format would go with its block: such a
   // file is left alone unless the user accepted that loss for this run
   else if (plan.notMoved.length && !ctx.allowLoss) plan.skipped = SKIPPED
-  return done({ layout, changes, write, pictures, main, id3 })
+  return done({ layout, changes, write, pictures, main, id3, v1Bytes })
 }
 
 /** What converting the file to the preference would do: the preview. */
@@ -710,7 +801,7 @@ async function verifyTags(work: string, ctx: ConvertContext, built: Built, expec
     const d = await fs.readFile(work)
     const v1 = layout.blocks.find(b => b.kind === 'id3v1')
     if (!v1) throw new Error('The new file has no ID3v1 tag')
-    if (!buildId3v1(readId3Tags(now.id3.frames, now.id3.version, ctx.keys.id3)).bytes.equals(d.subarray(v1.start, v1.end))) {
+    if (!built.v1Bytes || !built.v1Bytes.equals(d.subarray(v1.start, v1.end))) {
       throw new Error('The ID3v1 tag did not read back as built')
     }
   }
@@ -729,10 +820,7 @@ async function writeMp3(work: string, built: Built, ctx: ConvertContext): Promis
   applyId3Tags(tag, built.write, ctx.keys.id3)
   for (const pic of built.pictures) tag.frames.push(apicFrame(pic, tag.version))
   let out = buildId3File(file, tag)
-  if (built.plan.id3v1) {
-    const v1 = buildId3v1(readId3Tags(tag.frames, tag.version, ctx.keys.id3)).bytes
-    out = Buffer.concat([built.plan.id3v1 === 'update' ? out.subarray(0, out.length - 128) : out, v1])
-  }
+  if (built.v1Bytes) out = Buffer.concat([built.plan.id3v1 === 'update' ? out.subarray(0, out.length - 128) : out, built.v1Bytes])
   await fs.writeFile(work, out)
   return tag
 }

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { BINS, execFileP, hasBin } from '../../__tests__/helpers.js'
-import { convertTagFormats, planTagFormats, type ConvertContext } from '../convertTagFormats.js'
+import { convertTagFormats, planTagFormats, SKIPPED, type ConvertContext } from '../convertTagFormats.js'
 import { normalizeTagFormats, setTagFormats } from '../../tagFormats.js'
 import { BUILT_IN_KEY_TABLES, TagDrivers } from '../../drivers/index.js'
 import { readTagLayout, buildId3v1, readId3v1, parseApe } from '../../drivers/tagBlocks.js'
@@ -89,7 +89,7 @@ test('MP3: an APEv2 footer whose size is too large is a problem, never stripped;
     assert.deepEqual(layout.blocks, [])
     assert.match(layout.problem!, /APEv2/)
     const plan = await planTagFormats(f, ctx(f))
-    assert.deepEqual(plan.reasons, [])
+    assert.match(plan.skipped!, /^Skipped: .*APEv2/)
     await convertTagFormats(f, await expectedOf(f), ctx(f)).catch(() => {})
     assert.ok((await readFile(f)).equals(before))
   })
@@ -377,7 +377,7 @@ test('ID3v2.4 to 2.3: descriptions keep their case, the date goes where v2.3 hol
     const plan = await planTagFormats(f, c)
     assert.equal(plan.skipped, undefined)
     const lossy = plan.lossy.join('\n')
-    assert.match(lossy, /TPE1: 2 values joined with "\/"/)
+    assert.match(lossy, /TPE1: 2 values joined into one with "\/": .*can't be split back/)
     assert.match(lossy, /TXXX:MusicBrainz Artist Id: 2 values joined/)
     for (const id of ['TDRL', 'TSST', 'TMOO', 'TIPL', 'TMCL']) assert.match(lossy, new RegExp(`${id} kept as it is`))
     await convertTagFormats(f, await expectedOf(f), c)
@@ -504,5 +504,213 @@ test('Ogg: only Vorbis and Opus streams are converted; others are refused', asyn
     await writeFile(f, Buffer.concat([id3Tag(3, [textFrame(3, 'TIT2', ['T'])]), await readFile(f)]))
     const plan = await planTagFormats(f, ctx(f))
     assert.match(plan.problem ?? '', /Vorbis or Opus/)
+  })
+})
+
+// --- Second review: ID3v1 on ordinary saves, blocks that disagree, names ---
+
+const tagCount = (d: Buffer) => { let n = 0; for (let i = d.length - 128; i >= 0 && d.toString('latin1', i, i + 3) === 'TAG'; i -= 128) n++; return n }
+
+test('MP3: an end that shows "TAG" or an APEv2 footer but does not check out is a problem; saves never add or rebuild ID3v1 there', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('v1stack', async dir => {
+    const plain = await readFile(await makeMp3(dir, 'p.mp3'))
+    // The last frame cut short (a cut download), then ID3v1
+    const cut = join(dir, 'cut.mp3')
+    await writeFile(cut, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Song'])]), plain.subarray(0, plain.length - 100), buildId3v1({ title: 'Song', artist: 'Old' }).bytes]))
+    // Lyrics3v2 between the audio and ID3v1
+    const body = 'IND0000210LYR00005hello'
+    const lyr = Buffer.from(`LYRICSBEGIN${body}${String(11 + body.length).padStart(6, '0')}LYRICS200`, 'latin1')
+    const lyrics = join(dir, 'lyrics.mp3')
+    await writeFile(lyrics, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Song'])]), plain, lyr, buildId3v1({ title: 'Song' }).bytes]))
+    for (const f of [cut, lyrics]) {
+      const layout = (await readTagLayout(f))!
+      assert.deepEqual(layout.blocks.map(b => b.kind), ['id3v2'])
+      assert.ok(layout.problem, 'a clean layout without the ID3v1 tag at the end')
+      const tail = (await readFile(f)).subarray(-300)
+      setTagFormats({ mp3: { id3v1: 'write' } })
+      try {
+        await drivers.writeTags(f, { album: 'One' })
+        await drivers.writeTags(f, { album: 'Two' })
+      } finally { setTagFormats(undefined) }
+      const after = await readFile(f)
+      assert.equal(tagCount(after), 1, 'ID3v1 tags stacked up')
+      assert.ok(after.subarray(-300).equals(tail), 'the bytes at the end changed')
+      assert.equal((await drivers.readTags(f)).album, 'Two')
+      // The conversion leaves such a file alone, and says why
+      const plan = await planTagFormats(f, ctx(f, { mp3: { id3v1: 'write' } }))
+      assert.match(plan.skipped!, /^Skipped: /)
+      const before = await readFile(f)
+      await convertTagFormats(f, await expectedOf(f), ctx(f, { mp3: { id3v1: 'write' } }))
+      assert.ok((await readFile(f)).equals(before))
+    }
+  })
+})
+
+test('the tag format check reports an end that does not check out as a problem, not as a missing ID3v1 tag', async () => {
+  const { trackHealth, healthPolicy } = await import('../health.js')
+  const facts = (tagLayout: unknown) => ({ pictureTypes: [], probes: { structure: { size: 1, mtime: 1, at: 1, tagLayout } } })
+  const policy = healthPolicy({ tagSettings: {}, tagFormats: { mp3: { id3v1: 'write' } } })
+  const issue = (tagLayout: unknown) => trackHealth({}, facts(tagLayout) as never, policy).issues.find(i => i.key === 'tag_formats')?.detail
+  assert.match(issue({ container: 'mp3', blocks: [{ kind: 'id3v2', at: 'start', version: 4 }] })!, /No ID3v1/)
+  const detail = issue({ container: 'mp3', blocks: [{ kind: 'id3v2', at: 'start', version: 4 }], problem: 'the audio does not end where the tags at its end would start' })!
+  assert.match(detail, /can't be told apart from the audio/)
+  assert.doesNotMatch(detail, /No ID3v1/)
+})
+
+test('MP3, ID3v1 kept: a value only ID3v1 holds is still saved to ID3v2', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('v1only', async dir => {
+    const f = join(dir, 'a.mp3')
+    await writeFile(f, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Song'])]), await readFile(await makeMp3(dir, 'p.mp3')),
+      buildId3v1({ title: 'Song', artist: 'Queen', date: '1975' }).bytes]))
+    setTagFormats({ mp3: { id3v1: 'keep' } })
+    try { await drivers.writeTags(f, { artist: 'Queen', date: '1975', album: 'ANATO' }) } finally { setTagFormats(undefined) }
+    const tag = parseId3(await readFile(f))
+    const v2 = readId3Tags(tag.frames, tag.version, K)
+    assert.equal(v2.artist, 'Queen')
+    assert.equal(v2.date, '1975')
+    assert.equal((await v1Of(f)).album, 'ANATO')
+  })
+})
+
+test('MP3, ID3v1 kept: an edit of other fields leaves the ID3v1 bytes as they are (text in other code pages too)', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('v1bytes', async dir => {
+    const v1 = buildId3v1({ title: 'x', genre: 'Rock', tracknumber: '4' }).bytes
+    Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2]).copy(v1, 3) // "Привет" in cp1251
+    v1.fill(0, 9, 33)
+    const f = join(dir, 'a.mp3')
+    await writeFile(f, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Привет'])]), await readFile(await makeMp3(dir, 'p.mp3')), v1]))
+    setTagFormats({ mp3: { id3v1: 'keep' } })
+    try {
+      await drivers.writeTags(f, { mood: 'Happy' })
+      assert.ok((await readFile(f)).subarray(-128).equals(v1), 'ID3v1 changed though only mood was edited')
+      // A field written changes in ID3v1, and only that field
+      await drivers.writeTags(f, { album: 'New' })
+      const now = (await readFile(f)).subarray(-128)
+      assert.equal(readId3v1(now).album, 'New')
+      const expected = Buffer.from(v1); Buffer.from('New'.padEnd(30, '\0'), 'latin1').copy(expected, 63)
+      assert.ok(now.equals(expected))
+    } finally { setTagFormats(undefined) }
+  })
+})
+
+test('MP3 conversion with ID3v1 kept: every ID3v1 change and conflict is listed', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('v1list', async dir => {
+    const f = join(dir, 'a.mp3')
+    await writeFile(f, Buffer.concat([id3Tag(3, [textFrame(3, 'TIT2', ['Song']), textFrame(3, 'TPE1', ['Artist A'])]),
+      await readFile(await makeMp3(dir, 'p.mp3')), buildId3v1({ title: 'Song', artist: 'Totally Different' }).bytes]))
+    const c = ctx(f, { mp3: { id3v2: 4, id3v1: 'keep' } })
+    const plan = await planTagFormats(f, c)
+    assert.deepEqual(plan.fields.map(x => [x.key, x.from, x.action]), [['artist', 'ID3v1', 'keep']])
+    assert.ok(plan.lossy.includes('ID3v1 artist "Totally Different" becomes "Artist A"'), plan.lossy.join('\n'))
+    await convertTagFormats(f, await expectedOf(f), c)
+    assert.equal((await v1Of(f)).artist, 'Artist A')
+  })
+})
+
+test('FLAC: when two tags being removed disagree, the losing value is listed and the file skipped', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('disagree', async dir => {
+    const base = await makeFlac(dir, 'b.flac')
+    const f = join(dir, 'a.flac')
+    await writeFile(f, Buffer.concat([id3Tag(3, [textFrame(3, 'TIT2', ['Title from ID3'])]), await readFile(base), apeBlock([['Title', 'Title from APE'], ['Album', 'Only APE']])]))
+    const plan = await planTagFormats(f, ctx(f))
+    assert.deepEqual(plan.fields.find(x => x.from === 'APEv2' && x.key === 'title'), { key: 'title', value: ['Title from APE'], from: 'APEv2', current: ['Title from ID3'], action: 'keep' })
+    assert.equal(plan.notMoved.length, 1)
+    assert.match(plan.notMoved[0], /^title "Title from APE" \(APEv2/)
+    assert.equal(plan.skipped, SKIPPED)
+    // RVA2 or POPM against a TXXX holding the same field
+    const g = join(dir, 'g.flac')
+    await writeFile(g, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['T']), describedFrame(4, 'TXXX', 'REPLAYGAIN_TRACK_GAIN', '-3.00 dB'),
+      raw('RVA2', Buffer.concat([Buffer.from('track\0'), Buffer.from([1, 0xf2, 0x00, 0])]))]), await readFile(base)]))
+    const gp = await planTagFormats(g, ctx(g))
+    assert.equal(gp.notMoved.length, 1)
+    assert.match(gp.notMoved[0], /^RVA2 \(REPLAYGAIN_TRACK_GAIN "-7\.00 dB" disagrees with "-3\.00 dB"\)/)
+  })
+})
+
+test('the lesser losses are listed: an ID3v1 genre byte of 0, a picture already there under another description', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('lesser', async dir => {
+    const base = await makeFlac(dir, 'b.flac')
+    await execFileP(BINS.metaflac, ['--set-tag=TITLE=Song', base])
+    const f = join(dir, 'a.flac')
+    await writeFile(f, Buffer.concat([await readFile(base), buildId3v1({ title: 'Song', genre: 'Blues' }).bytes]))
+    const plan = await planTagFormats(f, ctx(f))
+    assert.ok(plan.lossy.some(l => /^ID3v1 genre "Blues" not moved/.test(l)), plan.lossy.join('\n'))
+    const red = await png(dir, 'red')
+    const g = join(dir, 'g.flac')
+    await writeFile(g, Buffer.concat([id3Tag(3, [apic(0, 'booklet page 1', red), apic(0, 'booklet page 1 (scan 2)', red)]), await readFile(base)]))
+    const gp = await planTagFormats(g, ctx(g))
+    assert.equal(gp.pictures.length, 1)
+    assert.ok(gp.lossy.some(l => l.includes('"booklet page 1 (scan 2)"') && l.includes('"booklet page 1"')), gp.lossy.join('\n'))
+  })
+})
+
+test('ID3v2.4 to 2.3: chapters (CHAP, CTOC) are not rewritten; the file is skipped', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('chap', async dir => {
+    const sub = Buffer.concat([Buffer.from([3]), Buffer.from('Chapter one, a long title '.repeat(8), 'utf8')])
+    const subHdr = Buffer.alloc(10); subHdr.write('TIT2', 0, 'latin1')
+    const n = sub.length; subHdr[4] = (n >> 21) & 0x7f; subHdr[5] = (n >> 14) & 0x7f; subHdr[6] = (n >> 7) & 0x7f; subHdr[7] = n & 0x7f
+    const chap = Buffer.concat([Buffer.from('ch0\0', 'latin1'), Buffer.from([0, 0, 0, 0, 0, 0, 0x0b, 0xb8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), subHdr, sub])
+    const f = join(dir, 'a.mp3')
+    await writeFile(f, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Book']), raw('CHAP', chap)]), await readFile(await makeMp3(dir, 'p.mp3'))]))
+    const before = await readFile(f)
+    const c = ctx(f, { mp3: { id3v2: 3 } })
+    const plan = await planTagFormats(f, c)
+    assert.deepEqual(plan.notMoved, ['CHAP (ID3v2.4)'])
+    assert.equal(plan.skipped, SKIPPED)
+    await convertTagFormats(f, await expectedOf(f), c)
+    assert.ok((await readFile(f)).equals(before))
+  })
+})
+
+test('movement frames follow Picard: MVNM is MOVEMENTNAME, MVIN is MOVEMENT and MOVEMENTTOTAL, and back', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('movement', async dir => {
+    const base = await makeFlac(dir, 'b.flac')
+    const f = join(dir, 'a.flac')
+    await writeFile(f, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Sym 5']), raw('MVNM', Buffer.from('\x00Allegro con brio', 'latin1')),
+      raw('MVIN', Buffer.from('\x001/4', 'latin1')), textFrame(4, 'TOFN', ['orig.wav'])]), await readFile(base)]))
+    await convertTagFormats(f, await expectedOf(f), ctx(f))
+    const lines = (await vorbisOf(f)).split('\n')
+    for (const line of ['MOVEMENTNAME=Allegro con brio', 'MOVEMENT=1', 'MOVEMENTTOTAL=4', 'ORIGINALFILENAME=orig.wav']) assert.ok(lines.includes(line), `${line} missing: ${lines}`)
+
+    const m = join(dir, 'a.mp3')
+    await writeFile(m, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Sym 5'])]), await readFile(await makeMp3(dir, 'p.mp3')),
+      apeBlock([['MOVEMENT', '2'], ['MOVEMENTTOTAL', '4'], ['MOVEMENTNAME', 'Andante']])]))
+    await convertTagFormats(m, await expectedOf(m), ctx(m))
+    const tag = parseId3(await readFile(m))
+    const text = (id: string) => tag.frames.find(fr => fr.id === id)?.body!.subarray(1).toString('latin1').replace(/\0+$/, '')
+    assert.equal(text('MVNM'), 'Andante')
+    assert.equal(text('MVIN'), '2/4')
+  })
+})
+
+test('FLAC: ID3 frames Picard does not move to Vorbis comments under their own name are not moved (GRP1, podcast frames, described COMM)', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('notvorbis', async dir => {
+    const base = await makeFlac(dir, 'b.flac')
+    const f = join(dir, 'a.flac')
+    await writeFile(f, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Ep 1']), raw('GRP1', Buffer.from('\x00Group', 'latin1')), textFrame(4, 'TCAT', ['Tech']),
+      langFrame(4, 'COMM', 'eng', 'iTunNORM', ' 0000')]), await readFile(base)]))
+    const plan = await planTagFormats(f, ctx(f))
+    assert.deepEqual([...plan.notMoved].sort(), ['COMM:ITUNNORM:ENG (ID3v2.4)', 'GRP1 (ID3v2.4)', 'TCAT (ID3v2.4)'])
+    assert.equal(plan.skipped, SKIPPED)
+  })
+})
+
+test('ID3v2.4 to 2.3: a COMM with several values keeps the first; the others are listed', async t => {
+  const why = await missingTools(); if (why) return t.skip(why)
+  await withDir('comm', async dir => {
+    const f = join(dir, 'a.mp3')
+    const comm = raw('COMM', Buffer.concat([Buffer.from([3]), Buffer.from('eng', 'latin1'), Buffer.from('\0first\0second', 'utf8')]))
+    await writeFile(f, Buffer.concat([id3Tag(4, [textFrame(4, 'TIT2', ['Ελληνικά']), comm]), await readFile(await makeMp3(dir, 'p.mp3'))]))
+    const plan = await planTagFormats(f, ctx(f, { mp3: { id3v2: 3 } }))
+    assert.ok(plan.lossy.includes('COMM: 2 values, ID3v2.3 holds one; dropped: "second"'), plan.lossy.join('\n'))
   })
 })

@@ -194,6 +194,9 @@ export const INTEGRITY_CHECKS: IntegrityCheckDefinition[] = [
     applies: facts => facts.probes?.structure?.tagLayout !== undefined,
     test: facts => {
       const layout = facts.probes!.structure!.tagLayout!
+      // A block at the end that doesn't check out: not what the preference
+      // says either way, and the fix leaves such a file alone
+      if (layout.problem) return `The tags at the end of the file can't be told apart from the audio: ${layout.problem}`
       const reasons = formatChanges(layout.container, layout.blocks, facts.tagFormats ?? DEFAULT_TAG_FORMATS).reasons
       return reasons.length ? reasons.join('; ') : null
     },
