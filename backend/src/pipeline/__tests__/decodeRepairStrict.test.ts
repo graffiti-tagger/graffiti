@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { copyToHolding, planRepair, repairFile, type RepairPlan } from '../decodeRepair.js'
 import { BINS, execFileP } from '../../__tests__/helpers.js'
+import { readFlacLayout } from '../flacStructure.js'
 import { blockOffsets, damagedFlacFixtures, damagedFlacProblem, type DamagedFlac } from '../../__tests__/damagedFlac.js'
 
 const bins = { flac: BINS.flac, ffmpeg: BINS.ffmpeg, metaflac: BINS.metaflac }
@@ -31,15 +32,15 @@ async function library(data: Buffer) {
 }
 
 /** Previews and, unless refused, repairs as previewed. out: the file after, or null when refused. */
-async function attempt(data: Buffer, ffmpeg = BINS.ffmpeg): Promise<{ plan: RepairPlan; out: Buffer | null; file: string; refusedAtRepair?: string }> {
+async function attempt(data: Buffer, ffmpeg = BINS.ffmpeg, mode: 'lossless' | 'salvage' = 'lossless'): Promise<{ plan: RepairPlan; out: Buffer | null; file: string; refusedAtRepair?: string }> {
   const lib = await library(data)
-  const plan = await planRepair(lib.file, 'lossless')
+  const plan = await planRepair(lib.file, mode)
   if (plan.refused) {
     assert.equal(sha(await readFile(lib.file)), sha(data), 'a refused preview changes nothing')
     return { plan, out: null, file: lib.file }
   }
   try {
-    await repairFile(lib.file, 'lossless', { bins: { ...bins, ffmpeg }, expect: { size: plan.size, mtime: plan.mtime, token: plan.token! }, keep: { root: lib.root, holding: lib.holding } })
+    await repairFile(lib.file, mode, { bins: { ...bins, ffmpeg }, expect: { size: plan.size, mtime: plan.mtime, token: plan.token! }, keep: { root: lib.root, holding: lib.holding } })
   } catch (err) {
     return { plan, out: null, file: lib.file, refusedAtRepair: (err as Error).message }
   }
@@ -295,7 +296,7 @@ test('salvage of a file cut short removes at most one partial frame, named; anyt
   const cut = await library(good.subarray(0, good.length - 3000))
   const cutPlan = await planRepair(cut.file, 'salvage')
   assert.equal(cutPlan.refused, null)
-  assert.ok(cutPlan.changes.some(c => /partial frame/.test(c)), cutPlan.changes.join(' | '))
+  assert.ok(cutPlan.changes.some(c => /^Remove \d+ bytes after the last whole frame \(a cut-off frame\); the original is kept in the holding folder$/.test(c)), cutPlan.changes.join(' | '))
 })
 
 test('a holding copy that fails part-way is removed', async t => {
@@ -313,4 +314,67 @@ test('a holding copy that fails part-way is removed', async t => {
     open.mock.restore()
   }
   assert.deepEqual(await readdir(join(lib.holding, 'Artist', 'Album')), [])
+})
+
+// --- The fourth review: seek tables strict and simple ----------------------------------------
+
+const seekPoint = (sample: number, offset: number) => { const b = Buffer.alloc(18); b.writeUInt32BE(sample, 4); b.writeUInt32BE(offset, 12); b.writeUInt16BE(4096, 16); return b }
+
+test('a damaged seek table whose length covers an APPLICATION or reserved block is refused, not dropped', async t => {
+  const f = await setup(t); if (!f) return
+  const good = await readFile(f.good)
+  const { body, hdr, build } = parts(good)
+  const vc = body(4), pic = body(6), pad = Buffer.alloc(200)
+  const st = Buffer.concat([seekPoint(0, 0), seekPoint(4096, 0)])
+  const reserved = Buffer.from('reserved-type-block: user data that matters')
+  for (const [label, type, inner] of [['APPLICATION', 2, riff], ['reserved type 100', 100, reserved]] as const) {
+    const hidden = Buffer.concat([hdr(type, inner.length), inner])
+    // Zeros after the audio, so the repair has something else to do
+    const data = Buffer.concat([build([hdr(3, st.length + hidden.length), st, hidden, hdr(4, vc.length), vc, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad]), Buffer.alloc(64)])
+    keptOrRefused(await attempt(data), label, [inner, vc, pic])
+  }
+})
+
+test('salvage drops an old seek table only when it is strictly one: never with the total unknown', async t => {
+  const f = await setup(t); if (!f) return
+  const good = await readFile(f.good)
+  const { audio, body, hdr, build } = parts(good)
+  const vc = body(4), pic = body(6), pad = Buffer.alloc(200)
+  const si = Buffer.from(body(0)); si[13] &= 0xf0; si.writeUInt32BE(0, 14)
+  const st = Buffer.concat([seekPoint(0, 0), seekPoint(4096, 100)])
+  const app = Buffer.from('XAPPmy-data!!!')
+  const hidden = Buffer.concat([hdr(2, app.length), app])
+  const raw = [hdr(3, st.length + hidden.length), st, hidden, hdr(4, vc.length), vc, hdr(6, pic.length), pic, hdr(1, pad.length, true), pad]
+  // A damaged frame in the middle, so a salvage is offered
+  const meta = build(raw, si).subarray(0, -audio.length)
+  const damaged = Buffer.from(audio); const mid = Math.floor(damaged.length / 2); for (let i = 0; i < 200; i++) damaged[mid + i] ^= 0x55
+  keptOrRefused(await attempt(Buffer.concat([meta, damaged]), BINS.ffmpeg, 'salvage'), 'salvage, total 0', [app, vc, pic])
+  // Lossless keeps it as it is
+  keptOrRefused(await attempt(Buffer.concat([meta, audio, Buffer.alloc(64)])), 'lossless, total 0', [app, vc, pic])
+})
+
+test('salvage: a file signature after the cut-off frame is refused', async t => {
+  const f = await setup(t); if (!f) return
+  const good = await readFile(f.good)
+  const layout = readFlacLayout(good)
+  const last = layout.frames[layout.frames.length - 1]
+  const blob = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 0xa5)])
+  const data = Buffer.concat([good.subarray(0, last.start + 1500), blob])
+  const r = await attempt(data, BINS.ffmpeg, 'salvage')
+  if (r.out) assert.ok(r.out.includes(blob), `the PNG was removed: ${r.plan.changes.join(' | ')}`)
+})
+
+test('salvage of a cut-short file with a cue sheet names the cue sheet it drops', async t => {
+  const f = await setup(t); if (!f) return
+  const dir = await mkdtemp(join(tmpdir(), 'gt-repair-cue-'))
+  const file = join(dir, 'cue.flac')
+  await writeFile(file, await readFile(f.good))
+  await writeFile(join(dir, 'c.cue'), 'FILE "x.wav" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:02:00\n')
+  await execFileP(BINS.metaflac, [`--import-cuesheet-from=${join(dir, 'c.cue')}`, file])
+  const full = await readFile(file)
+  const frames = readFlacLayout(full).frames
+  const lib = await library(full.subarray(0, frames[frames.length - 3].start + 700))
+  const plan = await planRepair(lib.file, 'salvage')
+  if (plan.refused) return
+  assert.ok(plan.dropped.some(d => /cue sheet/i.test(d)), plan.dropped.join(' | '))
 })
