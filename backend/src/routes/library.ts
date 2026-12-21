@@ -19,7 +19,7 @@ import type { startScan } from '../jobKinds.js'
 import type { CoreDeps } from './types.js'
 import { conflictReply, isRunning } from './sse.js'
 import { noBodyIsEmpty, object, digits, optionalPathList, pathList, pathString, requiredString, MAX_PATHS } from './schemas.js'
-import { ignoreIssue, ignoreNotes, unignoreIssue } from '../pipeline/ignoreIssues.js'
+import { ignoreIssue, ignoreNotes, isAlbumCheck, unignoreIssue } from '../pipeline/ignoreIssues.js'
 import { moveSurplus } from '../pipeline/surplusTracks.js'
 import { planSplit, splitReleases, type FolderFileMove, type FolderFiles, type SplitMove } from '../pipeline/splitReleases.js'
 import { mixedFolders } from '../pipeline/releaseTracks.js'
@@ -401,7 +401,7 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
       total,
       issues: issues.map(i => {
         const why = i.key === ALBUM_GAIN_DIFFERS ? gainWhy : null
-        return { ...i, ...issueLabel(i), fix: issueFix(i), actions: issueActions(i), hint: why ? `${why.detail} ${why.fix}` : issueHint(i), ...(why ? { detail: why.detail } : {}) }
+        return { ...i, ...issueLabel(i), ...albumCheckFlag(i.key), fix: issueFix(i), actions: issueActions(i), hint: why ? `${why.detail} ${why.fix}` : issueHint(i), ...(why ? { detail: why.detail } : {}) }
       }),
       fixes: fixGroups(issues, { hasReleaseId, mixedReleases: mixedFolders(rows).length > 0 }),
       hasReleaseId,
@@ -413,8 +413,9 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   // Ignore a health issue where it occurs on these tracks: an album check on
   // their albums, any other check on each track that fails it. It stops
   // counting until it is un-ignored or its facts change. reason is optional.
-  const ignoreBody = object({ paths: pathList, key: requiredString, reason: { type: ['string', 'null'], maxLength: 500 } }, ['paths', 'key'])
-  app.post<{ Body: { paths: string[]; key: string; reason?: string | null } }>('/api/library/health-ignores', {
+  // always: an album check is ignored on the album whatever its facts become.
+  const ignoreBody = object({ paths: pathList, key: requiredString, reason: { type: ['string', 'null'], maxLength: 500 }, always: { type: 'boolean' } }, ['paths', 'key'])
+  app.post<{ Body: { paths: string[]; key: string; reason?: string | null; always?: boolean } }>('/api/library/health-ignores', {
     schema: { body: ignoreBody },
   }, async req => ignoreIssue(deps.db(), healthPolicy(await deps.config()), req.body))
 
@@ -553,7 +554,10 @@ export const libraryRoutes: FastifyPluginAsync<LibraryRouteDeps> = async (app, d
   })
 }
 
+/** album: true on an album check: it can be ignored on the album as a whole (always). */
+const albumCheckFlag = (key: string) => isAlbumCheck(key) ? { album: true } : {}
+
 /** Ignored issue counts as the Health page shows them: labelled, with the reasons and date. */
 function ignoredIssues(counts: ReturnType<typeof healthIssues>['ignored'], notes: ReturnType<typeof ignoreNotes>) {
-  return counts.map(i => ({ ...i, ...issueLabel(i), ignored: true, reasons: notes.get(i.key)?.reasons ?? [], since: notes.get(i.key)?.since ?? null }))
+  return counts.map(i => ({ ...i, ...issueLabel(i), ...albumCheckFlag(i.key), ignored: true, reasons: notes.get(i.key)?.reasons ?? [], since: notes.get(i.key)?.since ?? null }))
 }

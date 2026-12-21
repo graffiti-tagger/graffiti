@@ -62,6 +62,11 @@
 }
 .lib-health:hover { border-color: var(--ink-3); }
 .lib-health .go { color: var(--cyan); }
+.lib-health-list { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0; }
+.lib-health-chip { display: inline-flex; align-items: center; gap: 10px; }
+.lib-health-muted { cursor: default; color: var(--ink-3); border-style: dashed; }
+.lib-health-muted:hover { border-color: var(--line); }
+.lib-health-muted .lib-dot { background: var(--ink-4); }
 
 .lib-phone-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1.5px solid var(--line); background: var(--bg-1); }
 .lib-phone-head .btn { border: 0; min-height: 44px; font-size: 15px; max-width: 75vw; min-width: 0; }

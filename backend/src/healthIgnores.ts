@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3'
-import { PER_FILE_ALBUM_CHECKS, healthContext, registerHealthSql, type HealthContext, type HealthIgnores, type HealthPolicy, type IgnoredIssues } from './pipeline/health.js'
+import { ALBUM_ARTIST_SQL, ALBUM_TITLE_SQL, PER_FILE_ALBUM_CHECKS, healthContext, registerHealthSql, type HealthContext, type HealthIgnores, type HealthPolicy, type IgnoredIssues } from './pipeline/health.js'
 
 // Health issues the user chose to ignore, one row per issue instance:
 // - track: a track (its path) and a check. The path follows the track when
@@ -7,9 +7,14 @@ import { PER_FILE_ALBUM_CHECKS, healthContext, registerHealthSql, type HealthCon
 // - album: an album as Health groups it (albumIdentity: album artist and
 //   album, "\u0000" between) and an album check.
 // The fingerprint is the issue's facts when it was ignored (health.ts); the
-// ignore holds only while they are the same. Rescans don't touch this table.
+// ignore holds only while they are the same. ANY_INSTANCE instead holds
+// whatever the facts: an album check ignored on the album as a whole.
+// Rescans don't touch this table. An album ignore follows the album when a
+// write renames it (followAlbumIgnores).
 
 export type IgnoreScope = 'track' | 'album'
+
+export { ANY_INSTANCE } from './pipeline/health.js'
 
 export interface IgnoreRecord {
   scope: IgnoreScope
@@ -101,4 +106,23 @@ export function removeIgnores(db: Database.Database, scope: IgnoreScope, targets
 export function moveTrackIgnores(db: Database.Database, from: string, to: string): void {
   ensureHealthIgnores(db)
   db.prepare("UPDATE OR REPLACE health_ignores SET target = ? WHERE scope = 'track' AND target = ?").run(to, from)
+}
+
+/**
+ * A track's album changed from `from` to `to` (albumIdentity). When no track
+ * is left under `from`, its album ignores move to `to`, so an album renamed
+ * by a write keeps them. One track retagged out of an album takes nothing.
+ */
+export function followAlbumIgnores(db: Database.Database, from: string, to: string): void {
+  if (from === to) return
+  ensureHealthIgnores(db)
+  if (!db.prepare("SELECT 1 FROM health_ignores WHERE scope = 'album' AND target = ? LIMIT 1").get(from)) return
+  const [artist, album] = from.split('\u0000')
+  const left = db.prepare(`SELECT 1 FROM tracks WHERE ${ALBUM_ARTIST_SQL} = ? AND ${ALBUM_TITLE_SQL} = ? LIMIT 1`).get(artist, album)
+  if (left) return
+  db.transaction(() => {
+    // An ignore the new name already has stays
+    db.prepare("INSERT OR IGNORE INTO health_ignores (scope, target, issue_key, fingerprint, reason, created_at) SELECT scope, ?, issue_key, fingerprint, reason, created_at FROM health_ignores WHERE scope = 'album' AND target = ?").run(to, from)
+    db.prepare("DELETE FROM health_ignores WHERE scope = 'album' AND target = ?").run(from)
+  })()
 }

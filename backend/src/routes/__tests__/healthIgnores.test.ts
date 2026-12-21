@@ -61,6 +61,7 @@ test('an ignored issue stops counting, and shows again muted when asked for', as
   assert.equal(withIgnored.ignored.length, 1)
   const [ig] = withIgnored.ignored
   assert.equal(ig.key, 'genre')
+  assert.equal(ig.album, undefined, 'a track check is not an album check')
   assert.equal(ig.missing, 1)
   assert.deepEqual(ig.reasons, ['An intro has no genre'])
   assert.equal(typeof ig.since, 'number')

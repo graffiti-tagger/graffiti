@@ -7,13 +7,15 @@ import { toast } from '../../components/Toast.jsx'
 import { isMultiDisc, trackLabel } from '../../components/libraryTracks.js'
 import { ALBUM_TAG_KEYS, albumTagValues, albumMoreKeys, planAlbumEdit, planWrites, lacksReplayGain } from './albumTags.js'
 import { changedKeys } from './trackFields.js'
-import { albumFormats, albumIssueText, plural, relativePath, totalDuration } from './format.js'
+import { albumFormats, albumIssueChips, albumIssueText, plural, relativePath, totalDuration } from './format.js'
 import { writeTags } from './libraryApi.js'
 import TagField, { AddTag, tagLabel } from './TagField.jsx'
 import AlbumArt from './AlbumArt.jsx'
 import ArtDialog from './ArtDialog.jsx'
 import { artTargets } from './coverArt.js'
 import { directFix, fixButtonLabel } from '../../components/healthFixes.js'
+import IgnoreIssue, { ignoredNote } from '../../components/IgnoreIssue.jsx'
+import { fetchAlbumIssues } from '../../data/health.js'
 import DeleteDialog from './DeleteDialog.jsx'
 import EditReviewDialog from './EditReviewDialog.jsx'
 import MenuButton from './MenuButton.jsx'
@@ -45,7 +47,9 @@ export default function AlbumView({ artist, album, followed, albumNode, tracks, 
   const [artVersion, setArtVersion] = React.useState(0)
   // ReplayGain runs as a background job; started here, on Health or in Fix
   const [rgStarting, setRgStarting] = React.useState(false)
-  const [issues, setIssues] = React.useState(null)
+  // Every issue, ignored ones included (the chips); null until loaded
+  const [allIssues, setAllIssues] = React.useState(null)
+  const [issuesVersion, setIssuesVersion] = React.useState(0)
 
   // A new album starts read-only; the same album, renamed by a write, keeps its dialog open
   React.useEffect(() => {
@@ -59,17 +63,21 @@ export default function AlbumView({ artist, album, followed, albumNode, tracks, 
   const rgRunning = useJobBusy(paths.length ? replayGainTag(paths) : null) || rgStarting
   const unhealthy = albumNode?.unhealthy || (tracks ?? []).some(t => t.health != null && t.health < 100)
 
-  // What the album's issues are (the health link), as on the Health page
+  // What the album's issues are (the health chips), as on the Health page
+  // with "Show ignored issues" on: an album whose issues are all ignored
+  // still shows them, muted, to undo
   React.useEffect(() => {
-    setIssues(null)
-    if (!unhealthy || paths.length === 0) return
+    setAllIssues(null)
+    if (paths.length === 0) return
     let live = true
-    sendJSON('/api/library/health-issues', 'POST', { paths })
-      // Info hits are not scored, so they don't make the album one with issues
-      .then(d => { if (live) setIssues((d?.issues ?? []).filter(i => i.severity !== 'info')) })
+    fetchAlbumIssues(sendJSON, paths, { showIgnored: true })
+      .then(list => { if (live) setAllIssues(list) })
       .catch(() => {})
     return () => { live = false }
-  }, [unhealthy, paths])
+  }, [unhealthy, paths, issuesVersion])
+  // Info hits are not scored, so they don't make the album one with issues
+  const issues = allIssues && allIssues.filter(i => i.severity !== 'info' && !i.ignored)
+  const ignoreChanged = () => { setIssuesVersion(v => v + 1); onChanged?.() }
 
   const hidden = k => tagSettings[k] === 'ignored' || !!TAG_BY_KEY[k]?.readOnly || !!TAG_BY_KEY[k]?.mergedInto
   const list = tracks ?? []
@@ -153,15 +161,53 @@ export default function AlbumView({ artist, album, followed, albumNode, tracks, 
   const direct = directFix(issues)
   const gainOnly = direct === 'replaygain'
   const issueText = albumIssueText(issues, issueName)
-  const healthLink = unhealthy && loaded && (
-    <button type="button" className="lib-health" disabled={gainOnly && rgRunning}
+  const mobileRow = isMobile ? { minHeight: 44, fontSize: 14, display: 'flex' } : undefined
+  // Before the issues load, or when none is listed: one link to the fixes
+  const oneLink = (
+    <button key="all" type="button" className="lib-health" disabled={gainOnly && rgRunning}
       onClick={() => gainOnly ? replayGain('all') : setDialog(direct === 'art' ? 'art' : 'fix')}
       title={issueText.title}
-      style={isMobile ? { margin: '0 16px 16px', minHeight: 44, fontSize: 14, display: 'flex' } : undefined}>
+      style={mobileRow}>
       <span className="lib-dot" />
       <span style={{ flex: isMobile ? 1 : undefined }}>{issueText.text}</span>
       <span className="go">{direct ? fixButtonLabel(issues, rgRunning) : 'Fix'}</span>
     </button>
+  )
+  // One chip per issue: Fix (as the link above, for that issue) and Ignore;
+  // an ignored one muted, with Undo
+  const chip = ({ issue, name, ignored, info }) => {
+    const ignore = (
+      <IgnoreIssue compact paths={paths} issue={issue} name={`${name} on ${album}`} unignoreLabel="Undo" onChanged={ignoreChanged} />
+    )
+    const key = `${issue.key}${ignored ? ':ignored' : ''}`
+    if (ignored || info) {
+      return (
+        <div key={key} className="lib-health lib-health-muted" title={ignored ? ignoredNote(issue) : issue.hint} style={mobileRow}>
+          <span className="lib-dot" />
+          <span style={{ flex: isMobile ? 1 : undefined }}>{name}{ignored ? ' · Ignored' : ''}</span>
+          {ignore}
+        </div>
+      )
+    }
+    const fix = directFix([issue])
+    return (
+      <div key={key} className="lib-health-chip" style={mobileRow}>
+        <button type="button" className="lib-health" disabled={fix === 'replaygain' && rgRunning} title={issue.hint}
+          onClick={() => fix === 'replaygain' ? replayGain('all') : setDialog(fix === 'art' ? 'art' : 'fix')}
+          style={isMobile ? { flex: 1, minHeight: 44, fontSize: 14 } : undefined}>
+          <span className="lib-dot" />
+          <span style={{ flex: isMobile ? 1 : undefined }}>{name}</span>
+          <span className="go">{fix ? fixButtonLabel([issue], rgRunning) : 'Fix'}</span>
+        </button>
+        {ignore}
+      </div>
+    )
+  }
+  const chips = albumIssueChips(allIssues, issueName)
+  const healthLink = loaded && (chips.length > 0 || unhealthy) && (
+    <div className="lib-health-list" role="group" aria-label="Album health" style={isMobile ? { margin: '0 16px 16px', alignItems: 'stretch' } : undefined}>
+      {chips.some(c => !c.ignored && !c.info) || !unhealthy ? chips.map(chip) : [oneLink, ...chips.map(chip)]}
+    </div>
   )
 
   const field = key => (

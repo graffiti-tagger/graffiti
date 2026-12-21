@@ -8,7 +8,7 @@ import { withProbe, type ProbeId, type ProbeRecord } from './pipeline/integrityC
 import { ALBUM_ARTIST_SQL, ALBUM_CHECK_COLUMNS, ALBUM_TITLE_SQL, albumCheckFailsSql, albumHealth, albumIdentity, albumCheckSql, albumGainOf, albumHasIssuesSql, healthIssues, issueLabel, storedTrackHealth, type HealthContext, type HealthPolicy, type IssueKind } from './pipeline/health.js'
 import { duplicateKeys } from './pipeline/duplicates.js'
 import { releaseFactsOf } from './pipeline/releaseTracks.js'
-import { albumSqlContext, ensureHealthIgnores, loadHealthIgnores, moveTrackIgnores, trackIgnores } from './healthIgnores.js'
+import { albumSqlContext, ensureHealthIgnores, followAlbumIgnores, loadHealthIgnores, moveTrackIgnores, trackIgnores } from './healthIgnores.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -208,6 +208,8 @@ export function upsertTrack(
   db: Database.Database,
   track: Omit<TrackRow, 'id' | 'scanned_at' | 'grid_text' | 'grid_fold' | 'album_gain' | 'dup_number_key' | 'dup_name_key' | 'dup_audio_key' | 'release_facts'>
 ): void {
+  // A write that renames the album takes its album ignores along
+  const before = db.prepare('SELECT albumartist, artist, album FROM tracks WHERE path = ?').get(track.path) as Pick<TrackRow, 'albumartist' | 'artist' | 'album'> | undefined
   db.prepare(`
     INSERT INTO tracks
       (path, format, file_size, file_mtime, file_birthtime, title, artist, albumartist,
@@ -251,6 +253,7 @@ export function upsertTrack(
       scanned_at     = unixepoch()
   `).run({ picture_types: null, has_folder_cover: null, integrity_json: null, first_seen: null, ...track, album_gain: albumGainOfJson(track.tags_json), ...gridColumns(track), ...duplicateKeys(track), release_facts: releaseFactsOf(track) })
   listFileTags(db, track.tags_json)
+  if (before) followAlbumIgnores(db, albumIdentity(before), albumIdentity(track))
 }
 
 // Keys that have a tag definition, per database, so a scan only writes new ones
