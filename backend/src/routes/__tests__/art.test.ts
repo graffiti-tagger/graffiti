@@ -696,3 +696,34 @@ test('POST /api/art/inventory: one track; the setting that counts folder covers;
     await writeConfig({ ...(await readConfig()), folderImageCountsAsCover: false })
   }
 })
+
+test('POST /api/art/inventory: tracks in disc subfolders also list the parent folder and its art subfolders', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const { mkdir } = await import('node:fs/promises')
+  const album = join(env.library, 'Inventory', 'Two Discs')
+  const tracks = [
+    await flacFile(join(album, 'CD1', '01.flac'), { album: 'Two Discs' }),
+    await flacFile(join(album, 'Disc 2', '01.flac'), { album: 'Two Discs' }),
+  ]
+  await writeFile(join(album, 'cover.png'), png)
+  await mkdir(join(album, 'scans'))
+  await writeFile(join(album, 'scans', 'back.png'), png)
+  await writeFile(join(album, 'CD1', 'disc.png'), png)
+  const app = await routeApp(artRoutes)
+  const body = (await app.inject({ method: 'POST', url: '/api/art/inventory', payload: { trackPaths: tracks } })).json()
+  assert.deepEqual(body.folder.map((f: { name: string; isCover: boolean }) => [f.name, f.isCover]), [
+    ['cover.png', true],
+    ['scans/back.png', false],
+    ['CD1/disc.png', false],
+  ])
+
+  // Not every folder is a disc folder: the parent is not listed
+  const other = join(env.library, 'Inventory', 'Mixed Folders')
+  const mixed = [
+    await flacFile(join(other, 'CD1', '01.flac'), { album: 'Mixed Folders' }),
+    await flacFile(join(other, 'Bonus', '01.flac'), { album: 'Mixed Folders' }),
+  ]
+  await writeFile(join(other, 'cover.png'), png)
+  const none = (await app.inject({ method: 'POST', url: '/api/art/inventory', payload: { trackPaths: mixed } })).json()
+  assert.deepEqual(none.folder, [])
+})

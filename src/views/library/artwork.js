@@ -43,3 +43,14 @@ export function carrierNames(paths, tracks) {
 
 /** What an image is called in the full-size view. */
 export const imageAlt = image => image.name ?? pictureKey(image)
+
+const OPEN_KEY = 'gt:artwork:open'
+
+/** Whether the panel was left open this session (sessionStorage); closed by default. */
+export function artworkOpen(storage) {
+  try { return storage?.getItem(OPEN_KEY) === '1' } catch { return false }
+}
+
+export function rememberArtworkOpen(storage, open) {
+  try { storage?.setItem(OPEN_KEY, open ? '1' : '0') } catch { /* not remembered */ }
+}

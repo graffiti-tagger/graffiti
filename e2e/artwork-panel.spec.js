@@ -11,14 +11,29 @@ test.beforeAll(async ({ request }) => {
 
 const fitsScreen = page => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
 
+// Each test starts with the panel closed (it is remembered for the session)
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('e2e-init')) return
+    sessionStorage.setItem('e2e-init', '1')
+    sessionStorage.removeItem('gt:artwork:open')
+  })
+})
+
 test('album page: the Artwork section lists embedded and folder images, opens one full size', async ({ page }) => {
+  // Nothing is read until the panel is opened
+  const reads = []
+  page.on('request', r => { if (r.url().includes('/api/art/inventory')) reads.push(r.url()) })
   await page.goto('/tree?artist=Band%204&album=Artwork%20Album')
-  const toggle = page.getByRole('button', { name: 'Artwork · 2 embedded · 2 folder files' })
-  // Collapsed until opened
+  const toggle = page.getByRole('region', { name: 'Artwork' }).getByRole('button', { name: /^Artwork/ })
+  await expect(toggle).toHaveText('Artwork')
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   await expect(page.getByRole('list', { name: 'Embedded' })).toHaveCount(0)
+  expect(reads).toHaveLength(0)
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(toggle).toHaveText('Artwork · 2 embedded · 2 folder files')
+  expect(reads).toHaveLength(1)
 
   const embedded = page.getByRole('list', { name: 'Embedded' }).getByRole('listitem').filter({ has: page.getByRole('button', { name: /full size$/ }) })
   await expect(embedded).toHaveCount(2)
@@ -65,14 +80,25 @@ test('album page: the Artwork section lists embedded and folder images, opens on
   await expect(page.getByRole('dialog', { name: 'Scans/booklet 1.png' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  // Left open: still open after a reload in the same session; closed again, it stays closed
+  await page.reload()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(toggle).toHaveText('Artwork · 2 embedded · 2 folder files')
+  await toggle.click()
+  await page.reload()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(toggle).toHaveText('Artwork')
 })
 
 test('track editor: the same section for one track, without track counts', async ({ page }) => {
   await page.goto('/tree?artist=Band%204&album=Artwork%20Album')
   await page.getByRole('button', { name: /Song 3/ }).click()
-  const toggle = page.getByRole('button', { name: 'Artwork · 1 embedded · 2 folder files' })
+  const toggle = page.getByRole('region', { name: 'Artwork' }).getByRole('button', { name: /^Artwork/ })
+  await expect(toggle).toHaveText('Artwork')
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   await toggle.click()
+  await expect(toggle).toHaveText('Artwork · 1 embedded · 2 folder files')
   const embedded = page.getByRole('list', { name: 'Embedded' }).getByRole('listitem')
   await expect(embedded).toHaveCount(1)
   await expect(embedded).toContainText('Front cover')

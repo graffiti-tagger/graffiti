@@ -65,3 +65,9 @@ test('FLAC PICTURE: the description', () => {
   const block = buildFlacPicture({ data: Buffer.from([9, 9]), mimeType: 'image/jpeg', pictureType: 0, description: 'scan2' })
   assert.deepEqual(parseFlacPicture(block), { data: Buffer.from([9, 9]), mimeType: 'image/jpeg', pictureType: 0, description: 'scan2' })
 })
+
+test('disc folder names: cd, disc or disk and a number', async () => {
+  const { isDiscFolderName } = await import('../art.js')
+  for (const name of ['CD1', 'cd 2', 'Disc 1', 'disc_03', 'Disk2', 'DISC-1', 'CD1 - Live']) assert.equal(isDiscFolderName(name), true, name)
+  for (const name of ['Bonus', 'Scans', 'CDs', 'Discography', 'Disc', '1']) assert.equal(isDiscFolderName(name), false, name)
+})

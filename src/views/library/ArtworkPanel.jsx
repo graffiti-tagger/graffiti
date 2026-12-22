@@ -2,41 +2,48 @@ import React from 'react'
 import { sendJSON, errorMessage } from '../../lib/api.js'
 import { Lightbox } from './ArtCard.jsx'
 import { describeImage } from './coverArt.js'
-import { artworkHeading, pictureKey, trackCountText, folderBadge, carrierNames, imageAlt } from './artwork.js'
+import { artworkHeading, pictureKey, trackCountText, folderBadge, carrierNames, imageAlt, artworkOpen, rememberArtworkOpen } from './artwork.js'
 import { ChevronIcon } from './icons.jsx'
 import { plural } from './format.js'
 
 /**
  * Every image an album (or one track) has, read only: the embedded
  * pictures, each with the tracks that carry it, and the images in the
- * folder. Collapsed under a heading with the counts; a thumbnail opens the
+ * folder. Collapsed under its heading (open or closed is remembered for the
+ * session); read when opened, then the heading has the counts. A thumbnail opens the
  * image full size. `version` changes after the art is edited, to read again.
  * flush: the page is padded already.
  */
 export default function ArtworkPanel({ trackPaths, tracks, version = 0, isMobile, flush = false }) {
-  const [open, setOpen] = React.useState(false)
-  const [inventory, setInventory] = React.useState(null)
-  const [error, setError] = React.useState(null)
+  const [open, setOpenState] = React.useState(() => artworkOpen(globalThis.sessionStorage))
+  const setOpen = o => { setOpenState(o); rememberArtworkOpen(globalThis.sessionStorage, o) }
+  // What was read, and for which tracks and art version: read only once
+  // opened (M4A pictures take a tool run per track), kept when closed
+  const [result, setResult] = React.useState(null) // { for, data } | { for, error }
   const [shown, setShown] = React.useState(null)
   const [retry, setRetry] = React.useState(0)
   const key = trackPaths.join('\n')
+  const readFor = `${key}\n${version}\n${retry}`
+  const current = result?.for === readFor ? result : null
+  const inventory = current?.data ?? null
+  const error = current?.error ?? null
+  const have = current !== null
 
   React.useEffect(() => {
-    setInventory(null); setError(null)
-    if (!key) return
+    if (!open || !key || have) return
     let live = true
     sendJSON('/api/art/inventory', 'POST', { trackPaths: key.split('\n') })
-      .then(data => { if (live) setInventory(data) })
-      .catch(e => { if (live) setError(errorMessage(e)) })
+      .then(data => { if (live) setResult({ for: readFor, data }) })
+      .catch(e => { if (live) setResult({ for: readFor, error: errorMessage(e) }) })
     return () => { live = false }
-  }, [key, version, retry])
+  }, [open, key, readFor, have])
 
   const thumb = isMobile ? 64 : 72
   // On a phone page without its own padding, the panel keeps off the edges
   const pad = isMobile && !flush ? '0 16px' : 0
   return (
     <section aria-label="Artwork" style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-      <button type="button" className="btn ghost" aria-expanded={open} onClick={() => setOpen(o => !o)}
+      <button type="button" className="btn ghost" aria-expanded={open} onClick={() => setOpen(!open)}
         style={{ alignSelf: isMobile ? 'stretch' : 'flex-start', justifyContent: 'flex-start', margin: pad, minHeight: 44 }}>
         <ChevronIcon open={open} /> <span style={{ overflowWrap: 'anywhere', textAlign: 'left' }}>{artworkHeading(inventory)}</span>
       </button>

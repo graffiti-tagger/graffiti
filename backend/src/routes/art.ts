@@ -7,7 +7,7 @@ import path from 'path'
 import { createHash } from 'crypto'
 import {
   UnreadableArtError, readEmbeddedPictureTypes, hasPictureOfType,
-  extractAllArt, readAllArt, listFolderImages, listArtSubfolders, findFolderCover, removeEmbeddedArt, addEmbeddedArt,
+  extractAllArt, readAllArt, listFolderImages, listArtSubfolders, findFolderCover, isDiscFolderName, removeEmbeddedArt, addEmbeddedArt,
   pictureTypeLabel, IMAGE_EXTS,
 } from '../art.js'
 import { imageInfo } from '../imageInfo.js'
@@ -294,12 +294,17 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     unreadable.sort((a, b) => order(a.path) - order(b.path))
     for (const u of unreadable) deps.log.warn('art', u.error, { path: u.path })
 
-    // The tracks' folders (usually one), each with its art subfolders
-    const dirs = [...new Set(trackPaths.map(p => path.dirname(p)))]
-    const base = dirs.length === 1 ? dirs[0] : commonFolder(dirs)
+    // The tracks' folders (usually one), each with its art subfolders. When
+    // every track is in a disc folder (CD1, Disc 2) of one parent, the
+    // parent's images come first, named from the parent
+    const trackDirs = [...new Set(trackPaths.map(p => path.dirname(p)))]
+    const parents = new Set(trackDirs.map(d => path.dirname(d)))
+    const discParent = parents.size === 1 && trackDirs.every(d => isDiscFolderName(path.basename(d))) ? [...parents][0] : null
+    const dirs = discParent ? [discParent, ...trackDirs] : trackDirs
+    const base = discParent ?? (dirs.length === 1 ? dirs[0] : commonFolder(dirs))
     const folder = []
     for (const dir of dirs) {
-      const album = albumOf(trackPaths.find(p => path.dirname(p) === dir)!)
+      const album = albumOf(trackPaths.find(p => path.dirname(p) === dir) ?? trackPaths[0])
       const cover = await findFolderCover(dir, album)
       const images = [
         ...await listFolderImages(dir, album),

@@ -345,6 +345,11 @@ export async function listFolderImages(dirPath: string, albumName?: string | nul
 // Names are compared without case.
 export const ART_SUBFOLDER_NAMES = ['scans', 'scan', 'artwork', 'art', 'covers', 'cover', 'images', 'booklet']
 
+/** A disc folder of a multi-disc album: cd, disc or disk and a number (CD1, Disc 2, disk_03). */
+export function isDiscFolderName(name: string): boolean {
+  return /^(cd|disc|disk)[\s._-]*\d+(?!\d)/i.test(name)
+}
+
 /** The art subfolders (ART_SUBFOLDER_NAMES) directly in a folder, by name. */
 export async function listArtSubfolders(dirPath: string): Promise<string[]> {
   try {

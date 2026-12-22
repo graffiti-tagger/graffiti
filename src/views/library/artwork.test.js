@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { artworkHeading, pictureKey, trackCountText, folderBadge, carrierNames, imageAlt } from './artwork.js'
+import { artworkHeading, pictureKey, trackCountText, folderBadge, carrierNames, imageAlt, artworkOpen, rememberArtworkOpen } from './artwork.js'
 
 const inv = (embedded, folder, unreadable = []) => ({ total: 10, embedded, folder, unreadable, folderImageCountsAsCover: false })
 
@@ -40,4 +40,19 @@ test('the tracks that carry a picture, by title; the file name when the title is
 test('the full-size view is labelled with the key or the file name', () => {
   assert.equal(imageAlt({ pictureTypeLabel: 'Back cover', description: 'Inlay' }), 'Back cover · Inlay')
   assert.equal(imageAlt({ name: 'Scans/booklet 1.png' }), 'Scans/booklet 1.png')
+})
+
+test('open or closed is remembered for the session; closed by default', () => {
+  const store = new Map()
+  const storage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
+  assert.equal(artworkOpen(storage), false)
+  rememberArtworkOpen(storage, true)
+  assert.equal(artworkOpen(storage), true)
+  rememberArtworkOpen(storage, false)
+  assert.equal(artworkOpen(storage), false)
+  // Storage that can't be used (private mode, none): closed, and no error
+  const broken = { getItem: () => { throw new Error('denied') }, setItem: () => { throw new Error('denied') } }
+  assert.equal(artworkOpen(broken), false)
+  assert.doesNotThrow(() => rememberArtworkOpen(broken, true))
+  assert.equal(artworkOpen(undefined), false)
 })
