@@ -11,6 +11,7 @@ import {
   pictureTypeLabel, IMAGE_EXTS,
 } from '../art.js'
 import { coverSizeSuffix, type fetchCoverArt, type fetchCoverImage, type listCoverArt, type CoverArtListing } from '../pipeline/coverart.js'
+import { exactArtSource, fetchExactArt, type ExactArt } from '../pipeline/exactArt.js'
 import { artworkUrlShape, type ITunesClient, type ITunesAlbum } from '../pipeline/itunes.js'
 import { withoutEdition } from '../albumTitle.js'
 import { m4aArtProblem } from '../drivers/M4aDriver.js'
@@ -306,28 +307,20 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     const missing = trackPaths.filter((p, i) => looked[i].status === 'fulfilled' && !had.includes(p))
     const extra = unreadable.length ? { unreadable } : {}
     if (missing.length === 0) return { added: [], had, source: null, notFound: false, ...extra }
-    let cover: { data: Buffer; mimeType: string; source: string; url?: string } | null
+    let cover: ExactArt | null
     try {
-      cover = await deps.fetchCoverArt({ releaseId, releaseGroupId }, coverSizeSuffix(config.coverArtSize))
+      cover = await fetchExactArt({ releaseId, releaseGroupId }, config,
+        { tag: req.body.barcode, release: () => releaseBarcode(releaseId) },
+        { fetchCoverArt: deps.fetchCoverArt, itunes: deps.itunes, warn: message => deps.log.warn('art', message, { details: { releaseId } }) })
     } catch (e) {
       throw HttpError.wrap(e, 'art', { status: 502, message: 'Cover art download failed', details: { releaseId, releaseGroupId } })
-    }
-    if (!cover && config.itunesArt) {
-      try {
-        const upc = req.body.barcode ?? await releaseBarcode(releaseId)
-        const album = upc ? await deps.itunes.lookupUpc(upc, config.itunesCountry) : null
-        const image = album ? await deps.itunes.fetchArtwork(album.artworkUrl100, config.coverArtSize) : null
-        if (image) cover = { data: image.data, mimeType: image.mimeType, source: 'itunes', url: image.url }
-      } catch (e) {
-        deps.log.warn('art', `Apple iTunes art not fetched: ${(e as Error).message}`, { details: { releaseId } })
-      }
     }
     if (!cover) return { added: [], had, source: null, notFound: true, ...extra }
     const results = await Promise.allSettled(missing.map(p => addEmbeddedArt(p, cover.data, cover.mimeType, 3, config.bins, { onlyMissing: true })))
     const sorted = sortEmbeds(missing, results)
     await refreshIndexed(sorted.added)
     artOutcome(deps, 'Cover art added for the accepted release', sorted.writes.map(w => w.path), sorted.writes.map(w => w.result),
-      { source: cover.source === 'itunes' ? { kind: 'itunes', url: cover.url } : { kind: 'caa', releaseId, from: cover.source } })
+      { source: exactArtSource(cover, releaseId) })
     const allUnreadable = [...unreadable, ...sorted.unreadable]
     return { added: sorted.added, had: [...had, ...sorted.skipped], source: cover.source, notFound: false, ...(allUnreadable.length ? { unreadable: allUnreadable } : {}) }
   })

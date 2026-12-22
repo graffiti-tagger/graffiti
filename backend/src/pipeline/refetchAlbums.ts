@@ -1,6 +1,6 @@
 import path from 'path'
 import { musicbrainz, musicbrainzCredentials, MusicBrainzNotFoundError, normalizeMusicBrainzText, type MBReleaseCandidate, type MBReleaseDetail, type MusicBrainzCredentials } from '../musicbrainz/client.js'
-import { coverSizeSuffix, fetchCoverArt } from './coverart.js'
+import { exactArtSource, fetchExactArt, type ExactArt } from './exactArt.js'
 import { addEmbeddedArt } from '../art.js'
 import { driverFor } from '../drivers/index.js'
 import { updateTags } from '../tagWriter.js'
@@ -307,11 +307,18 @@ export async function refetchAlbums(
       let coverFetched = false
       const coverEmbeddedPaths = new Set<string>()
       const coverFailedPaths: string[] = []
-      let cover: Awaited<ReturnType<typeof fetchCoverArt>> = null
+      let cover: ExactArt | null = null
       try {
-        cover = await fetchCoverArt(
-          { releaseId: release.id, releaseGroupId: release.releaseGroupId || null },
-          coverSizeSuffix(config.coverArtSize)
+        // The release's own art, else (iTunes on) Apple's album with its barcode
+        const tagBarcode = group.tracks.map(t => {
+          try { return (JSON.parse(t.tags_json || '{}') as Record<string, unknown>).barcode } catch { return undefined }
+        }).find(b => b != null && String(b).trim() !== '')
+        const rel = release
+        cover = await fetchExactArt(
+          { releaseId: rel.id, releaseGroupId: rel.releaseGroupId || null },
+          config,
+          { tag: tagBarcode, release: async () => rel.barcode },
+          { warn: message => log.warn('refetch', message, { path: group.paths[0], details: { releaseId: rel.id } }) },
         )
       } catch (e) {
         if (!signal?.aborted) emit({ path: group.paths[0], step: 'coverart', status: 'warn', message: (e as Error).message })
@@ -338,13 +345,19 @@ export async function refetchAlbums(
           }
         }
         const coverStatus = coverFetched && (dryRun || coverFailedPaths.length === 0) ? 'ok' : 'warn'
+        const from = cover?.source === 'itunes' ? ' from Apple iTunes (barcode match)' : ''
         const coverMessage = !coverFetched
           ? 'No cover art found'
           : dryRun
-            ? 'Cover art found (preview)'
+            ? `Cover art found${from} (preview)`
             : coverFailedPaths.length > 0
-              ? 'Cover art embedded for ' + coverEmbeddedPaths.size + '/' + group.paths.length + ' tracks; ' + coverFailedPaths.length + ' failed'
-              : 'Cover art embedded'
+              ? 'Cover art embedded' + from + ' for ' + coverEmbeddedPaths.size + '/' + group.paths.length + ' tracks; ' + coverFailedPaths.length + ' failed'
+              : `Cover art embedded${from}`
+        if (cover && coverEmbeddedPaths.size) {
+          const files = [...coverEmbeddedPaths]
+          log.info('refetch', `Cover art embedded${from}: ${files.length} file(s)`,
+            { path: files.length === 1 ? files[0] : path.dirname(files[0]), details: { files, source: exactArtSource(cover, release.id) } })
+        }
         emit({ path: group.paths[0], step: 'coverart', status: coverStatus, message: coverMessage })
 
         // ── Step 4 & 5: write tags + recompute health ───────────────────

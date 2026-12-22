@@ -7,7 +7,8 @@ import { ACOUSTID_APP_KEY } from '../constants.js'
 import { musicbrainz, musicbrainzCredentials, normalizeMusicBrainzText, type MBRecording, type MBRelease, type MBReleaseCandidate, type MBReleaseDetail } from '../musicbrainz/client.js'
 import { generateFingerprint } from '../fingerprint.js'
 import { addEmbeddedArt, findFolderCover } from '../art.js'
-import { coverSizeSuffix, fetchCoverArt } from './coverart.js'
+import { exactArtSource, fetchExactArt } from './exactArt.js'
+import { itunes, type ITunesAlbum } from './itunes.js'
 import { driverFor } from '../drivers/index.js'
 import { updateTags } from '../tagWriter.js'
 import { getDb, getAllTracks } from '../db.js'
@@ -426,6 +427,36 @@ export async function processFiles(
   const searchReleases = sharedSearch((artist: string, album: string) =>
     musicbrainz.searchReleases(artist, album, { limit: 10, creds: mbCreds }))
 
+  // Cover art from Apple (itunesArt on, the archive has none): one barcode
+  // lookup per release and per barcode in this run, shared by its tracks.
+  const releaseBarcodes = new Map<string, Promise<string | null>>()
+  const releaseBarcode = (releaseId: string) => {
+    let pending = releaseBarcodes.get(releaseId)
+    if (!pending) {
+      pending = musicbrainz.getRelease(releaseId, mbCreds).then(r => r.barcode ?? null, (e: unknown) => {
+        log.debug('process', `No barcode for release ${releaseId}: ${(e as Error).message}`)
+        return null
+      })
+      releaseBarcodes.set(releaseId, pending)
+    }
+    return pending
+  }
+  const upcLookups = new Map<string, Promise<ITunesAlbum | null>>()
+  const exactArtITunes = {
+    lookupUpc: (upc: string, country: string) => {
+      const key = `${upc}\u0000${country}`
+      let pending = upcLookups.get(key)
+      if (!pending) {
+        const started = itunes.lookupUpc(upc, country)
+        // A failed lookup is not kept: the next track tries again
+        started.catch(() => { if (upcLookups.get(key) === started) upcLookups.delete(key) })
+        upcLookups.set(key, pending = started)
+      }
+      return pending
+    },
+    fetchArtwork: (url: string, size: Parameters<typeof itunes.fetchArtwork>[1]) => itunes.fetchArtwork(url, size),
+  }
+
   const roots = configRoots(config)
   // The job's cancel (see jobs.ts): files not started are left alone, and a
   // file part way through stops at the next step. Tag and art writes finish.
@@ -720,11 +751,16 @@ export async function processFiles(
         if (!hasArt && chosenRelease && shouldFetchCoverArt(result, config.acoustidConfidenceThreshold)) {
           const rel = chosenRelease
           try {
-            const cover = await fetchCoverArt({ releaseId: rel.id, releaseGroupId: rel.releaseGroupId }, coverSizeSuffix(config.coverArtSize))
+            // The release's own art, else (iTunes on) Apple's album with its barcode
+            const cover = await fetchExactArt({ releaseId: rel.id, releaseGroupId: rel.releaseGroupId }, config,
+              { tag: tagsNow?.barcode ?? fileTags.barcode, release: () => releaseBarcode(rel.id) },
+              { itunes: exactArtITunes, warn: message => log.warn('process', message, { path: filePath, details: { releaseId: rel.id } }) })
             if (cover) {
               await addEmbeddedArt(filePath, cover.data, cover.mimeType, 3, config.bins)
               hasArt = true
               pictureTypes = [...pictureTypes, 3]
+              log.info('process', `Cover art added${cover.source === 'itunes' ? ' from Apple iTunes (barcode match)' : ''}`,
+                { path: filePath, details: { source: exactArtSource(cover, rel.id) } })
             }
           } catch (e: unknown) {
             // Cover art is best-effort: processing goes on without it
