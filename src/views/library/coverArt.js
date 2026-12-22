@@ -90,7 +90,7 @@ export function artTargets(issues) {
     .map(i => ({ key: i.key, label: i.label ?? i.key, pictureType: i.pictureType ?? 3, missing: i.missing, total: i.total }))
 }
 
-const bytes = n => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`
+const bytes = n => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`
 
 /** "1200×1200 · 245 KB · JPEG" (the pixel size when known). */
 export function describeImage({ width, height, size, mimeType }) {

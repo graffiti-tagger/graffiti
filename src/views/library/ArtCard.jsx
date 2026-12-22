@@ -52,15 +52,24 @@ export const ArtCard = ({ url, label, sublabel, actions = [], onExpand, selected
   )
 }
 
-export const Lightbox = ({ url, label, sublabel, actions, onClose }) => (
+export const Lightbox = ({ url, label, sublabel, actions, onClose }) => {
+  React.useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  return (
   <div
     className="dialog-backdrop"
-    style={{ zIndex: 101, '--backdrop': 'oklch(0 0 0 / 0.92)' }}
+    style={{ zIndex: 130, '--backdrop': 'oklch(0 0 0 / 0.92)' }}
     onClick={e => { e.stopPropagation(); onClose() }}
   >
     <div
       onClick={e => e.stopPropagation()}
       className="dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
       style={{ maxWidth: 'min(100%, 960px)' }}
     >
       <div className="dialog-bar" style={{ padding: '10px 14px', borderBottom: '1px solid var(--line)', columnGap: 12 }}>
@@ -91,4 +100,5 @@ export const Lightbox = ({ url, label, sublabel, actions, onClose }) => (
       )}
     </div>
   </div>
-)
+  )
+}

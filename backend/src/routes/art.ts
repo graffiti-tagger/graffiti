@@ -7,9 +7,10 @@ import path from 'path'
 import { createHash } from 'crypto'
 import {
   UnreadableArtError, readEmbeddedPictureTypes, hasPictureOfType,
-  extractAllArt, listFolderImages, findFolderCover, removeEmbeddedArt, addEmbeddedArt,
+  extractAllArt, readAllArt, listFolderImages, listArtSubfolders, findFolderCover, removeEmbeddedArt, addEmbeddedArt,
   pictureTypeLabel, IMAGE_EXTS,
 } from '../art.js'
+import { imageInfo } from '../imageInfo.js'
 import { coverSizeSuffix, type fetchCoverArt, type fetchCoverImage, type listCoverArt, type CoverArtListing } from '../pipeline/coverart.js'
 import { exactArtSource, fetchExactArt, type ExactArt } from '../pipeline/exactArt.js'
 import { artworkUrlShape, type ITunesClient, type ITunesAlbum } from '../pipeline/itunes.js'
@@ -83,6 +84,40 @@ function artOutcome(deps: CoreDeps, action: string, paths: string[], results: Pr
   if (done.length) deps.log.info('art', `${action}: ${done.length} file(s)`, { path: done.length === 1 ? done[0] : path.dirname(done[0]), details: { files: done, ...extra } })
   if (failed.length) {
     throw new HttpError(500, `Failed for ${failed.length} track(s): ${failed[0].error}`, { source: 'art', path: failed[0].path, details: { failed } })
+  }
+}
+
+/** The folder that holds all of these (absolute paths). */
+function commonFolder(dirs: string[]): string {
+  let common = dirs[0].split(path.sep)
+  for (const d of dirs.slice(1)) {
+    const parts = d.split(path.sep)
+    let i = 0
+    while (i < common.length && i < parts.length && common[i] === parts[i]) i++
+    common = common.slice(0, i)
+  }
+  return common.join(path.sep) || path.sep
+}
+
+const HEADER_BYTES = 256 * 1024
+const MAX_IMAGE_READ = 32 * 1024 * 1024
+
+/** An image file's format and pixel size from its header; the whole file only when the header is further in (a JPEG with large metadata). */
+async function readImageHeader(filePath: string, size: number) {
+  let handle: fs.FileHandle | null = null
+  try {
+    handle = await fs.open(filePath, 'r')
+    const head = Buffer.alloc(Math.min(size, HEADER_BYTES))
+    await handle.read(head, 0, head.length, 0)
+    const found = imageInfo(head)
+    if (found || size <= HEADER_BYTES || size > MAX_IMAGE_READ) return found
+    const all = Buffer.alloc(size)
+    await handle.read(all, 0, size, 0)
+    return imageInfo(all)
+  } catch {
+    return null
+  } finally {
+    await handle?.close()
   }
 }
 
@@ -202,6 +237,87 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
         url: `/api/art/file?path=${encodeURIComponent(f.filePath)}`,
       })),
     }
+  })
+
+  // Every image the tracks have, read only (the Artwork panel): their
+  // embedded pictures, one entry per picture type, description and image
+  // with the tracks that carry it; the images in their folders and art
+  // subfolders (Scans...), the folder cover marked; the tracks whose
+  // pictures could not be read. Each track's pictures are read once.
+  app.post<{ Body: { trackPaths: string[] } }>('/api/art/inventory', {
+    schema: { body: object({ trackPaths: pathList }, ['trackPaths']) },
+  }, async req => {
+    const trackPaths = [...new Set(req.body.trackPaths)]
+    await deps.guardPaths(trackPaths)
+    const config = await deps.config()
+    type Embedded = {
+      key: string; pictureType: number; pictureTypeLabel: string; description: string
+      mimeType: string; size: number; width: number | null; height: number | null
+      url: string; paths: string[]; count: number
+    }
+    const groups = new Map<string, Embedded>()
+    const unreadable: Array<{ path: string; error: string }> = []
+    const read = async (p: string) => {
+      let pictures
+      try { pictures = await readAllArt(p, config.bins) } catch (err) {
+        unreadable.push({ path: p, error: (err as Error).message })
+        return
+      }
+      pictures.forEach((img, index) => {
+        const description = img.description ?? ''
+        const hash = createHash('sha1').update(img.data).digest('hex').slice(0, 16)
+        const key = `${img.pictureType}:${hash}:${description}`
+        let group = groups.get(key)
+        if (!group) {
+          const dims = imageInfo(img.data)
+          group = {
+            key, pictureType: img.pictureType, pictureTypeLabel: pictureTypeLabel(img.pictureType), description,
+            mimeType: dims?.mimeType ?? img.mimeType, size: img.data.length, width: dims?.width ?? null, height: dims?.height ?? null,
+            url: `/api/art?path=${encodeURIComponent(p)}&index=${index}`, paths: [], count: 0,
+          }
+          groups.set(key, group)
+        }
+        // A track with the same picture twice counts once
+        if (!group.paths.includes(p)) { group.paths.push(p); group.count++ }
+      })
+    }
+    // A few tracks at a time (M4A pictures are read by a tool)
+    let next = 0
+    await Promise.all(Array.from({ length: Math.min(4, trackPaths.length) }, async () => {
+      while (next < trackPaths.length) await read(trackPaths[next++])
+    }))
+    const order = (p: string) => trackPaths.indexOf(p)
+    const typeRank = (t: number) => t === 3 ? -1 : t === 0 ? 99 : t
+    const embedded = [...groups.values()]
+      .map(g => ({ ...g, paths: g.paths.sort((a, b) => order(a) - order(b)) }))
+      .sort((a, b) => typeRank(a.pictureType) - typeRank(b.pictureType) || a.description.localeCompare(b.description) || b.count - a.count || order(a.paths[0]) - order(b.paths[0]))
+    unreadable.sort((a, b) => order(a.path) - order(b.path))
+    for (const u of unreadable) deps.log.warn('art', u.error, { path: u.path })
+
+    // The tracks' folders (usually one), each with its art subfolders
+    const dirs = [...new Set(trackPaths.map(p => path.dirname(p)))]
+    const base = dirs.length === 1 ? dirs[0] : commonFolder(dirs)
+    const folder = []
+    for (const dir of dirs) {
+      const album = albumOf(trackPaths.find(p => path.dirname(p) === dir)!)
+      const cover = await findFolderCover(dir, album)
+      const images = [
+        ...await listFolderImages(dir, album),
+        ...(await Promise.all((await listArtSubfolders(dir)).map(sub => listFolderImages(sub)))).flat(),
+      ]
+      for (const f of images) {
+        const stat = await fs.stat(f.filePath).catch(() => null)
+        if (!stat) continue
+        const dims = await readImageHeader(f.filePath, stat.size)
+        folder.push({
+          name: path.relative(base, f.filePath).split(path.sep).join('/'), filePath: f.filePath,
+          mimeType: dims?.mimeType ?? f.mimeType, size: stat.size, width: dims?.width ?? null, height: dims?.height ?? null,
+          isCover: cover?.filePath === f.filePath,
+          url: `/api/art/file?path=${encodeURIComponent(f.filePath)}`,
+        })
+      }
+    }
+    return { total: trackPaths.length, embedded, folder, folderImageCountsAsCover: config.folderImageCountsAsCover, unreadable }
   })
 
   // Embeds an image in tracks as one picture type, replacing pictures of that

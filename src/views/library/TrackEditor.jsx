@@ -9,6 +9,7 @@ import { changeSummary, relativePath, tagText } from './format.js'
 import { writeTags } from './libraryApi.js'
 import TagField, { AddTag, tagLabel } from './TagField.jsx'
 import AlbumArt from './AlbumArt.jsx'
+import ArtworkPanel from './ArtworkPanel.jsx'
 import MenuButton from './MenuButton.jsx'
 import DeleteDialog from './DeleteDialog.jsx'
 import { BackIcon, ChevronIcon } from './icons.jsx'
@@ -100,6 +101,7 @@ export default function TrackEditor({ artist, album, track, albumPaths, albumNod
       mandatory={tagSettings[key] === 'mandatory'} fmt={track.fmt} genreList={isId3} onChange={onChange} />
   )
   const relPath = relativePath(track.path, libraryPath)
+  const trackPathList = React.useMemo(() => [track.path], [track.path])
   const summary = message?.text ?? (dirty ? changeSummary(changed, tagLabel) : 'No unsaved changes')
   const loadingNote = !fileTags && !loadError && <p style={{ color: 'var(--ink-3)', fontSize: 13 }}>Loading tags…</p>
   const errorNote = loadError && (
@@ -139,6 +141,8 @@ export default function TrackEditor({ artist, album, track, albumPaths, albumNod
       )}
     </>
   )
+  // The track's own art; the phone layout pads the page already
+  const artwork = <ArtworkPanel trackPaths={trackPathList} tracks={[track]} version={revision} isMobile={isMobile} flush />
   const bar = (
     <div className="lib-bar">
       <span className="summary" role="status" style={{ color: message?.error ? 'var(--pink)' : undefined }}>{summary}</span>
@@ -178,6 +182,7 @@ export default function TrackEditor({ artist, album, track, albumPaths, albumNod
             <AddTag shown={[...primary, ...more]} onAdd={addKey} />
           </>)}
           {relPath && <div className="lib-field"><span className="label">File path</span><div className="lib-path">{relPath}</div></div>}
+          {artwork}
           <div style={{ display: 'flex', gap: 10 }}>
             <button className="btn" style={{ flex: 1 }} onClick={() => setDialog('refetch')}>Refetch</button>
             <button className="btn danger" style={{ flex: 1 }} onClick={() => setDialog('delete')}>Delete…</button>
@@ -212,6 +217,7 @@ export default function TrackEditor({ artist, album, track, albumPaths, albumNod
           <AddTag shown={[...primary, ...more]} onAdd={addKey} />
         </>)}
         {relPath && <div className="lib-field"><span className="label">File path</span><div className="lib-path">{relPath}</div></div>}
+        {artwork}
       </div>
       {bar}
       {dialogs}
