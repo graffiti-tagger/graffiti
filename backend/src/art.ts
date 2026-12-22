@@ -112,16 +112,35 @@ export function parseApicFrame(frame: Buffer, v22: boolean): ArtImage | null {
 
   const pictureType = frame[i++]
 
+  const descStart = i
+  let descEnd: number
   if (encoding === 1 || encoding === 2) {
     while (i + 1 < frame.length && !(frame[i] === 0 && frame[i + 1] === 0)) i += 2
+    descEnd = i
     i += 2
   } else {
     while (i < frame.length && frame[i] !== 0) i++
+    descEnd = i
     i++
   }
 
   if (i >= frame.length) return null
-  return { data: Buffer.from(frame.subarray(i)), mimeType, pictureType }
+  const description = id3Text(frame.subarray(descStart, descEnd), encoding)
+  return { data: Buffer.from(frame.subarray(i)), mimeType, pictureType, description }
+}
+
+/** ID3v2 text in one of its encodings: 0 Latin-1, 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8. */
+function id3Text(bytes: Buffer, encoding: number): string {
+  if (encoding === 3) return bytes.toString('utf8')
+  if (encoding === 1 || encoding === 2) {
+    let b = Buffer.from(bytes)
+    let bigEndian = encoding === 2
+    if (b.length >= 2 && b[0] === 0xfe && b[1] === 0xff) { bigEndian = true; b = b.subarray(2) }
+    else if (b.length >= 2 && b[0] === 0xff && b[1] === 0xfe) { bigEndian = false; b = b.subarray(2) }
+    if (b.length % 2) b = b.subarray(0, b.length - 1)
+    return (bigEndian ? Buffer.from(b).swap16() : b).toString('utf16le')
+  }
+  return bytes.toString('latin1')
 }
 
 export async function extractAllMp3Art(filePath: string): Promise<ArtImage[]> {
@@ -216,6 +235,23 @@ export function hasPictureOfType(types: number[], wanted: number, filePath: stri
   return types.some(t => front ? t === 3 || t === 0 : t === wanted)
 }
 
+/**
+ * Every picture embedded in a file, in file order, read once. [] for formats
+ * without art. Throws UnreadableArtError when the pictures can't be read
+ * (extractAllArt logs that and gives []).
+ */
+export async function readAllArt(filePath: string, bins: CliBinaries = {}): Promise<ArtImage[]> {
+  const ext = path.extname(filePath).toLowerCase()
+  try {
+    if (ext === '.flac') return (await readFlacPicturesOrThrow(filePath)).map(p => p.image)
+    if (ext === '.mp3') return await readMp3ArtOrThrow(filePath)
+    if (ext === '.ogg' || ext === '.m4a') return await new TagDrivers(bins).readPictures(filePath)
+    return []
+  } catch (err) {
+    throw new UnreadableArtError(filePath, err as Error)
+  }
+}
+
 /** Every picture embedded in a file, in file order. [] for formats without art. */
 export async function extractAllArt(filePath: string, bins: CliBinaries = {}): Promise<ArtImage[]> {
   const ext = path.extname(filePath).toLowerCase()
@@ -299,6 +335,29 @@ export async function listFolderImages(dirPath: string, albumName?: string | nul
         cover: folderCoverRank(e.name, albumName) !== null,
       }))
       .sort((a, b) => a.name.localeCompare(b.name))
+  } catch {
+    return []
+  }
+}
+
+// Subfolders that hold an album's other art (booklet scans and the like).
+// Their images are listed with the album's, but never count as its cover.
+// Names are compared without case.
+export const ART_SUBFOLDER_NAMES = ['scans', 'scan', 'artwork', 'art', 'covers', 'cover', 'images', 'booklet']
+
+/** A disc folder of a multi-disc album: cd, disc or disk and a number (CD1, Disc 2, disk_03). */
+export function isDiscFolderName(name: string): boolean {
+  return /^(cd|disc|disk)[\s._-]*\d+(?!\d)/i.test(name)
+}
+
+/** The art subfolders (ART_SUBFOLDER_NAMES) directly in a folder, by name. */
+export async function listArtSubfolders(dirPath: string): Promise<string[]> {
+  try {
+    const entries = await fs.readdir(dirPath, { withFileTypes: true })
+    return entries
+      .filter(e => e.isDirectory() && ART_SUBFOLDER_NAMES.includes(e.name.toLowerCase()))
+      .map(e => path.join(dirPath, e.name))
+      .sort((a, b) => a.localeCompare(b))
   } catch {
     return []
   }

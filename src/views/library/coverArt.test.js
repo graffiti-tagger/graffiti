@@ -62,6 +62,8 @@ test('missing art issues become art targets with their picture type', () => {
 test('an image is described by its pixel size, bytes and format', () => {
   assert.equal(describeImage({ width: 1200, height: 1190, size: 250_880, mimeType: 'image/jpeg' }), '1200×1190 · 245 KB · JPEG')
   assert.equal(describeImage({ size: 2_500_000, mimeType: 'image/png' }), '2.4 MB · PNG')
+  // Small images in bytes, not "0 KB"
+  assert.equal(describeImage({ width: 8, height: 8, size: 79, mimeType: 'image/png' }), '8×8 · 79 B · PNG')
 })
 
 test('accepting a match says what happened to the art', () => {

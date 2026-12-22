@@ -11,6 +11,7 @@ import { albumFormats, albumIssueChips, albumIssueText, plural, relativePath, to
 import { writeTags } from './libraryApi.js'
 import TagField, { AddTag, tagLabel } from './TagField.jsx'
 import AlbumArt from './AlbumArt.jsx'
+import ArtworkPanel from './ArtworkPanel.jsx'
 import ArtDialog from './ArtDialog.jsx'
 import { artTargets } from './coverArt.js'
 import { directFix, fixButtonLabel } from '../../components/healthFixes.js'
@@ -304,6 +305,8 @@ export default function AlbumView({ artist, album, followed, albumNode, tracks, 
     </section>
   )
 
+  const artworkSection = loaded && <ArtworkPanel trackPaths={paths} tracks={list} version={artVersion} isMobile={isMobile} />
+
   const status = !loaded && (
     <div style={{ padding: 32, color: tracksError ? 'var(--pink)' : 'var(--ink-3)', fontSize: 13 }} role={tracksError ? 'alert' : undefined}>
       {tracksError
@@ -363,6 +366,7 @@ export default function AlbumView({ artist, album, followed, albumNode, tracks, 
             {healthLink}
             {!editing && tracksSection}
             <div style={{ padding: '20px 16px', display: 'flex', flexDirection: 'column', gap: 14 }}>{tagsSection}</div>
+            {!editing && <div style={{ paddingBottom: 24 }}>{artworkSection}</div>}
           </>)}
         </div>
         {dialogs}
@@ -389,9 +393,12 @@ export default function AlbumView({ artist, album, followed, albumNode, tracks, 
       </section>
       {status}
       {loaded && (
-        <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: 28, padding: '24px 32px', overflow: 'auto', alignItems: 'flex-start' }}>
-          {tracksSection}
-          {tagsSection}
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 24, padding: '24px 32px', overflow: 'auto' }}>
+          <div style={{ display: 'flex', gap: 28, alignItems: 'flex-start' }}>
+            {tracksSection}
+            {tagsSection}
+          </div>
+          {artworkSection}
         </div>
       )}
       {dialogs}

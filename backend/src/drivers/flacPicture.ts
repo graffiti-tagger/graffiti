@@ -10,22 +10,9 @@ export function normaliseMime(raw: string): string {
   return lower || 'image/jpeg'
 }
 
-/** The picture in a PICTURE block, or null when the block is cut short. */
+/** The picture in a PICTURE block, with its description; null when the block is cut short. */
 export function parseFlacPicture(body: Buffer): PictureImage | null {
-  try {
-    let i = 0
-    const pictureType = body.readUInt32BE(i); i += 4
-    const mimeLen = body.readUInt32BE(i); i += 4
-    const mimeType = normaliseMime(body.toString('ascii', i, i + mimeLen)); i += mimeLen
-    const descLen = body.readUInt32BE(i); i += 4
-    i += descLen
-    i += 16 // width, height, depth, colorCount
-    const dataLen = body.readUInt32BE(i); i += 4
-    if (i + dataLen > body.length) return null
-    return { data: Buffer.from(body.subarray(i, i + dataLen)), mimeType, pictureType }
-  } catch {
-    return null
-  }
+  return parseFlacPictureFull(body)
 }
 
 /** A PICTURE block, with the image's description (UTF-8) if it has one; width, height and depth 0 (unknown), as the format allows. */

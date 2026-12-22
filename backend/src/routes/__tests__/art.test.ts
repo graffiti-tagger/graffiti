@@ -600,3 +600,130 @@ test('POST /api/art/embed logs where the image came from', async t => {
   assert.deepEqual((logged.find(l => l.message.startsWith('Cover art embedded'))?.details as { source?: unknown })?.source, source)
   assert.match(badRequest(await app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: [track], data: 'eA==', mimeType: 'image/png', source: { kind: 'ftp' } } })), /source/)
 })
+
+// --- The Artwork panel: every image an album has ------------------------------
+
+test('POST /api/art/inventory: embedded pictures grouped by type, description and image; folder and Scans images; unreadable tracks', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const { mkdir } = await import('node:fs/promises')
+  const dir = join(env.library, 'Inventory', 'Album')
+  const tracks = [
+    await flacFile(join(dir, '01.flac'), { album: 'Album' }),
+    await flacFile(join(dir, '02.flac'), { album: 'Album' }),
+    await flacFile(join(dir, '03.flac'), { album: 'Album' }),
+  ]
+  const red = await colour('red', 'red')
+  const blueFile = join(env.dir, 'blue-16x8.png')
+  await execFileP(BINS.ffmpeg, ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=blue:s=16x8', '-frames:v', '1', blueFile])
+  const blue = await readFile(blueFile)
+  const redFile = join(env.dir, 'red.png')
+  for (const p of tracks) await addEmbeddedArt(p, red, 'image/png', 3, BINS)
+  // A back cover described "Inlay" in two tracks, without a description in the third
+  for (const p of tracks.slice(0, 2)) await execFileP(BINS.metaflac, [`--import-picture-from=4|image/png|Inlay||${blueFile}`, p])
+  await execFileP(BINS.metaflac, [`--import-picture-from=4|image/png|||${blueFile}`, tracks[2]])
+  // The front cover's image again, as "Other" described scan2, in one track
+  await execFileP(BINS.metaflac, [`--import-picture-from=0|image/png|scan2||${redFile}`, tracks[0]])
+  const bad = join(dir, '04.ogg')
+  await writeFile(bad, 'not an ogg file')
+
+  await writeFile(join(dir, 'cover.png'), red)
+  await execFileP(BINS.ffmpeg, ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=green:s=24x12', '-frames:v', '1', join(dir, 'back.jpg')])
+  await writeFile(join(dir, 'notes.txt'), 'not an image')
+  await mkdir(join(dir, 'Scans'))
+  await writeFile(join(dir, 'Scans', 'booklet 1.png'), blue)
+
+  const app = await routeApp(artRoutes)
+  const before = await Promise.all(tracks.map(p => readFile(p)))
+  const res = await app.inject({ method: 'POST', url: '/api/art/inventory', payload: { trackPaths: [...tracks, bad] } })
+  assert.equal(res.statusCode, 200)
+  const body = res.json()
+  assert.equal(body.total, 4)
+
+  type Entry = { pictureType: number; pictureTypeLabel: string; description: string; paths: string[]; count: number; width: number; height: number; size: number; mimeType: string; url: string }
+  const rows = body.embedded.map((e: Entry) => [e.pictureTypeLabel, e.description, e.paths, e.count, `${e.width}x${e.height}`])
+  assert.deepEqual(rows, [
+    ['Front cover', '', tracks, 3, '8x8'],
+    ['Back cover', '', [tracks[2]], 1, '16x8'],
+    ['Back cover', 'Inlay', tracks.slice(0, 2), 2, '16x8'],
+    ['Other', 'scan2', [tracks[0]], 1, '8x8'],
+  ])
+  const front: Entry = body.embedded[0]
+  assert.equal(front.pictureType, 3)
+  assert.equal(front.mimeType, 'image/png')
+  assert.equal(front.size, red.length)
+  // Each URL serves that picture
+  const inlay: Entry = body.embedded[2]
+  assert.deepEqual((await app.inject({ url: inlay.url })).rawPayload, blue)
+  assert.deepEqual((await app.inject({ url: body.embedded[3].url })).rawPayload, red)
+
+  assert.equal(body.unreadable.length, 1)
+  assert.equal(body.unreadable[0].path, bad)
+  assert.match(body.unreadable[0].error, /Could not read the pictures in 04\.ogg/)
+
+  type FolderEntry = { name: string; filePath: string; mimeType: string; width: number; height: number; size: number; isCover: boolean; url: string }
+  assert.deepEqual(body.folder.map((f: FolderEntry) => [f.name, f.mimeType, `${f.width}x${f.height}`, f.isCover]), [
+    ['back.jpg', 'image/jpeg', '24x12', false],
+    ['cover.png', 'image/png', '8x8', true],
+    ['Scans/booklet 1.png', 'image/png', '16x8', false],
+  ])
+  const booklet: FolderEntry = body.folder[2]
+  assert.equal(booklet.filePath, join(dir, 'Scans', 'booklet 1.png'))
+  assert.equal(booklet.size, blue.length)
+  assert.deepEqual((await app.inject({ url: booklet.url })).rawPayload, blue)
+  assert.equal(body.folderImageCountsAsCover, false)
+
+  // Read only: no file changed
+  assert.deepEqual(await Promise.all(tracks.map(p => readFile(p))), before)
+})
+
+test('POST /api/art/inventory: one track; the setting that counts folder covers; paths outside the library refused', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const dir = join(env.library, 'Inventory', 'Single')
+  const track = await flacFile(join(dir, '01.flac'), { album: 'Single' })
+  await writeFile(join(dir, 'Single.png'), png)
+  await writeConfig({ ...(await readConfig()), folderImageCountsAsCover: true })
+  try {
+    const app = await routeApp(artRoutes)
+    const body = (await app.inject({ method: 'POST', url: '/api/art/inventory', payload: { trackPaths: [track] } })).json()
+    assert.deepEqual(body.embedded, [])
+    assert.equal(body.total, 1)
+    // An image named after the album is the folder cover
+    assert.deepEqual(body.folder.map((f: { name: string; isCover: boolean }) => [f.name, f.isCover]), [['Single.png', true]])
+    assert.equal(body.folderImageCountsAsCover, true)
+    assert.match(badRequest(await app.inject({ method: 'POST', url: '/api/art/inventory', payload: { trackPaths: [] } })), /trackPaths must NOT have fewer than 1 items/)
+    assert.equal((await app.inject({ method: 'POST', url: '/api/art/inventory', payload: { trackPaths: ['/etc/passwd'] } })).statusCode, 403)
+  } finally {
+    await writeConfig({ ...(await readConfig()), folderImageCountsAsCover: false })
+  }
+})
+
+test('POST /api/art/inventory: tracks in disc subfolders also list the parent folder and its art subfolders', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const { mkdir } = await import('node:fs/promises')
+  const album = join(env.library, 'Inventory', 'Two Discs')
+  const tracks = [
+    await flacFile(join(album, 'CD1', '01.flac'), { album: 'Two Discs' }),
+    await flacFile(join(album, 'Disc 2', '01.flac'), { album: 'Two Discs' }),
+  ]
+  await writeFile(join(album, 'cover.png'), png)
+  await mkdir(join(album, 'scans'))
+  await writeFile(join(album, 'scans', 'back.png'), png)
+  await writeFile(join(album, 'CD1', 'disc.png'), png)
+  const app = await routeApp(artRoutes)
+  const body = (await app.inject({ method: 'POST', url: '/api/art/inventory', payload: { trackPaths: tracks } })).json()
+  assert.deepEqual(body.folder.map((f: { name: string; isCover: boolean }) => [f.name, f.isCover]), [
+    ['cover.png', true],
+    ['scans/back.png', false],
+    ['CD1/disc.png', false],
+  ])
+
+  // Not every folder is a disc folder: the parent is not listed
+  const other = join(env.library, 'Inventory', 'Mixed Folders')
+  const mixed = [
+    await flacFile(join(other, 'CD1', '01.flac'), { album: 'Mixed Folders' }),
+    await flacFile(join(other, 'Bonus', '01.flac'), { album: 'Mixed Folders' }),
+  ]
+  await writeFile(join(other, 'cover.png'), png)
+  const none = (await app.inject({ method: 'POST', url: '/api/art/inventory', payload: { trackPaths: mixed } })).json()
+  assert.deepEqual(none.folder, [])
+})
