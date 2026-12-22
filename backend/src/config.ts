@@ -47,6 +47,8 @@ export interface Config {
   folderArtFileName: string
   /** The cover art step's "also save as a folder image" box starts ticked. */
   saveArtToFolder: boolean
+  /** The art dialog searches every enabled online source when it opens; off: only when asked. */
+  searchArtOnOpen: boolean
   /** Accepting a reviewed match adds the release's front cover to tracks without one. */
   fetchArtOnAccept: boolean
   /** The Cover Art Archive size downloaded for embedding: 'original' or the longest side in pixels. */
@@ -140,6 +142,7 @@ const DEFAULTS: Config = {
   folderImageCountsAsCover: false,
   folderArtFileName: 'cover.jpg',
   saveArtToFolder: false,
+  searchArtOnOpen: true,
   fetchArtOnAccept: true,
   coverArtSize: '1200',
   itunesArt: false,

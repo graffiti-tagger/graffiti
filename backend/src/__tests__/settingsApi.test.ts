@@ -113,6 +113,8 @@ test('PUT checks the cover art options', () => {
   assert.throws(() => settingsFromUpdate({ coverArtSize: '9000' }, stored()), /coverArtSize/)
   assert.throws(() => settingsFromUpdate({ fetchArtOnAccept: 1 }, stored()), /fetchArtOnAccept/)
   assert.throws(() => settingsFromUpdate({ saveArtToFolder: 'no' }, stored()), /saveArtToFolder/)
+  assert.equal(settingsFromUpdate({ searchArtOnOpen: false }, stored()).searchArtOnOpen, false)
+  assert.throws(() => settingsFromUpdate({ searchArtOnOpen: 'no' }, stored()), /searchArtOnOpen/)
 })
 
 test('PUT checks the iTunes art source options', () => {

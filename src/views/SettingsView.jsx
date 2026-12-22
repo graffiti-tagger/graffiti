@@ -846,6 +846,9 @@ const SettingsView = ({ onAddMusic }) => {
                 <SettingRow label="Also save art as a folder image" hint="Whether the art dialog's &quot;Also save as a folder image&quot; box starts ticked for Cover Art Archive images and uploads.">
                   <Toggle on={config.saveArtToFolder === true} onChange={set("saveArtToFolder")} />
                 </SettingRow>
+                <SettingRow label="Search online for cover art when the dialog opens" hint="When on, opening the art dialog searches every online source at once: the Cover Art Archive (by release ID, or by artist and album when the tracks have none) and Apple iTunes when it is on. Off: nothing is fetched until you tap Search online. Automatic art (accepting a match, Process, Refetch) uses exact matches only either way.">
+                  <Toggle on={config.searchArtOnOpen !== false} onChange={set("searchArtOnOpen")} />
+                </SettingRow>
                 <SettingRow label="Add cover art when a match is accepted" hint="After you accept a release in a review (Process, Fix, Refetch), its front cover from the Cover Art Archive goes into the tracks that have none (with Apple iTunes on, also Apple's album with the same barcode; never one found by name). Matches accepted without review always get it.">
                   <Toggle on={config.fetchArtOnAccept !== false} onChange={set("fetchArtOnAccept")} />
                 </SettingRow>
