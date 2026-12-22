@@ -71,6 +71,7 @@ describe('mapReleaseDetail (release/7eaa369b…, Joe Strummer 001 on CD)', () =>
     assert.equal(rel.releaseGroupId, '043d7cc9-52a5-429e-998e-91254cc5e234')
     assert.equal(rel.labelName, 'Ignition Records')
     assert.equal(rel.labelCatalogNo, 'IGNCD53')
+    assert.equal(rel.barcode, '5052946153024')
     assert.equal(rel.discCount, 2)
     assert.equal(rel.totalTracks, 32)
   })

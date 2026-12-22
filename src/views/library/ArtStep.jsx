@@ -9,16 +9,23 @@ import {
   planArtApply, archiveSections, sortCandidates, describeImage, releaseIdStatus, releaseFixReason,
   embedEach, applySummary, searchedReleaseLabel, releaseIdTags, artActions,
 } from './coverArt.js'
+import { gatherCandidates, pickBest, artWarnings, candidateDetail, candidateSource } from './artCandidates.js'
 
 // The cover art step, shared by the art dialog and the Fix dialog: which
 // tracks lack art, and the images that can fill it: the art other tracks of
 // the album carry, the folder's images, the Cover Art Archive (the release,
-// its release group, or releases found by artist and album) and an upload.
+// its release group, or releases found by artist and album), Apple iTunes
+// when it is on in Settings, and an upload. The best match from the online
+// sources is pre-selected; "Show more options" lists every candidate.
 // An image goes into the tracks without art; using it on every track
 // replaces other tracks' art only after the per-file review. Embedding goes
 // one file at a time behind a progress overlay that can stop between files.
 
 const FRONT = { key: 'cover_art', label: 'Front cover', pictureType: 3 }
+/** Sources whose image is not in the album yet, so it can also be saved as a folder image. */
+const NEW_IMAGE = new Set(['archive', 'search', 'itunes', 'upload'])
+/** Sizes the online sources are asked for (the archive and iTunes). */
+const SIZED = new Set(['archive', 'search', 'itunes'])
 const fileName = p => p.split('/').pop()
 const first = v => (Array.isArray(v) ? v[0] : v) || ''
 
@@ -128,6 +135,9 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
   const panelRef = React.useRef(null)
   const reviewRef = React.useRef(null)
   const autoSearched = React.useRef(false)
+  const [itunes, setItunes] = React.useState(null) // { loading, error, enabled, albums }
+  const [showMore, setShowMore] = React.useState(false)
+  const userPicked = React.useRef(false) // the user chose (or dismissed) an image: no more pre-selecting
 
   const pictureType = target.pictureType
   const folder = trackPaths[0] ? trackPaths[0].slice(0, trackPaths[0].lastIndexOf('/')) : null
@@ -165,6 +175,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
         status: releaseIdStatus(all),
         trackReleaseIds: all.map(t => first(t.musicbrainz_releaseid)),
         artist: first(named.albumartist) || first(named.artist),
+        barcode: first(all.find(t => first(t.barcode))?.barcode).replace(/\D/g, ''),
         album: first(named.album) || albumName || '',
         year: (first(named.date) || first(named.originaldate) || first(named.year)).slice(0, 4),
       })
@@ -197,7 +208,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
     sendJSON('/api/art/search', 'POST', {
       artist: idInfo.artist, album: idInfo.album, trackCount: trackPaths.length, ...(idInfo.year ? { year: idInfo.year } : {}),
     })
-      .then(r => setSearch({ releases: r.releases, searched: r.searched }))
+      .then(r => setSearch({ releases: r.releases, searched: r.searched, retriedAs: r.retriedAs }))
       .catch(e => setSearch({ error: errorMessage(e) }))
   }, [idInfo, trackPaths.length])
 
@@ -207,6 +218,21 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
     autoSearched.current = true
     runSearch()
   }, [fixReason, runSearch])
+
+  // Apple iTunes, when it is on in Settings: the album with the release's barcode, and albums by artist and album
+  const loadItunes = React.useCallback(() => {
+    if (!settings?.itunesArt || !idInfo || (!idInfo.artist && !idInfo.album && !idInfo.barcode && !ids?.releaseId)) return
+    setItunes({ loading: true })
+    sendJSON('/api/art/itunes', 'POST', {
+      artist: idInfo.artist, album: idInfo.album, trackCount: trackPaths.length,
+      ...(idInfo.year ? { year: idInfo.year } : {}),
+      ...(/^\d{8,14}$/.test(idInfo.barcode) ? { barcode: idInfo.barcode } : {}),
+      ...(ids?.releaseId ? { releaseId: ids.releaseId } : {}),
+    })
+      .then(r => setItunes(r))
+      .catch(e => setItunes({ error: errorMessage(e) }))
+  }, [settings, idInfo, ids, trackPaths.length])
+  React.useEffect(() => { loadItunes() }, [loadItunes])
 
   // The chosen image, loaded (again when the archive size changes)
   React.useEffect(() => {
@@ -227,7 +253,10 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
   useReveal(panelRef, chosen)
   useReveal(reviewRef, review ? 'open' : null)
 
-  const choose = c => { setChosen(c); setReview(null); setSetIds(false); if (c) setDone(null) }
+  const choose = (c, auto = false) => {
+    if (!auto) userPicked.current = true
+    setChosen(c); setReview(null); setSetIds(false); if (c && !auto) setDone(null)
+  }
 
   const changed = () => { onChanged?.(); return loadAlbum() }
 
@@ -280,9 +309,12 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
       const dataUrl = await toDataUrl(preview.blob)
       const reviewed = new Set(replace)
       const result = await runEach(`Embedding the ${target.label.toLowerCase()}`, [...add, ...replace], p =>
-        sendJSON('/api/art/embed', 'POST', { trackPaths: [p], data: dataUrl, mimeType: preview.mimeType, pictureType, onlyMissing: !reviewed.has(p) }))
+        sendJSON('/api/art/embed', 'POST', {
+          trackPaths: [p], data: dataUrl, mimeType: preview.mimeType, pictureType, onlyMissing: !reviewed.has(p),
+          ...(chosen.provenance ? { source: chosen.provenance } : {}),
+        }))
       let saved = null
-      if (!result.stopped && saveToFolder && (chosen.source === 'archive' || chosen.source === 'search' || chosen.source === 'upload')) {
+      if (!result.stopped && saveToFolder && NEW_IMAGE.has(chosen.source)) {
         saved = await saveFolderImage(dataUrl, preview.mimeType)
       }
       let idsNote = ''
@@ -361,7 +393,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    choose({ source: 'upload', label: file.name, load: async () => file })
+    choose({ source: 'upload', label: file.name, load: async () => file, provenance: { kind: 'upload' } })
   }
 
   const sections = archiveSections(archive, ids).filter(s => s.kind !== 'no-ids' && s.kind !== 'release-missing')
@@ -378,19 +410,52 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
 
   const useOnAll = () => setReview({ plan, ticked: new Set(plan.replace) })
 
+  const archiveChoice = (releaseId, img, extra = {}) => ({
+    source: 'archive', key: `${releaseId}/${img.imageId}`, label: `Cover Art Archive: ${img.types.join(', ') || 'image'}`,
+    load: size => fetchBlob(`/api/art/caa?release=${releaseId}&image=${img.imageId}&size=${size ?? '1200'}`),
+    provenance: { kind: 'caa', url: `https://coverartarchive.org/release/${releaseId}/${img.imageId}` },
+    ...extra,
+  })
+  const itunesChoice = a => ({
+    source: 'itunes', key: `itunes/${a.collectionId}`, label: `Apple iTunes: ${a.title}`,
+    load: size => fetchBlob(`/api/art/itunes/image?url=${encodeURIComponent(a.artworkUrl100)}&size=${size ?? '1200'}`),
+    provenance: { kind: 'itunes', url: a.artworkUrl100 },
+  })
+  const choiceFor = c => c.source === 'itunes' ? itunesChoice(c.album)
+    : archiveChoice(c.releaseId, c.img, c.match === 'keyword' ? { source: 'search', release: c.release } : {})
+
   const archiveCard = (releaseId, img, sublabel, extra = {}) => (
     <ArtCard key={`${releaseId}-${img.imageId}`} url={img.thumbUrl}
       label={img.types.join(', ') || 'Untyped'} sublabel={img.comment || sublabel}
       selected={chosen?.key === `${releaseId}/${img.imageId}`}
-      onSelect={() => choose({
-        source: 'archive', key: `${releaseId}/${img.imageId}`, label: `Cover Art Archive: ${img.types.join(', ') || 'image'}`,
-        load: size => fetchBlob(`/api/art/caa?release=${releaseId}&image=${img.imageId}&size=${size ?? '1200'}`),
-        ...extra,
-      })} />
+      onSelect={() => choose(archiveChoice(releaseId, img, extra))} />
   )
 
+  // Every online candidate, and the one to pre-select
+  const candidates = gatherCandidates({ archive, ids, search, itunes, pictureType })
+  const best = pickBest(candidates, pictureType)
+  const stillLooking = archiveLoading || search?.loading || itunes?.loading
+  const expanded = showMore || !best
+  const openMore = () => {
+    setShowMore(true)
+    // Other editions: the release group's art and releases found by artist and album
+    if (archive?.release && !archive.releaseGroup && ids?.releaseGroupId) loadArchive(true)
+    if (!search && idInfo && (idInfo.artist || idInfo.album)) runSearch()
+  }
+
+  // Each art type (front, back…) gets its own pre-selection
+  React.useEffect(() => { userPicked.current = false }, [target.key])
+  // Pre-select the best match while the user hasn't chosen: again if a better one turns up
+  const bestKey = best?.key ?? null
+  const wantsArt = missing.length > 0
+  React.useEffect(() => {
+    if (!best || userPicked.current || !wantsArt || chosen?.key === best.key) return
+    choose(choiceFor(best), true)
+  }, [bestKey, wantsArt]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // The chosen image's panel, shown right under the group it was picked from
-  const panelFor = (...sources) => chosen && sources.includes(chosen.source) && (
+  const chosenIsBest = !!(chosen && best && chosen.key === best.key)
+  const panelFor = (...sources) => chosen && (sources.includes('best') ? chosenIsBest : sources.includes(chosen.source) && !chosenIsBest) && (
     <div ref={panelRef} tabIndex={-1} role="region" aria-label={`Use ${chosen.label}`}
       style={{ marginTop: 10, padding: 12, border: '1.5px solid var(--cyan)', background: 'var(--bg-1)', display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start', outline: 'none', scrollMargin: 12 }}>
       <div style={{ width: 96, height: 96, background: 'var(--bg-2)', flex: '0 0 auto' }}>
@@ -399,10 +464,13 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
       <div style={{ flex: '1 1 240px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ fontSize: 13, fontWeight: 600, overflowWrap: 'anywhere' }}>{chosen.label}</div>
         {chosen.release && <div style={{ fontSize: 12, color: 'var(--yellow)' }}>{searchedReleaseLabel(chosen.release)}</div>}
-        <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+        <div style={{ fontSize: 12, color: 'var(--ink-3)' }} data-testid="art-preview-size">
           {preview ? `${describeImage(preview)} · embeds as ${target.label}` : error ? '' : 'Loading…'}
         </div>
-        {(chosen.source === 'archive' || chosen.source === 'search') && (
+        {preview && artWarnings(preview, settings?.coverArtSize).map(w => (
+          <div key={w} role="note" style={{ fontSize: 12, color: 'var(--yellow)' }}>⚠ {w}</div>
+        ))}
+        {SIZED.has(chosen.source) && (
           <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
             Size
             <select className="field" value={archiveSize ?? '1200'} onChange={e => setArchiveSize(e.target.value)}>
@@ -412,7 +480,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
             </select>
           </label>
         )}
-        {(chosen.source === 'archive' || chosen.source === 'search' || chosen.source === 'upload') && (
+        {NEW_IMAGE.has(chosen.source) && (
           <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
             <input type="checkbox" checked={saveToFolder} onChange={e => setSaveToFolder(e.target.checked)} />
             Also save as a folder image ({folderName.replace(/\.[^.]+$/, '')}.{(preview?.mimeType ?? 'image/jpeg').split('/')[1].replace('jpeg', 'jpg')})
@@ -439,7 +507,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
               Use on every track…
             </button>
           )}
-          {(chosen.source === 'archive' || chosen.source === 'search' || chosen.source === 'upload') && (
+          {NEW_IMAGE.has(chosen.source) && (
             <button className="btn ghost" disabled={!preview || !!busy} onClick={addFolderImage}>Save as folder image only</button>
           )}
           <button className="btn ghost" onClick={() => choose(null)} disabled={!!busy}>Cancel</button>
@@ -548,6 +616,38 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
           )}
         </Section>
 
+        <Section title="Best match">
+          {best ? (
+            <div data-testid="art-best" style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+              <ArtCard url={best.thumbUrl} size={200}
+                label={best.source === 'itunes' ? 'Front cover' : best.img.types.join(', ') || 'Untyped'}
+                selected={chosenIsBest}
+                onSelect={() => choose(choiceFor(best))} />
+              <div style={{ flex: '1 1 220px', minWidth: 0, fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ fontWeight: 600, color: best.exact ? 'var(--green)' : 'var(--yellow)' }}>{candidateSource(best)}</div>
+                <div style={{ color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>{candidateDetail(best)}</div>
+                {!best.exact && <div style={{ color: 'var(--ink-3)' }}>Not an exact match: check it is your edition before using it.</div>}
+              </div>
+            </div>
+          ) : stillLooking ? (
+            <div role="status" style={{ fontSize: 12, color: 'var(--ink-3)' }}>Looking for art online…</div>
+          ) : (
+            <Empty>No online art found yet. Use the options below.</Empty>
+          )}
+          {panelFor('best')}
+          {!expanded && releaseFix}
+          {best && (
+            <button className="btn ghost sm" style={{ marginTop: 8 }} aria-expanded={showMore}
+              onClick={() => {
+                if (!showMore) return openMore()
+                setShowMore(false)
+                if (chosen && !chosenIsBest && SIZED.has(chosen.source)) choose(null)
+              }}>
+              {showMore ? 'Show fewer options' : `Show more options (${candidates.length} online)`}
+            </button>
+          )}
+        </Section>
+
         <Section title="On the album's tracks" hint={album.images.length ? 'Choose one to copy it to the tracks without art, or to use it on every track.' : null}>
           {album.images.length === 0
             ? <Empty>No track has a {target.label.toLowerCase()} yet.</Empty>
@@ -555,7 +655,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
                 {album.images.map(img => (
                   <ArtCard key={img.key} url={img.url} label={`On ${img.paths.length} track${img.paths.length === 1 ? '' : 's'}`}
                     sublabel={describeImage(img)} selected={chosen?.key === img.key}
-                    onSelect={() => choose({ source: 'track', key: img.key, label: `The image on ${fileName(img.paths[0])}`, load: () => fetchBlob(img.url) })} />
+                    onSelect={() => choose({ source: 'track', key: img.key, label: `The image on ${fileName(img.paths[0])}`, load: () => fetchBlob(img.url), provenance: { kind: 'track', url: img.paths[0] } })} />
                 ))}
               </div>}
           {panelFor('track')}
@@ -574,7 +674,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
                   <ArtCard key={item.filePath} url={item.url} label={item.name}
                     sublabel={item.cover ? 'Cover image' : item.mimeType.split('/')[1]?.toUpperCase()}
                     selected={chosen?.key === item.filePath}
-                    onSelect={() => choose({ source: 'folder', key: item.filePath, label: item.name, load: () => fetchBlob(item.url) })}
+                    onSelect={() => choose({ source: 'folder', key: item.filePath, label: item.name, load: () => fetchBlob(item.url), provenance: { kind: 'file', url: item.filePath } })}
                     actions={[
                       { label: busy === `rep-${item.filePath}` ? 'Replacing…' : 'Replace…', onClick: () => { replacing.current = item; replaceRef.current?.click() }, disabled: !!busy },
                       { label: busy === `del-${item.filePath}` ? 'Deleting…' : 'Delete', color: 'var(--pink)', onClick: () => deleteFolderImage(item), disabled: !!busy },
@@ -585,6 +685,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
           <input ref={replaceRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; replaceFolderImage(f) }} />
         </Section>
 
+        {expanded && (<>
         <Section title="Cover Art Archive">
           {idInfo === null && <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Reading the release IDs…</div>}
           {releaseFix}
@@ -622,6 +723,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
             {search?.releases && (
               <div>
                 <div className="label" style={{ margin: '4px 0' }}>Found by artist and album</div>
+                {search.retriedAs && <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 6 }}>Nothing found with the edition words, so searched again for “{search.retriedAs}”.</div>}
                 {search.releases.length === 0 && (
                   <Empty>No release found for “{[idInfo?.artist, idInfo?.album].filter(Boolean).join(' – ')}” has art on the Cover Art Archive ({search.searched} searched).</Empty>
                 )}
@@ -638,6 +740,31 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
             )}
           </div>
         </Section>
+
+        {settings?.itunesArt && (
+          <Section title="Apple iTunes" hint={itunes?.country ? `The ${itunes.country} store. Found by barcode is the release itself; found by artist and album needs checking.` : null}>
+            {itunes?.loading && <div role="status" style={{ fontSize: 12, color: 'var(--ink-3)' }}>Searching Apple iTunes…</div>}
+            {itunes?.error && (
+              <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>
+                Apple iTunes search failed: {itunes.error} <button className="btn sm" onClick={loadItunes}>Retry</button>
+              </div>
+            )}
+            {itunes?.albums && pictureType !== 3 && <Empty>Apple iTunes only has front covers.</Empty>}
+            {itunes?.albums && pictureType === 3 && (itunes.albums.length === 0
+              ? <Empty>Nothing found on Apple iTunes for “{[idInfo?.artist, idInfo?.album].filter(Boolean).join(' – ')}”.</Empty>
+              : <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  {itunes.albums.map(a => (
+                    <ArtCard key={a.collectionId} url={a.thumbUrl}
+                      label={a.exact ? 'Matched by barcode' : a.title}
+                      sublabel={candidateDetail({ source: 'itunes', album: a })}
+                      selected={chosen?.key === `itunes/${a.collectionId}`}
+                      onSelect={() => choose(itunesChoice(a))} />
+                  ))}
+                </div>)}
+            {panelFor('itunes')}
+          </Section>
+        )}
+        </>)}
 
         <Section title="Your own image">
           <input ref={uploadRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onUpload} />

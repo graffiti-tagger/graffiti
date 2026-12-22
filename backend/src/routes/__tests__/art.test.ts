@@ -422,3 +422,181 @@ test('POST /api/art/search: a MusicBrainz failure is a 502', async () => {
   const res = await app.inject({ method: 'POST', url: '/api/art/search', payload: { artist: 'A', album: 'B' } })
   assert.equal(res.statusCode, 502)
 })
+
+// --- Edition words, and Apple iTunes as an art source -------------------------
+
+const mbStub = (searchReleases: (artist: string, album: string) => Promise<unknown[]>, getRelease: (id: string) => Promise<unknown> = async () => { throw new Error('unused') }) => ({
+  searchReleases, getRecording: async () => { throw new Error('unused') }, getRelease,
+}) as unknown as import('../musicbrainz.js').MusicBrainzRouteDeps['musicbrainz']
+
+test('POST /api/art/search: nothing found, so it searches again without the edition words', async () => {
+  const searched: string[] = []
+  const rel = { id: RID, title: 'The Singles', artist: 'The Clash', date: '2006', country: 'GB', format: 'CD', totalTracks: 19, status: 'Official', score: 100, disambiguation: null, releaseGroupId: GID }
+  const app = await routeApp(artRoutes, {
+    musicbrainz: mbStub(async (artist, album) => { searched.push(`${artist}/${album}`); return album === 'The Singles' ? [rel] : [] }),
+    listCoverArt: async (_kind, id) => ({ releaseId: id, images: [{ imageId: '5', types: ['Front'], front: true, comment: '', pictureType: 3 }] }),
+  })
+  const body = (await app.inject({ method: 'POST', url: '/api/art/search', payload: { artist: 'The Clash', album: 'The Singles (Boxset)' } })).json()
+  assert.deepEqual(searched, ['The Clash/The Singles (Boxset)', 'The Clash/The Singles'])
+  assert.equal(body.retriedAs, 'The Singles')
+  assert.deepEqual(body.releases.map((r: { id: string }) => r.id), [RID])
+})
+
+test('POST /api/art/search: no second search when the first finds art, or the title has no edition words', async () => {
+  const searched: string[] = []
+  const rel = { id: RID, title: 'Abbey Road', artist: 'The Beatles', date: '2009', country: 'GB', format: 'CD', totalTracks: 17, status: 'Official', score: 100, disambiguation: null, releaseGroupId: GID }
+  const app = await routeApp(artRoutes, {
+    musicbrainz: mbStub(async (artist, album) => { searched.push(album); return album.startsWith('Abbey') ? [rel] : [] }),
+    listCoverArt: async (_kind, id) => ({ releaseId: id, images: [{ imageId: '5', types: ['Front'], front: true, comment: '', pictureType: 3 }] }),
+  })
+  const found = (await app.inject({ method: 'POST', url: '/api/art/search', payload: { artist: 'The Beatles', album: 'Abbey Road (Remastered 2009)' } })).json()
+  assert.equal(found.retriedAs, undefined)
+  assert.equal(found.releases.length, 1)
+  await app.inject({ method: 'POST', url: '/api/art/search', payload: { artist: 'X', album: 'Plain' } })
+  assert.deepEqual(searched, ['Abbey Road (Remastered 2009)', 'Plain'])
+})
+
+const ART100 = 'https://is1-ssl.mzstatic.com/image/thumb/Music/aa/100x100bb.jpg'
+const itAlbum = (collectionId: number, match: 'upc' | 'keyword', over: Record<string, unknown> = {}) => ({
+  collectionId, title: 'Album', artist: 'Artist', year: '2002', trackCount: 3, country: 'USA', artworkUrl100: ART100.replace('aa', `a${collectionId}`), viewUrl: null, match, ...over,
+})
+
+/** A fake iTunes client that records what was asked. */
+function fakeITunes(opts: { upc?: ReturnType<typeof itAlbum> | null; keyword?: ReturnType<typeof itAlbum>[]; image?: Buffer } = {}) {
+  const calls: string[] = []
+  return {
+    calls,
+    itunes: {
+      lookupUpc: async (upc: string, country: string) => { calls.push(`upc:${upc}:${country}`); return opts.upc ?? null },
+      search: async (artist: string, album: string, country: string) => { calls.push(`search:${artist}/${album}:${country}`); return opts.keyword ?? [] },
+      fetchArtwork: async (url: string, size: string) => {
+        calls.push(`art:${size}`)
+        return opts.image ? { data: opts.image, mimeType: 'image/png', size: size === 'thumb' ? 100 : 3000, url } : null
+      },
+    },
+  }
+}
+
+async function withITunes<T>(on: boolean, fn: () => Promise<T>, country = 'US'): Promise<T> {
+  const before = await readConfig()
+  await writeConfig({ ...before, itunesArt: on, itunesCountry: country })
+  try { return await fn() } finally { await writeConfig({ ...(await readConfig()), itunesArt: false, itunesCountry: 'US' }) }
+}
+
+test('POST /api/art/itunes: off by default, and Apple is not asked', async () => {
+  const fake = fakeITunes({ keyword: [itAlbum(1, 'keyword')] })
+  const app = await routeApp(artRoutes, { itunes: fake.itunes })
+  const res = await app.inject({ method: 'POST', url: '/api/art/itunes', payload: { artist: 'Artist', album: 'Album', barcode: '0602527290444' } })
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(res.json(), { enabled: false, albums: [] })
+  assert.deepEqual(fake.calls, [])
+  // The image proxy is off too
+  assert.equal((await app.inject({ url: `/api/art/itunes/image?url=${encodeURIComponent(ART100)}&size=thumb` })).statusCode, 404)
+})
+
+test('POST /api/art/itunes: the barcode match first (exact), then keyword candidates, without duplicates', async () => {
+  await withITunes(true, async () => {
+    const fake = fakeITunes({ upc: itAlbum(7, 'upc'), keyword: [itAlbum(7, 'keyword'), itAlbum(8, 'keyword', { title: 'Album (Deluxe)' })] })
+    const app = await routeApp(artRoutes, { itunes: fake.itunes })
+    const body = (await app.inject({ method: 'POST', url: '/api/art/itunes', payload: { artist: 'Artist', album: 'Album', barcode: '0602527290444', year: '2002', trackCount: 3 } })).json()
+    assert.equal(body.enabled, true)
+    assert.equal(body.country, 'GB')
+    assert.deepEqual(body.albums.map((a: { collectionId: number; exact: boolean }) => [a.collectionId, a.exact]), [[7, true], [8, false]])
+    assert.equal(body.albums[0].thumbUrl, `/api/art/itunes/image?url=${encodeURIComponent(itAlbum(7, 'upc').artworkUrl100)}&size=thumb`)
+    assert.deepEqual(fake.calls, ['upc:0602527290444:GB', 'search:Artist/Album:GB'])
+  }, 'GB')
+})
+
+test('POST /api/art/itunes: without a barcode tag, the release\'s barcode from MusicBrainz', async () => {
+  await withITunes(true, async () => {
+    const fake = fakeITunes({ upc: itAlbum(7, 'upc') })
+    const app = await routeApp(artRoutes, {
+      itunes: fake.itunes,
+      musicbrainz: mbStub(async () => [], async id => ({ id, barcode: '5052946153024' })),
+    })
+    const body = (await app.inject({ method: 'POST', url: '/api/art/itunes', payload: { artist: 'Artist', album: 'Album', releaseId: RID } })).json()
+    assert.equal(body.albums[0].exact, true)
+    assert.equal(fake.calls[0], 'upc:5052946153024:US')
+  })
+})
+
+test('POST /api/art/itunes: an Apple failure is a 502', async () => {
+  await withITunes(true, async () => {
+    const app = await routeApp(artRoutes, {
+      itunes: { ...fakeITunes().itunes, search: async () => { throw new Error('iTunes Search API returned 429') } },
+    })
+    const res = await app.inject({ method: 'POST', url: '/api/art/itunes', payload: { artist: 'Artist', album: 'Album' } })
+    assert.equal(res.statusCode, 502)
+    assert.match(res.json().error, /iTunes/)
+  })
+})
+
+test('GET /api/art/itunes/image: Apple artwork URLs only, at the asked size', async () => {
+  await withITunes(true, async () => {
+    const img = Buffer.from('png-bytes')
+    const fake = fakeITunes({ image: img })
+    const app = await routeApp(artRoutes, { itunes: fake.itunes })
+    const res = await app.inject({ url: `/api/art/itunes/image?url=${encodeURIComponent(ART100)}&size=original` })
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.headers['content-type'], 'image/png')
+    assert.equal(res.headers['x-image-size'], '3000')
+    assert.deepEqual(res.rawPayload, img)
+    assert.deepEqual(fake.calls, ['art:original'])
+    for (const bad of ['http://is1-ssl.mzstatic.com/x/100x100bb.jpg', 'https://169.254.169.254/latest/meta-data', 'https://evil.example/100x100bb.jpg', 'https://is1-ssl.mzstatic.com.evil.example/a.jpg']) {
+      assert.equal((await app.inject({ url: `/api/art/itunes/image?url=${encodeURIComponent(bad)}&size=thumb` })).statusCode, 400, bad)
+    }
+    assert.match(badRequest(await app.inject({ url: `/api/art/itunes/image?url=${encodeURIComponent(ART100)}&size=huge` })), /size/)
+    const none = await routeApp(artRoutes, { itunes: fakeITunes().itunes })
+    assert.equal((await none.inject({ url: `/api/art/itunes/image?url=${encodeURIComponent(ART100)}&size=thumb` })).statusCode, 404)
+  })
+})
+
+test('POST /api/art/fetch-missing: with iTunes on, the barcode match fills in when the archive has nothing; keywords are never used', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const bare = await flacFile(join(env.library, 'ITunes', 'Exact', '01.flac'))
+  const green = await colour('green', 'green')
+  await withITunes(true, async () => {
+    const fake = fakeITunes({ upc: itAlbum(7, 'upc'), keyword: [itAlbum(8, 'keyword')], image: green })
+    const app = await routeApp(artRoutes, {
+      fetchCoverArt: async () => null, itunes: fake.itunes,
+      musicbrainz: mbStub(async () => { throw new Error('no keyword search') }, async id => ({ id, barcode: '0602527290444' })),
+    })
+    const res = await app.inject({ method: 'POST', url: '/api/art/fetch-missing', payload: { trackPaths: [bare], releaseId: RID } })
+    assert.deepEqual(res.json(), { added: [bare], had: [], source: 'itunes', notFound: false })
+    assert.deepEqual(fake.calls, ['upc:0602527290444:US', 'art:1200'])
+    assert.deepEqual((await extractAllArt(bare, BINS)).map(a => a.data), [green])
+  })
+})
+
+test('POST /api/art/fetch-missing: no barcode, or iTunes off, means not found; never a keyword match', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const bare = await flacFile(join(env.library, 'ITunes', 'NoUpc', '01.flac'))
+  const fake = fakeITunes({ upc: itAlbum(7, 'upc'), keyword: [itAlbum(8, 'keyword')], image: Buffer.from('x') })
+  const deps = {
+    fetchCoverArt: async () => null, itunes: fake.itunes,
+    musicbrainz: mbStub(async () => { throw new Error('no keyword search') }, async (id: string) => ({ id, barcode: null })),
+  }
+  await withITunes(true, async () => {
+    const app = await routeApp(artRoutes, deps)
+    assert.deepEqual((await app.inject({ method: 'POST', url: '/api/art/fetch-missing', payload: { trackPaths: [bare], releaseId: RID } })).json(),
+      { added: [], had: [], source: null, notFound: true })
+  })
+  const off = await routeApp(artRoutes, { ...deps, musicbrainz: mbStub(async () => [], async id => ({ id, barcode: '0602527290444' })) })
+  assert.deepEqual((await off.inject({ method: 'POST', url: '/api/art/fetch-missing', payload: { trackPaths: [bare], releaseId: RID } })).json(),
+    { added: [], had: [], source: null, notFound: true })
+  assert.ok(!fake.calls.some(c => c.startsWith('search:')), 'no keyword search')
+  assert.ok(!fake.calls.some(c => c.startsWith('upc:')), 'no barcode lookup without a barcode or with iTunes off')
+})
+
+test('POST /api/art/embed logs where the image came from', async t => {
+  if (!(await canTagFlac())) return t.skip('needs metaflac and ffmpeg')
+  const track = await flacFile(join(env.library, 'ITunes', 'Logged', '01.flac'))
+  const logged: Array<{ message: string; details?: unknown }> = []
+  const { log } = await import('../../eventLog.js')
+  const app = await routeApp(artRoutes, { log: { ...log, info: (_s: string, message: string, extra?: { details?: unknown }) => { logged.push({ message, details: extra?.details }) } } as typeof log })
+  const source = { kind: 'itunes', url: 'https://is1-ssl.mzstatic.com/image/thumb/Music/aa/3000x3000bb.jpg' }
+  const res = await app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: [track], data: (await colour('red', 'red')).toString('base64'), mimeType: 'image/png', source } })
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual((logged.find(l => l.message.startsWith('Cover art embedded'))?.details as { source?: unknown })?.source, source)
+  assert.match(badRequest(await app.inject({ method: 'POST', url: '/api/art/embed', payload: { trackPaths: [track], data: 'eA==', mimeType: 'image/png', source: { kind: 'ftp' } } })), /source/)
+})

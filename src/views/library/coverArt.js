@@ -5,6 +5,18 @@
 /** The folder image names Settings offers (cover.jpg is the default; Windows Explorer uses folder.jpg). */
 export const FOLDER_ART_NAMES = ['cover.jpg', 'folder.jpg', 'front.jpg', 'album.jpg']
 
+/** iTunes store countries Settings offers: ISO 3166 codes (US is the default). */
+export const ITUNES_COUNTRIES = [
+  ['US', 'United States'], ['GB', 'United Kingdom'], ['CA', 'Canada'], ['AU', 'Australia'], ['NZ', 'New Zealand'], ['IE', 'Ireland'],
+  ['DE', 'Germany'], ['AT', 'Austria'], ['CH', 'Switzerland'], ['FR', 'France'], ['BE', 'Belgium'], ['NL', 'Netherlands'], ['LU', 'Luxembourg'],
+  ['ES', 'Spain'], ['PT', 'Portugal'], ['IT', 'Italy'], ['GR', 'Greece'], ['DK', 'Denmark'], ['SE', 'Sweden'], ['NO', 'Norway'], ['FI', 'Finland'],
+  ['IS', 'Iceland'], ['PL', 'Poland'], ['CZ', 'Czechia'], ['SK', 'Slovakia'], ['HU', 'Hungary'], ['RO', 'Romania'], ['BG', 'Bulgaria'],
+  ['HR', 'Croatia'], ['SI', 'Slovenia'], ['EE', 'Estonia'], ['LV', 'Latvia'], ['LT', 'Lithuania'], ['TR', 'Türkiye'], ['IL', 'Israel'],
+  ['ZA', 'South Africa'], ['MX', 'Mexico'], ['BR', 'Brazil'], ['AR', 'Argentina'], ['CL', 'Chile'], ['CO', 'Colombia'], ['PE', 'Peru'],
+  ['JP', 'Japan'], ['KR', 'South Korea'], ['TW', 'Taiwan'], ['HK', 'Hong Kong'], ['SG', 'Singapore'], ['MY', 'Malaysia'], ['TH', 'Thailand'],
+  ['PH', 'Philippines'], ['ID', 'Indonesia'], ['VN', 'Vietnam'], ['IN', 'India'], ['AE', 'United Arab Emirates'], ['SA', 'Saudi Arabia'],
+]
+
 /**
  * Which tracks an image goes into. tracks: [{ path, has, image }] from
  * POST /api/art/album; chosen: the image key when the choice is one of the
@@ -94,7 +106,8 @@ export function acceptedArtMessage(outcome) {
   const u = outcome.unreadable?.length ?? 0
   const left = u ? `${u} track${u === 1 ? '' : 's'} left alone: ${u === 1 ? 'its' : 'their'} pictures could not be read` : null
   if (n === 0) return left
-  const added = `Cover art added to ${n} track${n === 1 ? '' : 's'}${outcome.source === 'release-group' ? ' (from the release group)' : ''}`
+  const from = outcome.source === 'release-group' ? ' (from the release group)' : outcome.source === 'itunes' ? ' (from Apple iTunes, matched by barcode)' : ''
+  const added = `Cover art added to ${n} track${n === 1 ? '' : 's'}${from}`
   return left ? `${added} · ${left}` : added
 }
 

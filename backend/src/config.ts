@@ -51,6 +51,10 @@ export interface Config {
   fetchArtOnAccept: boolean
   /** The Cover Art Archive size downloaded for embedding: 'original' or the longest side in pixels. */
   coverArtSize: 'original' | '1200' | '500'
+  /** Apple's iTunes Search API as a cover art source (off by default). */
+  itunesArt: boolean
+  /** The iTunes store searched: an ISO 3166 two-letter country code. */
+  itunesCountry: string
   /** Lowest level stored in the event log: debug, info, warn or error. */
   logLevel: 'debug' | 'info' | 'warn' | 'error'
   /**
@@ -138,6 +142,8 @@ const DEFAULTS: Config = {
   saveArtToFolder: false,
   fetchArtOnAccept: true,
   coverArtSize: '1200',
+  itunesArt: false,
+  itunesCountry: 'US',
   duplicatesFolder: '.graffiti-duplicates',
 }
 

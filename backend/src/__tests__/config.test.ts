@@ -33,6 +33,9 @@ describe('config — readConfig', () => {
     assert.equal(cfg.batchFlac, true)
     assert.equal(cfg.replaygainStandard, 'r128')
     assert.equal(cfg.acoustidConfidenceThreshold, 0.85)
+    // Apple iTunes art is opt-in
+    assert.equal(cfg.itunesArt, false)
+    assert.equal(cfg.itunesCountry, 'US')
   })
 
   test('merges stored values over defaults', async () => {

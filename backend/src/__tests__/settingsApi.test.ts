@@ -115,6 +115,15 @@ test('PUT checks the cover art options', () => {
   assert.throws(() => settingsFromUpdate({ saveArtToFolder: 'no' }, stored()), /saveArtToFolder/)
 })
 
+test('PUT checks the iTunes art source options', () => {
+  const saved = settingsFromUpdate({ itunesArt: true, itunesCountry: 'gb' }, stored())
+  assert.equal(saved.itunesArt, true)
+  assert.equal(saved.itunesCountry, 'GB')
+  assert.throws(() => settingsFromUpdate({ itunesArt: 'yes' }, stored()), /itunesArt/)
+  assert.throws(() => settingsFromUpdate({ itunesCountry: 'USA' }, stored()), /itunesCountry/)
+  assert.throws(() => settingsFromUpdate({ itunesCountry: 3 }, stored()), /itunesCountry/)
+})
+
 test('tagFormats: saved as given, the rest at its defaults; bad values refused', () => {
   const saved = settingsFromUpdate({ tagFormats: { mp3: { id3v2: 3, id3v1: 'write' }, conflict: 'other' } }, stored()).tagFormats
   assert.deepEqual(saved, { mp3: { id3v2: 3, id3v1: 'write', apev2: 'remove' }, flac: { other: 'remove' }, ogg: { other: 'remove' }, conflict: 'other' })
