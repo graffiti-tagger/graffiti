@@ -53,6 +53,19 @@ for (let a = 1; a <= 3; a++) {
   fs.copyFileSync(front, path.join(album, 'cover.png'))
   fs.copyFileSync(back, path.join(album, 'Scans', 'booklet 1.png'))
 }
+// An album without art for the embed job (art-embed-job.spec.js), which takes the art out again
+{
+  const album = path.join(lib, 'Band 5', 'Embed Album')
+  fs.mkdirSync(album, { recursive: true })
+  for (let t = 1; t <= 3; t++) {
+    execFileSync('ffmpeg', [
+      '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'flac',
+      '-metadata', `title=Song ${t}`, '-metadata', 'artist=Band 5', '-metadata', 'album_artist=Band 5',
+      '-metadata', 'album=Embed Album', '-metadata', `track=${t}`, '-metadata', 'date=2005', '-metadata', 'genre=Punk',
+      path.join(album, `0${t} Song ${t}.flac`),
+    ])
+  }
+}
 for (const d of ['inbox', 'config', 'data']) fs.mkdirSync(path.join(dir, d))
 
 const server = spawn('npx', ['tsx', 'src/server.ts'], {

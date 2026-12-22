@@ -22,7 +22,10 @@ import { replaceViaWorkFile } from '../workFile.js'
 import { HttpError } from '../httpError.js'
 import type { CoreDeps, TagIoDeps } from './types.js'
 import type { MusicBrainzRouteDeps } from './musicbrainz.js'
-import { object, digits, pathList, pathString, requiredString, shortString } from './schemas.js'
+import { object, digits, pathList, optionalPathList, pathString, requiredString, shortString } from './schemas.js'
+import { startJob } from '../jobs.js'
+import { uncancellable } from '../cancel.js'
+import { conflictReply } from './sse.js'
 
 export interface ArtRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFile'>, Pick<MusicBrainzRouteDeps, 'musicbrainz' | 'credentials'> {
   /** Downloads a front cover from the Cover Art Archive. */
@@ -64,6 +67,9 @@ const artSource = object({
 
 /** At most this many releases found by search are looked up on the Cover Art Archive. */
 const MAX_SEARCH_LOOKUPS = 8
+
+/** An art job refreshes the index rows of the files it wrote this many at a time. */
+const REFRESH_BATCH = 10
 
 /**
  * Search results in the order the art step shows them: the album's track
@@ -357,6 +363,129 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     await refreshIndexed(added)
     artOutcome(deps, 'Cover art embedded', writes.map(w => w.path), writes.map(w => w.result), source ? { source } : undefined)
     return unreadable.length ? { embedded: added, skipped, unreadable } : { embedded: added, skipped }
+  })
+
+  const logWritten = (action: string, files: string[], extra?: Record<string, unknown>) => {
+    if (files.length) deps.log.info('art', `${action}: ${files.length} file(s)`, { path: files.length === 1 ? files[0] : path.dirname(files[0]), details: { files, ...extra } })
+  }
+
+  /**
+   * Runs `write` on each file in turn as a write job (so a job already
+   * writing these files makes this a 409). Each file is announced before it
+   * is written ({ type: 'file', path }), then its outcome ({ type: 'result' }).
+   * A cancel stops between files. Written files are refreshed in the index
+   * in batches, and the rest when the job ends, cancelled or not; then
+   * `logDone` logs what was done.
+   */
+  const startArtJob = <R extends { failed: Array<{ path: string; error: string }> }>(
+    label: string, paths: string[], result: R,
+    write: (p: string) => Promise<{ outcome: string; written: boolean; error?: string }>, logDone: () => void,
+  ) => startJob({ kind: 'art', label, paths, access: 'write', unit: 'files' }, async job => {
+    job.progress(0, paths.length)
+    job.report(result)
+    let toRefresh: string[] = []
+    const flush = async () => { const batch = toRefresh; toRefresh = []; await uncancellable(() => refreshIndexed(batch)) }
+    try {
+      for (const [i, p] of paths.entries()) {
+        if (job.signal.aborted) break
+        job.emit({ type: 'file', path: p, index: i })
+        const r = await write(p)
+        if (r.written) toRefresh.push(p)
+        job.emit({ type: 'result', path: p, outcome: r.outcome, ...(r.error ? { error: r.error } : {}) })
+        job.progress(i + 1)
+        job.report(result)
+        if (toRefresh.length >= REFRESH_BATCH) await flush()
+      }
+    } finally {
+      await flush()
+      logDone()
+    }
+    if (result.failed.length) job.warn(`${result.failed.length} file${result.failed.length === 1 ? '' : 's'} failed: ${result.failed[0].error}`)
+    return result
+  })
+
+  // Embeds one image into many tracks as a job: the image comes once (data
+  // or a folder image), then the files are written one at a time. 202 with
+  // { jobId, job }; the job's result is { embedded, skipped, unreadable,
+  // failed }. onlyMissing: tracks that have a picture of the type are skipped,
+  // except those listed in replace (reviewed by the user).
+  app.post<{
+    Body: { trackPaths: string[]; data?: string; fromFilePath?: string; mimeType: string; pictureType?: number; onlyMissing?: boolean; replace?: string[]; source?: { kind: string; url?: string } }
+  }>('/api/art/embed-job', {
+    bodyLimit: ART_BODY_LIMIT,
+    schema: {
+      body: object({
+        trackPaths: pathList, data: imageData, fromFilePath: pathString, mimeType: requiredString, pictureType,
+        onlyMissing: { type: 'boolean' }, replace: optionalPathList, source: artSource,
+      }, ['trackPaths', 'mimeType']),
+    },
+  }, async (req, reply) => {
+    const { data, fromFilePath, mimeType, pictureType = 3, onlyMissing = false, source } = req.body
+    const trackPaths = [...new Set(req.body.trackPaths)]
+    const replace = new Set(req.body.replace ?? [])
+    if (!data && !fromFilePath) return reply.code(400).send({ error: 'data or fromFilePath required' })
+    const listed = new Set(trackPaths)
+    if ([...replace].some(p => !listed.has(p))) return reply.code(400).send({ error: 'replace must list only paths in trackPaths' })
+    await deps.guardPaths(trackPaths)
+    if (fromFilePath) await guardPath(fromFilePath)
+    const image = fromFilePath ? await fs.readFile(fromFilePath) : Buffer.from(data!.replace(/^data:[^;]+;base64,/, ''), 'base64')
+    if (!imageInfo(image)) return reply.code(400).send({ error: 'The image is not an image Graffiti can embed (JPEG, PNG, GIF, BMP or WebP)' })
+    const config = await deps.config()
+    const what = pictureTypeLabel(pictureType).toLowerCase()
+    const result = { embedded: [] as string[], skipped: [] as string[], unreadable: [] as Array<{ path: string; error: string }>, failed: [] as Array<{ path: string; error: string }> }
+    try {
+      const { job } = startArtJob(`Embed the ${what} in ${trackPaths.length} track${trackPaths.length === 1 ? '' : 's'}`, trackPaths, result, async p => {
+        try {
+          const r = await addEmbeddedArt(p, image, mimeType, pictureType, config.bins, { onlyMissing: onlyMissing && !replace.has(p) })
+          if (r === 'skipped') { result.skipped.push(p); return { outcome: 'skipped', written: false } }
+          result.embedded.push(p)
+          return { outcome: 'embedded', written: true }
+        } catch (err) {
+          const error = (err as Error).message
+          if (err instanceof UnreadableArtError) {
+            result.unreadable.push({ path: p, error })
+            deps.log.warn('art', error, { path: p })
+            return { outcome: 'unreadable', written: false, error }
+          }
+          result.failed.push({ path: p, error })
+          deps.log.error('art', `Cover art not embedded: ${error}`, { path: p })
+          return { outcome: 'failed', written: false, error }
+        }
+      }, () => logWritten('Cover art embedded', result.embedded, source ? { source } : undefined))
+      reply.code(202)
+      return { jobId: job.id, job }
+    } catch (err) {
+      return conflictReply(err, reply)
+    }
+  })
+
+  // Removes every embedded picture from the tracks, as a job (see
+  // /api/art/embed-job). The job's result is { removed, failed }.
+  app.post<{ Body: { trackPaths: string[] } }>('/api/art/remove-job', {
+    schema: { body: object({ trackPaths: pathList }, ['trackPaths']) },
+  }, async (req, reply) => {
+    const trackPaths = [...new Set(req.body.trackPaths)]
+    await deps.guardPaths(trackPaths)
+    const config = await deps.config()
+    const result = { removed: [] as string[], failed: [] as Array<{ path: string; error: string }> }
+    try {
+      const { job } = startArtJob(`Remove embedded art from ${trackPaths.length} track${trackPaths.length === 1 ? '' : 's'}`, trackPaths, result, async p => {
+        try {
+          await removeEmbeddedArt(p, config.bins)
+          result.removed.push(p)
+          return { outcome: 'removed', written: true }
+        } catch (err) {
+          const error = (err as Error).message
+          result.failed.push({ path: p, error })
+          deps.log.error('art', `Cover art not removed: ${error}`, { path: p })
+          return { outcome: 'failed', written: false, error }
+        }
+      }, () => logWritten('Cover art removed', result.removed))
+      reply.code(202)
+      return { jobId: job.id, job }
+    } catch (err) {
+      return conflictReply(err, reply)
+    }
   })
 
   // An album's art, track by track, for one picture type: which tracks have
