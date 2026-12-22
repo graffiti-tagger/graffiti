@@ -7,8 +7,10 @@ import { RELEASE_ID_KEYS } from '../../components/healthFixes.js'
 import { ArtCard, Lightbox } from './ArtCard.jsx'
 import {
   planArtApply, archiveSections, sortCandidates, describeImage, releaseIdStatus, releaseFixReason,
-  embedEach, applySummary, searchedReleaseLabel, releaseIdTags, artActions,
+  embedJobBody, runArtJob, applySummary, searchedReleaseLabel, releaseIdTags, artActions,
 } from './coverArt.js'
+import { jobClient } from '../../lib/jobClient.js'
+import { cancelJob } from '../../components/jobs.js'
 import { gatherCandidates, pickBest, artWarnings, candidateDetail, candidateSource } from './artCandidates.js'
 
 // The cover art step, shared by the art dialog and the Fix dialog: which
@@ -18,8 +20,9 @@ import { gatherCandidates, pickBest, artWarnings, candidateDetail, candidateSour
 // when it is on in Settings, and an upload. The best match from the online
 // sources is pre-selected; "Show more options" lists every candidate.
 // An image goes into the tracks without art; using it on every track
-// replaces other tracks' art only after the per-file review. Embedding goes
-// one file at a time behind a progress overlay that can stop between files.
+// replaces other tracks' art only after the per-file review. Embedding is one
+// server job (the image is sent once); the server writes one file at a time,
+// behind a progress overlay that can stop between files.
 
 const FRONT = { key: 'cover_art', label: 'Front cover', pictureType: 3 }
 /** Sources whose image is not in the album yet, so it can also be saved as a folder image. */
@@ -132,6 +135,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
   const replaceRef = React.useRef(null)
   const replacing = React.useRef(null)
   const cancelled = React.useRef(false)
+  const job = React.useRef(null) // the running art job's id, for Cancel
   const panelRef = React.useRef(null)
   const reviewRef = React.useRef(null)
   const autoSearched = React.useRef(false)
@@ -270,16 +274,27 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
     }
   }
 
-  /** Runs one write per file behind the progress overlay. */
-  const runEach = async (label, paths, one) => {
+  /** Runs an art job (one request; the server writes file by file) behind the progress overlay. */
+  const runJob = async (label, url, body) => {
     cancelled.current = false
-    setProgress({ label, done: 0, total: paths.length, file: paths[0] ?? null, cancelling: false })
+    job.current = null
+    setProgress({ label, done: 0, total: body.trackPaths.length, file: body.trackPaths[0] ?? null, cancelling: false })
     try {
-      return await embedEach(paths, one, {
-        cancelled: () => cancelled.current,
+      return await runArtJob(jobClient.run, url, body, {
+        onStart: started => {
+          job.current = started.id
+          // Cancel pressed while the request was on its way
+          if (cancelled.current) cancelJob(started.id).catch(() => {})
+        },
         onProgress: (n, total, file) => setProgress(p => p && { ...p, done: n, total, file }),
       })
-    } finally { setProgress(null) }
+    } finally { setProgress(null); job.current = null }
+  }
+
+  const cancelRun = () => {
+    cancelled.current = true
+    setProgress(p => p && { ...p, cancelling: true })
+    if (job.current) cancelJob(job.current).catch(e => setError(errorMessage(e)))
   }
 
   // After a write: say what happened, collapse the panel, and close (or go
@@ -306,13 +321,12 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
     setBusy('apply')
     setError(null)
     try {
-      const dataUrl = await toDataUrl(preview.blob)
-      const reviewed = new Set(replace)
-      const result = await runEach(`Embedding the ${target.label.toLowerCase()}`, [...add, ...replace], p =>
-        sendJSON('/api/art/embed', 'POST', {
-          trackPaths: [p], data: dataUrl, mimeType: preview.mimeType, pictureType, onlyMissing: !reviewed.has(p),
-          ...(chosen.provenance ? { source: chosen.provenance } : {}),
-        }))
+      // A folder image is read by the server from its path; any other image is sent once
+      const fromFilePath = chosen.source === 'folder' ? chosen.key : null
+      const dataUrl = fromFilePath ? null : await toDataUrl(preview.blob)
+      const result = await runJob(`Embedding the ${target.label.toLowerCase()}`, '/api/art/embed-job', embedJobBody({
+        add, replace, data: dataUrl, fromFilePath, mimeType: preview.mimeType, pictureType, source: chosen.provenance,
+      }))
       let saved = null
       if (!result.stopped && saveToFolder && NEW_IMAGE.has(chosen.source)) {
         saved = await saveFolderImage(dataUrl, preview.mimeType)
@@ -335,10 +349,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
     setBusy('remove')
     setError(null)
     try {
-      const result = await runEach('Removing embedded art', trackPaths, async p => {
-        await sendJSON('/api/art/embed', 'DELETE', { trackPaths: [p] })
-        return { embedded: [p] }
-      })
+      const result = await runJob('Removing embedded art', '/api/art/remove-job', { trackPaths })
       const n = result.embedded.length
       const message = [result.stopped ? `Stopped after ${result.done} of ${result.total}` : null,
         `Embedded art removed from ${n} track${n === 1 ? '' : 's'}`,
@@ -773,7 +784,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
         </Section>
       </>)}
 
-      {progress && <ProgressOverlay progress={progress} onCancel={() => { cancelled.current = true; setProgress(p => p && { ...p, cancelling: true }) }} />}
+      {progress && <ProgressOverlay progress={progress} onCancel={cancelRun} />}
 
       {fixOpen && (
         <LibraryReleaseDialog paths={trackPaths} artist={idInfo?.artist ?? ''} album={idInfo?.album ?? albumName ?? ''}

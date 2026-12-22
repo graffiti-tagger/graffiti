@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import {
   planArtApply, releaseIdsFrom, archiveSections, sortCandidates, artTargets, describeImage, acceptedArtMessage, FOLDER_ART_NAMES,
-  releaseIdStatus, releaseFixReason, embedEach, applySummary, searchedReleaseLabel, releaseIdTags, artActions,
+  releaseIdStatus, releaseFixReason, embedJobBody, runArtJob, applySummary, searchedReleaseLabel, releaseIdTags, artActions,
 } from './coverArt.js'
 
 const tracks = [
@@ -135,22 +135,46 @@ test('releaseFixReason says which release ID problem stops the archive search', 
   assert.equal(releaseFixReason(same, { release: null, releaseGroup: { images: [{}] } }).kind, 'no-art')
 })
 
-test('embedEach embeds one file at a time, reports n of N, and stops between files when cancelled', async () => {
-  const seen = []
+test('embedJobBody: one request for every track; onlyMissing for the tracks without art, replace for the reviewed ones', () => {
+  assert.deepEqual(embedJobBody({ add: ['/a/1', '/a/2'], replace: [], data: 'data:x', mimeType: 'image/jpeg', pictureType: 3 }),
+    { trackPaths: ['/a/1', '/a/2'], data: 'data:x', mimeType: 'image/jpeg', pictureType: 3, onlyMissing: true })
+  assert.deepEqual(embedJobBody({ add: ['/a/1'], replace: ['/a/3'], data: 'data:x', mimeType: 'image/png', pictureType: 4, source: { kind: 'caa' } }),
+    { trackPaths: ['/a/1', '/a/3'], data: 'data:x', mimeType: 'image/png', pictureType: 4, onlyMissing: true, replace: ['/a/3'], source: { kind: 'caa' } })
+  // A folder image is read on the server: nothing to upload
+  assert.deepEqual(embedJobBody({ add: ['/a/1'], fromFilePath: '/a/cover.jpg', mimeType: 'image/jpeg', pictureType: 3 }),
+    { trackPaths: ['/a/1'], fromFilePath: '/a/cover.jpg', mimeType: 'image/jpeg', pictureType: 3, onlyMissing: true })
+})
+
+test('runArtJob sends one request and takes n of N and the file from the job\'s events', async () => {
+  const calls = []
   const progress = []
-  let stop = false
-  const res = await embedEach(['/a/1', '/a/2', '/a/3', '/a/4'], async p => {
-    seen.push(p)
-    if (p === '/a/2') return { embedded: [], skipped: [p] }
-    if (p === '/a/3') { stop = true; throw new Error('disk full') }
-    return { embedded: [p], skipped: [] }
-  }, { onProgress: (done, total, p) => progress.push(`${done}/${total}${p ? ` ${p}` : ''}`), cancelled: () => stop })
-  assert.deepEqual(seen, ['/a/1', '/a/2', '/a/3'])
-  assert.deepEqual(res, { embedded: ['/a/1'], skipped: ['/a/2'], unreadable: [], failed: [{ path: '/a/3', error: 'disk full' }], done: 3, total: 4, stopped: true })
-  assert.deepEqual(progress, ['0/4 /a/1', '1/4 /a/2', '2/4 /a/3', '3/4'])
-  const unread = await embedEach(['/a/1'], async p => ({ embedded: [], skipped: [], unreadable: [{ path: p, error: 'bad' }] }))
-  assert.deepEqual(unread.unreadable, [{ path: '/a/1', error: 'bad' }])
-  assert.equal(unread.stopped, false)
+  const started = []
+  const run = async (url, body, { onEvent, onStart }) => {
+    calls.push([url, body])
+    onStart({ id: 'j1' })
+    for (const [i, p] of body.trackPaths.entries()) {
+      onEvent({ type: 'file', path: p, index: i })
+      onEvent({ type: 'result', path: p, outcome: i === 1 ? 'skipped' : 'embedded' })
+    }
+    return { embedded: ['/a/1', '/a/3'], skipped: ['/a/2'], unreadable: [], failed: [] }
+  }
+  const body = { trackPaths: ['/a/1', '/a/2', '/a/3'], data: 'x', mimeType: 'image/png', onlyMissing: true }
+  const res = await runArtJob(run, '/api/art/embed-job', body, { onStart: job => started.push(job.id), onProgress: (done, total, p) => progress.push(`${done}/${total} ${p}`) })
+  assert.equal(calls.length, 1, 'the image goes up once')
+  assert.deepEqual(calls[0], ['/api/art/embed-job', body])
+  assert.deepEqual(started, ['j1'])
+  assert.deepEqual(progress, ['0/3 /a/1', '0/3 /a/1', '1/3 /a/2', '2/3 /a/3'])
+  assert.deepEqual(res, { embedded: ['/a/1', '/a/3'], skipped: ['/a/2'], unreadable: [], failed: [], done: 3, total: 3, stopped: false })
+})
+
+test('runArtJob: a cancelled job keeps what it did; removal results count as embedded; other errors are thrown', async () => {
+  const cancelled = async () => { throw Object.assign(new Error('Cancelled after 1 of 3 files'), { cancelled: true, job: { done: 1, total: 3, result: { embedded: ['/a/1'], skipped: [], unreadable: [], failed: [] } } }) }
+  const body = { trackPaths: ['/a/1', '/a/2', '/a/3'] }
+  assert.deepEqual(await runArtJob(cancelled, '/api/art/embed-job', body), { embedded: ['/a/1'], skipped: [], unreadable: [], failed: [], done: 1, total: 3, stopped: true })
+  const removed = async () => ({ removed: ['/a/1'], failed: [{ path: '/a/2', error: 'disk full' }] })
+  assert.deepEqual(await runArtJob(removed, '/api/art/remove-job', { trackPaths: ['/a/1', '/a/2'] }),
+    { embedded: ['/a/1'], skipped: [], unreadable: [], failed: [{ path: '/a/2', error: 'disk full' }], done: 2, total: 2, stopped: false })
+  await assert.rejects(runArtJob(async () => { throw Object.assign(new Error('busy'), { status: 409 }) }, '/api/art/embed-job', body), /busy/)
 })
 
 test('applySummary says what was embedded, what was left, and when it stopped early', () => {

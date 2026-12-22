@@ -164,28 +164,48 @@ export function releaseFixReason(status, archive) {
 }
 
 /**
- * Embeds into one file at a time (embedOne(path) is one POST /api/art/embed),
- * so the step can show n of N and stop between files. A file that fails is
- * listed and the rest go on.
+ * The one request that embeds an image into the tracks (POST
+ * /api/art/embed-job): add are the tracks without art (checked again on the
+ * server, under each file's lock), replace the reviewed tracks whose art it
+ * replaces. A folder image goes by its path (fromFilePath), so nothing is
+ * uploaded; any other image as data.
  */
-export async function embedEach(paths, embedOne, { onProgress, cancelled } = {}) {
-  const out = { embedded: [], skipped: [], unreadable: [], failed: [], done: 0, total: paths.length, stopped: false }
-  for (const p of paths) {
-    if (cancelled?.()) break
-    onProgress?.(out.done, paths.length, p)
-    try {
-      const r = await embedOne(p)
-      out.embedded.push(...(r?.embedded ?? []))
-      out.skipped.push(...(r?.skipped ?? []))
-      out.unreadable.push(...(r?.unreadable ?? []))
-    } catch (e) {
-      out.failed.push({ path: p, error: e?.message ?? String(e) })
-    }
-    out.done++
+export function embedJobBody({ add = [], replace = [], data, fromFilePath, mimeType, pictureType, source }) {
+  return {
+    trackPaths: [...add, ...replace], ...(fromFilePath ? { fromFilePath } : { data }), mimeType, pictureType, onlyMissing: true,
+    ...(replace.length ? { replace } : {}), ...(source ? { source } : {}),
   }
-  out.stopped = out.done < paths.length
-  onProgress?.(out.done, paths.length, null)
-  return out
+}
+
+/**
+ * Runs an art job (embed-job or remove-job) with run (jobClient.run): one
+ * request, then the server writes the files one at a time. onProgress(done,
+ * total, file) follows the job's events; onStart(job) gives the job (to
+ * cancel it). A cancelled job's result is what it did before it stopped.
+ */
+export async function runArtJob(run, url, body, { onProgress, onStart } = {}) {
+  const total = body.trackPaths.length
+  let done = 0
+  onProgress?.(0, total, body.trackPaths[0] ?? null)
+  const onEvent = e => {
+    if (e?.type === 'file') onProgress?.(e.index ?? done, total, e.path)
+    else if (e?.type === 'result') done++
+  }
+  let result
+  let stopped = false
+  try {
+    result = await run(url, body, { onEvent, onStart })
+    done = total
+  } catch (e) {
+    if (!e?.cancelled) throw e
+    result = e.job?.result
+    done = e.job?.done ?? done
+    stopped = true
+  }
+  return {
+    embedded: result?.embedded ?? result?.removed ?? [], skipped: result?.skipped ?? [],
+    unreadable: result?.unreadable ?? [], failed: result?.failed ?? [], done, total, stopped,
+  }
 }
 
 /** "Front cover added to 14 tracks · 2 already had one · saved as cover.jpg". */

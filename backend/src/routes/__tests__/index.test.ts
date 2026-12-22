@@ -14,7 +14,7 @@ const ROUTES: Array<[string, string]> = [
   ['GET', '/api/events'], ['GET', '/api/events/sources'], ['GET', '/api/events/summary'], ['DELETE', '/api/events'],
   ['GET', '/api/fs/ls'],
   ['GET', '/api/jobs'], ['GET', '/api/jobs/:id'], ['POST', '/api/jobs/:id/cancel'],
-  ['GET', '/api/art'], ['GET', '/api/art/list'], ['POST', '/api/art/embed'], ['DELETE', '/api/art/embed'], ['GET', '/api/art/fetch'],
+  ['GET', '/api/art'], ['GET', '/api/art/list'], ['POST', '/api/art/embed'], ['DELETE', '/api/art/embed'], ['POST', '/api/art/embed-job'], ['POST', '/api/art/remove-job'], ['GET', '/api/art/fetch'],
   ['GET', '/api/art/file'], ['POST', '/api/art/file'], ['DELETE', '/api/art/file'],
   ['GET', '/api/tags/schema'], ['PUT', '/api/tags/schema/definitions'], ['DELETE', '/api/tags/schema/definitions'],
   ['PUT', '/api/tags/schema/vocabularies'], ['GET', '/api/tags'], ['PUT', '/api/tags'],
