@@ -70,7 +70,7 @@ export function settingsFromUpdate(body: unknown, stored: Config): Config {
       throw new SettingsError(`folderArtFileName must be a file name ending in ${[...IMAGE_EXTS].join(', ')}`)
     }
   }
-  for (const key of ['folderImageCountsAsCover', 'saveArtToFolder', 'fetchArtOnAccept', 'itunesArt'] as const) {
+  for (const key of ['folderImageCountsAsCover', 'saveArtToFolder', 'searchArtOnOpen', 'fetchArtOnAccept', 'itunesArt'] as const) {
     if (update[key] !== undefined && typeof update[key] !== 'boolean') throw new SettingsError(`${key} must be true or false`)
   }
   if (update.coverArtSize !== undefined && !['original', '1200', '500'].includes(update.coverArtSize)) {

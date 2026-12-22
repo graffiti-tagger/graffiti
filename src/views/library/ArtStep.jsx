@@ -1,5 +1,6 @@
 import React from 'react'
 import { createPortal } from 'react-dom'
+import { Link } from 'react-router-dom'
 import { getJSON, sendJSON, errorMessage } from '../../lib/api.js'
 import { toast } from '../../components/Toast.jsx'
 import LibraryReleaseDialog from '../../components/LibraryReleaseDialog.jsx'
@@ -12,13 +13,17 @@ import {
 import { jobClient } from '../../lib/jobClient.js'
 import { cancelJob } from '../../components/jobs.js'
 import { gatherCandidates, pickBest, artWarnings, candidateDetail, candidateSource } from './artCandidates.js'
+import { lookupPlan, caaStatus, itunesStatus, bestMatchState } from './artSearch.js'
 
 // The cover art step, shared by the art dialog and the Fix dialog: which
 // tracks lack art, and the images that can fill it: the art other tracks of
 // the album carry, the folder's images, the Cover Art Archive (the release,
 // its release group, or releases found by artist and album), Apple iTunes
-// when it is on in Settings, and an upload. The best match from the online
-// sources is pre-selected; "Show more options" lists every candidate.
+// when it is on in Settings, and an upload. Every online source is searched
+// together: when the step opens (the searchArtOnOpen setting) or when the
+// user taps Search online. Each source says where it is; the best match
+// waits for all of them, then is pre-selected; "Show more options" lists
+// every candidate.
 // An image goes into the tracks without art; using it on every track
 // replaces other tracks' art only after the per-file review. Embedding is one
 // server job (the image is sent once); the server writes one file at a time,
@@ -75,6 +80,47 @@ const Section = ({ title, hint, children }) => (
     {children}
   </section>
 )
+
+/** Reads one track's tags ({} when it can't be read). */
+const readTags = p => fetch(`/api/tags?path=${encodeURIComponent(p)}`)
+  .then(r => (r.ok ? r.json() : {})).then(d => d?.tags ?? {}).catch(() => ({}))
+
+/** The artist, album, year and barcode to search by, from the tags read so far. */
+const searchWords = (all, albumName) => {
+  const named = all.find(t => first(t.album)) ?? {}
+  return {
+    artist: first(named.albumartist) || first(named.artist),
+    barcode: first(all.find(t => first(t.barcode))?.barcode).replace(/\D/g, ''),
+    album: first(named.album) || albumName || '',
+    year: (first(named.date) || first(named.originaldate) || first(named.year)).slice(0, 4),
+  }
+}
+
+/** One online source's status line: searching, found, nothing (and what was searched), not searched yet, off, or an error with Retry. */
+const SourceStatus = ({ status, testId, onRetry }) => {
+  const muted = { fontSize: 12, color: 'var(--ink-3)', marginBottom: 8 }
+  if (status.kind === 'error') {
+    return (
+      <div role="alert" data-testid={testId} style={{ fontSize: 12, color: 'var(--pink)', marginBottom: 8 }}>
+        {status.text} <button className="btn sm" onClick={onRetry}>Retry</button>
+      </div>
+    )
+  }
+  if (status.kind === 'off') {
+    return (
+      <div data-testid={testId} style={muted}>
+        Turned off in Settings · <Link to="/settings" state={{ section: 'tags' }} style={{ color: 'var(--cyan)' }}>Settings → Tags → Cover art</Link>
+      </div>
+    )
+  }
+  return (
+    <div role={status.kind === 'searching' ? 'status' : undefined} data-testid={testId}
+      style={{ ...muted, color: status.kind === 'found' ? 'var(--green)' : muted.color }}>
+      {status.text}
+      {status.query && <span style={{ color: 'var(--ink-4)' }}> ({status.query})</span>}
+    </div>
+  )
+}
 
 const Empty = ({ children }) => (
   <div style={{ color: 'var(--ink-3)', fontSize: 12, padding: 10, border: '1px dashed var(--line)' }}>{children}</div>
@@ -138,7 +184,6 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
   const job = React.useRef(null) // the running art job's id, for Cancel
   const panelRef = React.useRef(null)
   const reviewRef = React.useRef(null)
-  const autoSearched = React.useRef(false)
   const [itunes, setItunes] = React.useState(null) // { loading, error, enabled, albums }
   const [showMore, setShowMore] = React.useState(false)
   const userPicked = React.useRef(false) // the user chose (or dismissed) an image: no more pre-selecting
@@ -163,52 +208,45 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
   }, [])
 
   // Every track's release IDs (do they agree?), and the artist, album and
-  // year for the keyword search. Read again after the release is fixed.
+  // year for the keyword search. The first track is read on its own: without
+  // a release ID the keyword searches start while the others are read.
+  // Read again after the release is fixed.
   React.useEffect(() => {
     let live = true
     setIdInfo(null)
     ;(async () => {
-      const all = []
-      for (const p of trackPaths) {
-        const r = await fetch(`/api/tags?path=${encodeURIComponent(p)}`).catch(() => null)
-        all.push(r?.ok ? ((await r.json().catch(() => ({}))).tags ?? {}) : {})
-        if (!live) return
+      const all = [await readTags(trackPaths[0])]
+      if (!live) return
+      if (trackPaths.length > 1) {
+        const t = all[0]
+        setIdInfo({ complete: false, firstHasIds: !!(first(t.musicbrainz_releaseid) || first(t.musicbrainz_releasegroupid)), ...searchWords(all, albumName) })
       }
-      const named = all.find(t => first(t.album)) ?? {}
+      let next = 1
+      await Promise.all(Array.from({ length: Math.min(8, trackPaths.length - 1) }, async () => {
+        while (live && next < trackPaths.length) { const i = next++; all[i] = await readTags(trackPaths[i]) }
+      }))
+      if (!live) return
       setIdInfo({
+        complete: true,
         status: releaseIdStatus(all),
         trackReleaseIds: all.map(t => first(t.musicbrainz_releaseid)),
-        artist: first(named.albumartist) || first(named.artist),
-        barcode: first(all.find(t => first(t.barcode))?.barcode).replace(/\D/g, ''),
-        album: first(named.album) || albumName || '',
-        year: (first(named.date) || first(named.originaldate) || first(named.year)).slice(0, 4),
+        ...searchWords(all, albumName),
       })
     })()
     return () => { live = false }
   }, [trackPaths, tagsVersion, albumName])
 
-  const ids = idInfo?.status ?? null
-  const loadArchive = React.useCallback((group = false) => {
-    setArchive(null)
-    if (!ids || (!ids.releaseId && !ids.releaseGroupId)) return
-    const qs = new URLSearchParams()
-    if (ids.releaseId) qs.set('releaseId', ids.releaseId)
-    if (ids.releaseGroupId) qs.set('releaseGroupId', ids.releaseGroupId)
-    if (group) qs.set('group', '1')
-    setArchiveLoading(true)
-    setArchiveError(null)
-    getJSON(`/api/art/candidates?${qs}`)
-      .then(setArchive)
-      .catch(e => setArchiveError(errorMessage(e)))
-      .finally(() => setArchiveLoading(false))
-  }, [ids])
-  React.useEffect(() => { loadArchive(false) }, [loadArchive])
+  const ids = idInfo?.complete ? idInfo.status : null
+  const itunesOn = settings?.itunesArt === true
+  // Search every source when the step opens (the setting), or once asked
+  const [requested, setRequested] = React.useState(false)
+  const started = !!settings && (settings.searchArtOnOpen !== false || requested)
+  const ran = React.useRef({ archive: false, search: false, itunes: false }) // lookups started for these tags
 
-  const fixReason = idInfo ? releaseFixReason(ids, archive) : null
-
-  const runSearch = React.useCallback(() => {
+  const runSearch = React.useCallback(({ background = false } = {}) => {
     if (!idInfo || (!idInfo.artist && !idInfo.album)) return
-    setSearch({ loading: true })
+    ran.current.search = true
+    setSearch({ loading: true, ...(background ? { background } : {}) })
     sendJSON('/api/art/search', 'POST', {
       artist: idInfo.artist, album: idInfo.album, trackCount: trackPaths.length, ...(idInfo.year ? { year: idInfo.year } : {}),
     })
@@ -216,16 +254,34 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
       .catch(e => setSearch({ error: errorMessage(e) }))
   }, [idInfo, trackPaths.length])
 
-  // No release ID, or a release without art: search by artist and album right away (once)
-  React.useEffect(() => {
-    if (autoSearched.current || !fixReason || (fixReason.kind !== 'missing' && fixReason.kind !== 'no-art')) return
-    autoSearched.current = true
-    runSearch()
-  }, [fixReason, runSearch])
+  // The release's art (or its group's). group: the release group's too,
+  // asked for from Show more options, so the best match stays shown.
+  // A release without art goes on to the search by artist and album.
+  const loadArchive = React.useCallback((group = false) => {
+    if (!ids || (!ids.releaseId && !ids.releaseGroupId)) return
+    ran.current.archive = true
+    const qs = new URLSearchParams()
+    if (ids.releaseId) qs.set('releaseId', ids.releaseId)
+    if (ids.releaseGroupId) qs.set('releaseGroupId', ids.releaseGroupId)
+    if (group) qs.set('group', '1')
+    if (!group) setArchive(null)
+    setArchiveLoading(group ? 'more' : true)
+    setArchiveError(null)
+    getJSON(`/api/art/candidates?${qs}`)
+      .then(a => {
+        if (!group && !a.release && !ran.current.search) runSearch()
+        setArchive(a)
+        setArchiveLoading(false)
+      })
+      .catch(e => { setArchiveError(errorMessage(e)); setArchiveLoading(false) })
+  }, [ids, runSearch])
+
+  const fixReason = idInfo ? releaseFixReason(ids, archive) : null
 
   // Apple iTunes, when it is on in Settings: the album with the release's barcode, and albums by artist and album
   const loadItunes = React.useCallback(() => {
-    if (!settings?.itunesArt || !idInfo || (!idInfo.artist && !idInfo.album && !idInfo.barcode && !ids?.releaseId)) return
+    if (!itunesOn || !idInfo) return
+    ran.current.itunes = true
     setItunes({ loading: true })
     sendJSON('/api/art/itunes', 'POST', {
       artist: idInfo.artist, album: idInfo.album, trackCount: trackPaths.length,
@@ -235,8 +291,17 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
     })
       .then(r => setItunes(r))
       .catch(e => setItunes({ error: errorMessage(e) }))
-  }, [settings, idInfo, ids, trackPaths.length])
-  React.useEffect(() => { loadItunes() }, [loadItunes])
+  }, [itunesOn, idInfo, ids, trackPaths.length])
+
+  // Every planned lookup, together, once started
+  React.useEffect(() => {
+    if (!started) return
+    const plan = lookupPlan({ info: idInfo, itunesOn, pictureType })
+    if (!plan) return
+    if (plan.archive && !ran.current.archive) loadArchive(false)
+    if (plan.search && !ran.current.search) runSearch()
+    if (plan.itunes && !ran.current.itunes) loadItunes()
+  }, [started, idInfo, itunesOn, pictureType, loadArchive, runSearch, loadItunes])
 
   // The chosen image, loaded (again when the archive size changes)
   React.useEffect(() => {
@@ -445,27 +510,32 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
   // Every online candidate, and the one to pre-select
   const candidates = gatherCandidates({ archive, ids, search, itunes, pictureType })
   const best = pickBest(candidates, pictureType)
-  const stillLooking = archiveLoading || search?.loading || itunes?.loading
-  const expanded = showMore || !best
+  // Until the settings are read, whether to search is not known yet
+  const loadingSettings = { kind: 'searching', text: 'Searching…' }
+  const caa = settings ? caaStatus({ started, info: idInfo, archive, archiveLoading, archiveError, search }) : loadingSettings
+  const apple = settings ? itunesStatus({ on: itunesOn, started, info: idInfo, itunes, pictureType }) : loadingSettings
+  const bestState = bestMatchState({ caa, itunes: apple, hasIds: !!(ids?.releaseId || ids?.releaseGroupId) }, best)
+  const showBest = bestState.kind === 'best'
+  const expanded = showMore || !showBest
   const openMore = () => {
     setShowMore(true)
     // Other editions: the release group's art and releases found by artist and album
     if (archive?.release && !archive.releaseGroup && ids?.releaseGroupId) loadArchive(true)
-    if (!search && idInfo && (idInfo.artist || idInfo.album)) runSearch()
+    if (!search && idInfo && (idInfo.artist || idInfo.album)) runSearch({ background: true })
   }
 
   // Each art type (front, back…) gets its own pre-selection
   React.useEffect(() => { userPicked.current = false }, [target.key])
   // Pre-select the best match while the user hasn't chosen: again if a better one turns up
-  const bestKey = best?.key ?? null
+  const bestKey = showBest ? best.key : null
   const wantsArt = missing.length > 0
   React.useEffect(() => {
-    if (!best || userPicked.current || !wantsArt || chosen?.key === best.key) return
+    if (!bestKey || userPicked.current || !wantsArt || chosen?.key === best.key) return
     choose(choiceFor(best), true)
   }, [bestKey, wantsArt]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The chosen image's panel, shown right under the group it was picked from
-  const chosenIsBest = !!(chosen && best && chosen.key === best.key)
+  const chosenIsBest = !!(chosen && showBest && chosen.key === best.key)
   const panelFor = (...sources) => chosen && (sources.includes('best') ? chosenIsBest : sources.includes(chosen.source) && !chosenIsBest) && (
     <div ref={panelRef} tabIndex={-1} role="region" aria-label={`Use ${chosen.label}`}
       style={{ marginTop: 10, padding: 12, border: '1.5px solid var(--cyan)', background: 'var(--bg-1)', display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start', outline: 'none', scrollMargin: 12 }}>
@@ -628,7 +698,7 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
         </Section>
 
         <Section title="Best match">
-          {best ? (
+          {showBest ? (
             <div data-testid="art-best" style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start' }}>
               <ArtCard url={best.thumbUrl} size={200}
                 label={best.source === 'itunes' ? 'Front cover' : best.img.types.join(', ') || 'Untyped'}
@@ -640,14 +710,19 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
                 {!best.exact && <div style={{ color: 'var(--ink-3)' }}>Not an exact match: check it is your edition before using it.</div>}
               </div>
             </div>
-          ) : stillLooking ? (
-            <div role="status" style={{ fontSize: 12, color: 'var(--ink-3)' }}>Looking for art online…</div>
+          ) : bestState.kind === 'searching' ? (
+            <div role="status" data-testid="art-best-status" style={{ fontSize: 12, color: 'var(--ink-3)' }}>Searching…</div>
+          ) : bestState.kind === 'idle' ? (
+            <div data-testid="art-best-status" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, color: 'var(--ink-3)' }}>
+              Not searched yet.
+              <button className="btn primary sm" onClick={() => setRequested(true)}>Search online</button>
+            </div>
           ) : (
-            <Empty>No online art found yet. Use the options below.</Empty>
+            <div data-testid="art-best-status"><Empty>No online art found: {bestState.reason}. Use the options below.</Empty></div>
           )}
           {panelFor('best')}
           {!expanded && releaseFix}
-          {best && (
+          {showBest && (
             <button className="btn ghost sm" style={{ marginTop: 8 }} aria-expanded={showMore}
               onClick={() => {
                 if (!showMore) return openMore()
@@ -698,14 +773,8 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
 
         {expanded && (<>
         <Section title="Cover Art Archive">
-          {idInfo === null && <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Reading the release IDs…</div>}
+          <SourceStatus status={caa} testId="art-status-caa" onRetry={() => (caa.retry === 'search' ? runSearch() : loadArchive(false))} />
           {releaseFix}
-          {archiveLoading && <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Searching the Cover Art Archive…</div>}
-          {archiveError && (
-            <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>
-              {archiveError} <button className="btn sm" onClick={() => loadArchive(false)}>Retry</button>
-            </div>
-          )}
           {sections.map(section => (
             <div key={section.kind} style={{ marginBottom: 10 }}>
               {section.note && <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 6 }}>{section.note}</div>}
@@ -722,22 +791,10 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
           {panelFor('archive')}
 
           <div style={{ marginTop: 12 }}>
-            {!search && idInfo && (idInfo.artist || idInfo.album) && (
-              <button className="btn ghost sm" onClick={runSearch}>Search by artist and album</button>
-            )}
-            {search?.loading && <div role="status" style={{ fontSize: 12, color: 'var(--ink-3)' }}>Searching MusicBrainz for “{[idInfo?.artist, idInfo?.album].filter(Boolean).join(' – ')}”…</div>}
-            {search?.error && (
-              <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>
-                Search failed: {search.error} <button className="btn sm" onClick={runSearch}>Retry</button>
-              </div>
-            )}
-            {search?.releases && (
+            {search?.releases?.length > 0 && (
               <div>
                 <div className="label" style={{ margin: '4px 0' }}>Found by artist and album</div>
                 {search.retriedAs && <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 6 }}>Nothing found with the edition words, so searched again for “{search.retriedAs}”.</div>}
-                {search.releases.length === 0 && (
-                  <Empty>No release found for “{[idInfo?.artist, idInfo?.album].filter(Boolean).join(' – ')}” has art on the Cover Art Archive ({search.searched} searched).</Empty>
-                )}
                 {search.releases.map(r => (
                   <div key={r.id} style={{ marginBottom: 10 }}>
                     <div style={{ fontSize: 12, color: 'var(--yellow)', marginBottom: 6 }}>{searchedReleaseLabel(r)}{r.totalTracks ? ` ${r.totalTracks} tracks.` : ''}</div>
@@ -752,29 +809,21 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
           </div>
         </Section>
 
-        {settings?.itunesArt && (
-          <Section title="Apple iTunes" hint={itunes?.country ? `The ${itunes.country} store. Found by barcode is the release itself; found by artist and album needs checking.` : null}>
-            {itunes?.loading && <div role="status" style={{ fontSize: 12, color: 'var(--ink-3)' }}>Searching Apple iTunes…</div>}
-            {itunes?.error && (
-              <div role="alert" style={{ fontSize: 12, color: 'var(--pink)' }}>
-                Apple iTunes search failed: {itunes.error} <button className="btn sm" onClick={loadItunes}>Retry</button>
-              </div>
-            )}
-            {itunes?.albums && pictureType !== 3 && <Empty>Apple iTunes only has front covers.</Empty>}
-            {itunes?.albums && pictureType === 3 && (itunes.albums.length === 0
-              ? <Empty>Nothing found on Apple iTunes for “{[idInfo?.artist, idInfo?.album].filter(Boolean).join(' – ')}”.</Empty>
-              : <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  {itunes.albums.map(a => (
-                    <ArtCard key={a.collectionId} url={a.thumbUrl}
-                      label={a.exact ? 'Matched by barcode' : a.title}
-                      sublabel={candidateDetail({ source: 'itunes', album: a })}
-                      selected={chosen?.key === `itunes/${a.collectionId}`}
-                      onSelect={() => choose(itunesChoice(a))} />
-                  ))}
-                </div>)}
-            {panelFor('itunes')}
-          </Section>
-        )}
+        <Section title="Apple iTunes" hint={itunesOn && itunes?.country ? `The ${itunes.country} store. Found by barcode is the release itself; found by artist and album needs checking.` : null}>
+          <SourceStatus status={apple} testId="art-status-itunes" onRetry={loadItunes} />
+          {itunesOn && pictureType === 3 && itunes?.albums?.length > 0 && (
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              {itunes.albums.map(a => (
+                <ArtCard key={a.collectionId} url={a.thumbUrl}
+                  label={a.exact ? 'Matched by barcode' : a.title}
+                  sublabel={candidateDetail({ source: 'itunes', album: a })}
+                  selected={chosen?.key === `itunes/${a.collectionId}`}
+                  onSelect={() => choose(itunesChoice(a))} />
+              ))}
+            </div>
+          )}
+          {panelFor('itunes')}
+        </Section>
         </>)}
 
         <Section title="Your own image">
@@ -795,8 +844,10 @@ export default function ArtStep({ trackPaths, targets, albumName, onChanged, onC
           onApplied={writes => {
             const n = (writes ?? []).filter(w => Object.keys(w.tags ?? {}).length).length
             setDone(n ? `Release IDs written to ${n} track${n === 1 ? '' : 's'}. Looking for art again.` : 'No release IDs changed. Looking for art again.')
-            autoSearched.current = false
+            ran.current = { archive: false, search: false, itunes: false }
+            setArchive(null)
             setSearch(null)
+            setItunes(null)
             setTagsVersion(v => v + 1)
             onChanged?.()
           }} />

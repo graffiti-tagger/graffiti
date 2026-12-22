@@ -36,6 +36,8 @@ describe('config — readConfig', () => {
     // Apple iTunes art is opt-in
     assert.equal(cfg.itunesArt, false)
     assert.equal(cfg.itunesCountry, 'US')
+    // The art dialog searches online when it opens
+    assert.equal(cfg.searchArtOnOpen, true)
   })
 
   test('merges stored values over defaults', async () => {
