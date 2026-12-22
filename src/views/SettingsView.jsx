@@ -17,7 +17,7 @@ import CancelJobButton from '../components/CancelJobButton.jsx'
 import { cancelledText } from '../components/jobs.js'
 import { hasSecret, setSecret, clearSecret } from './settingsSecrets.js'
 import { artPolicy, checkSettings, withCheck } from './healthPolicy.js'
-import { FOLDER_ART_NAMES } from './library/coverArt.js'
+import { FOLDER_ART_NAMES, ITUNES_COUNTRIES } from './library/coverArt.js'
 import { CostBadge } from '../components/IntegrityRuns.jsx'
 import { TAG_FORMAT_SETTINGS, tagFormatValue, withTagFormat } from '../components/tagFormats.js'
 
@@ -846,16 +846,26 @@ const SettingsView = ({ onAddMusic }) => {
                 <SettingRow label="Also save art as a folder image" hint="Whether the art dialog's &quot;Also save as a folder image&quot; box starts ticked for Cover Art Archive images and uploads.">
                   <Toggle on={config.saveArtToFolder === true} onChange={set("saveArtToFolder")} />
                 </SettingRow>
-                <SettingRow label="Add cover art when a match is accepted" hint="After you accept a release in a review (Process, Fix, Refetch), its front cover from the Cover Art Archive goes into the tracks that have none. Matches accepted without review always get it.">
+                <SettingRow label="Add cover art when a match is accepted" hint="After you accept a release in a review (Process, Fix, Refetch), its front cover from the Cover Art Archive goes into the tracks that have none (with Apple iTunes on, also Apple's album with the same barcode; never one found by name). Matches accepted without review always get it.">
                   <Toggle on={config.fetchArtOnAccept !== false} onChange={set("fetchArtOnAccept")} />
                 </SettingRow>
-                <SettingRow label="Cover Art Archive size" hint="The size downloaded to embed. 1200 px keeps files small; Original can be several MB per track.">
+                <SettingRow label="Cover art size" hint="The size downloaded to embed, from the Cover Art Archive and Apple iTunes. 1200 px keeps files small; Original can be several MB per track.">
                   <select className="field" value={config.coverArtSize ?? "1200"} onChange={e => set("coverArtSize")(e.target.value)}>
                     <option value="1200">1200 px</option>
                     <option value="500">500 px</option>
                     <option value="original">Original</option>
                   </select>
                 </SettingRow>
+                <SettingRow label="Apple iTunes as an art source" hint="Adds covers from Apple's iTunes store to the art dialog. An album matched by its barcode is exact and can be added automatically when a match is accepted; albums found by artist and title are only offered for you to pick. Apple's terms cover promotional use; using covers in your own files is common but not explicitly allowed.">
+                  <Toggle on={config.itunesArt === true} onChange={set("itunesArt")} />
+                </SettingRow>
+                {config.itunesArt === true && (
+                  <SettingRow label="iTunes store country" hint="The store searched. Albums and artwork differ between stores.">
+                    <select className="field" aria-label="iTunes store country" value={config.itunesCountry ?? "US"} onChange={e => set("itunesCountry")(e.target.value)}>
+                      {ITUNES_COUNTRIES.map(([code, name]) => <option key={code} value={code}>{code} · {name}</option>)}
+                    </select>
+                  </SettingRow>
+                )}
               </div>
 
               {/* Tag formats: which tag formats each kind of file holds */}

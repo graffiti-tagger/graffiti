@@ -11,6 +11,8 @@ import {
   pictureTypeLabel, IMAGE_EXTS,
 } from '../art.js'
 import { coverSizeSuffix, type fetchCoverArt, type fetchCoverImage, type listCoverArt, type CoverArtListing } from '../pipeline/coverart.js'
+import { artworkUrlShape, type ITunesClient, type ITunesAlbum } from '../pipeline/itunes.js'
+import { withoutEdition } from '../albumTitle.js'
 import { m4aArtProblem } from '../drivers/M4aDriver.js'
 import { getTrackByPath } from '../db.js'
 import { refreshFolderCovers } from '../scanner.js'
@@ -27,6 +29,8 @@ export interface ArtRouteDeps extends CoreDeps, Pick<TagIoDeps, 'rescanFile'>, P
   listCoverArt: typeof listCoverArt
   /** One image of a release from the Cover Art Archive. */
   fetchCoverImage: typeof fetchCoverImage
+  /** Apple's iTunes Search API (used only when the itunesArt setting is on). */
+  itunes: Pick<ITunesClient, 'lookupUpc' | 'search' | 'fetchArtwork'>
 }
 
 /** Whether a picture type counts as the wanted one: for the front cover, by the rule health uses. */
@@ -49,6 +53,12 @@ const imageData = { type: 'string', maxLength: ART_BODY_LIMIT } as const
 const pictureType = { type: 'integer', minimum: 0, maximum: 20 } as const
 const mbid = { type: 'string', minLength: 1, maxLength: 100 } as const
 const caaSize = { type: 'string', enum: ['original', '1200', '500', '250'] } as const
+const barcode = { type: 'string', pattern: '^[0-9]{8,14}$' } as const
+/** Where an embedded or saved image came from, for the event log. */
+const artSource = object({
+  kind: { type: 'string', enum: ['caa', 'itunes', 'url', 'file', 'track', 'upload'] },
+  url: { type: 'string', maxLength: 2000 },
+}, ['kind'])
 
 /** At most this many releases found by search are looked up on the Cover Art Archive. */
 const MAX_SEARCH_LOOKUPS = 8
@@ -63,13 +73,13 @@ export function rankArtSearch<T extends { date: string; totalTracks: number; sco
 }
 
 /** Logs a cover art change made to several files, and fails the request if any file failed. */
-function artOutcome(deps: CoreDeps, action: string, paths: string[], results: PromiseSettledResult<unknown>[]): void {
+function artOutcome(deps: CoreDeps, action: string, paths: string[], results: PromiseSettledResult<unknown>[], extra?: Record<string, unknown>): void {
   const done = paths.filter((_, i) => results[i].status === 'fulfilled')
   const failed = paths.flatMap((p, i) => {
     const r = results[i]
     return r.status === 'rejected' ? [{ path: p, error: (r.reason as Error)?.message ?? String(r.reason) }] : []
   })
-  if (done.length) deps.log.info('art', `${action}: ${done.length} file(s)`, { path: done.length === 1 ? done[0] : path.dirname(done[0]), details: { files: done } })
+  if (done.length) deps.log.info('art', `${action}: ${done.length} file(s)`, { path: done.length === 1 ? done[0] : path.dirname(done[0]), details: { files: done, ...extra } })
   if (failed.length) {
     throw new HttpError(500, `Failed for ${failed.length} track(s): ${failed[0].error}`, { source: 'art', path: failed[0].path, details: { failed } })
   }
@@ -86,6 +96,17 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
       try { await deps.rescanFile(p) } catch (err) {
         deps.log.warn('art', `Library entry not refreshed: ${(err as Error).message}`, { path: p })
       }
+    }
+  }
+
+  /** The release's barcode on MusicBrainz, or null (also when MusicBrainz can't be reached). */
+  const releaseBarcode = async (releaseId: string): Promise<string | null> => {
+    try {
+      const b = (await deps.musicbrainz.getRelease(releaseId, await deps.credentials())).barcode
+      return b && /^[0-9]{8,14}$/.test(b) ? b : null
+    } catch (err) {
+      deps.log.debug('art', `No barcode for release ${releaseId}: ${(err as Error).message}`)
+      return null
     }
   }
 
@@ -185,14 +206,14 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
   // Embeds an image in tracks as one picture type, replacing pictures of that
   // type. onlyMissing: only the tracks without one (the others are skipped).
   app.post<{
-    Body: { trackPaths: string[]; data?: string; fromFilePath?: string; mimeType: string; pictureType?: number; onlyMissing?: boolean }
+    Body: { trackPaths: string[]; data?: string; fromFilePath?: string; mimeType: string; pictureType?: number; onlyMissing?: boolean; source?: { kind: string; url?: string } }
   }>('/api/art/embed', {
     bodyLimit: ART_BODY_LIMIT,
     schema: {
-      body: object({ trackPaths: pathList, data: imageData, fromFilePath: pathString, mimeType: requiredString, pictureType, onlyMissing: { type: 'boolean' } }, ['trackPaths', 'mimeType']),
+      body: object({ trackPaths: pathList, data: imageData, fromFilePath: pathString, mimeType: requiredString, pictureType, onlyMissing: { type: 'boolean' }, source: artSource }, ['trackPaths', 'mimeType']),
     },
   }, async (req, reply) => {
-    const { data, fromFilePath, mimeType, pictureType = 3, onlyMissing = false } = req.body
+    const { data, fromFilePath, mimeType, pictureType = 3, onlyMissing = false, source } = req.body
     let { trackPaths } = req.body
     if (!data && !fromFilePath) return reply.code(400).send({ error: 'data or fromFilePath required' })
     await deps.guardPaths(trackPaths)
@@ -212,7 +233,7 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     )
     const { added, skipped, unreadable, writes } = sortEmbeds(trackPaths, results)
     await refreshIndexed(added)
-    artOutcome(deps, 'Cover art embedded', writes.map(w => w.path), writes.map(w => w.result))
+    artOutcome(deps, 'Cover art embedded', writes.map(w => w.path), writes.map(w => w.result), source ? { source } : undefined)
     return unreadable.length ? { embedded: added, skipped, unreadable } : { embedded: added, skipped }
   })
 
@@ -267,8 +288,11 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
   // After a reviewed match is accepted: the release's front cover goes into
   // the tracks that have none. Accepting is the confirmation the pipeline
   // waits for before it fetches art (shouldFetchCoverArt).
-  app.post<{ Body: { trackPaths: string[]; releaseId: string; releaseGroupId?: string } }>('/api/art/fetch-missing', {
-    schema: { body: object({ trackPaths: pathList, releaseId: mbid, releaseGroupId: mbid }, ['trackPaths', 'releaseId']) },
+  // Only exact matches are used here: the release's own art on the Cover Art
+  // Archive, then (with iTunes on) Apple's album with the release's barcode.
+  // Keyword matches always need the user to pick.
+  app.post<{ Body: { trackPaths: string[]; releaseId: string; releaseGroupId?: string; barcode?: string } }>('/api/art/fetch-missing', {
+    schema: { body: object({ trackPaths: pathList, releaseId: mbid, releaseGroupId: mbid, barcode }, ['trackPaths', 'releaseId']) },
   }, async req => {
     const { trackPaths, releaseId, releaseGroupId } = req.body
     await deps.guardPaths(trackPaths)
@@ -282,17 +306,28 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
     const missing = trackPaths.filter((p, i) => looked[i].status === 'fulfilled' && !had.includes(p))
     const extra = unreadable.length ? { unreadable } : {}
     if (missing.length === 0) return { added: [], had, source: null, notFound: false, ...extra }
-    let cover: Awaited<ReturnType<typeof fetchCoverArt>>
+    let cover: { data: Buffer; mimeType: string; source: string; url?: string } | null
     try {
       cover = await deps.fetchCoverArt({ releaseId, releaseGroupId }, coverSizeSuffix(config.coverArtSize))
     } catch (e) {
       throw HttpError.wrap(e, 'art', { status: 502, message: 'Cover art download failed', details: { releaseId, releaseGroupId } })
     }
+    if (!cover && config.itunesArt) {
+      try {
+        const upc = req.body.barcode ?? await releaseBarcode(releaseId)
+        const album = upc ? await deps.itunes.lookupUpc(upc, config.itunesCountry) : null
+        const image = album ? await deps.itunes.fetchArtwork(album.artworkUrl100, config.coverArtSize) : null
+        if (image) cover = { data: image.data, mimeType: image.mimeType, source: 'itunes', url: image.url }
+      } catch (e) {
+        deps.log.warn('art', `Apple iTunes art not fetched: ${(e as Error).message}`, { details: { releaseId } })
+      }
+    }
     if (!cover) return { added: [], had, source: null, notFound: true, ...extra }
     const results = await Promise.allSettled(missing.map(p => addEmbeddedArt(p, cover.data, cover.mimeType, 3, config.bins, { onlyMissing: true })))
     const sorted = sortEmbeds(missing, results)
     await refreshIndexed(sorted.added)
-    artOutcome(deps, 'Cover art added for the accepted release', sorted.writes.map(w => w.path), sorted.writes.map(w => w.result))
+    artOutcome(deps, 'Cover art added for the accepted release', sorted.writes.map(w => w.path), sorted.writes.map(w => w.result),
+      { source: cover.source === 'itunes' ? { kind: 'itunes', url: cover.url } : { kind: 'caa', releaseId, from: cover.source } })
     const allUnreadable = [...unreadable, ...sorted.unreadable]
     return { added: sorted.added, had: [...had, ...sorted.skipped], source: cover.source, notFound: false, ...(allUnreadable.length ? { unreadable: allUnreadable } : {}) }
   })
@@ -326,9 +361,21 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
   }, async (req, reply) => {
     const { artist, album, year, trackCount } = req.body
     if (!artist && !album) return reply.code(400).send({ error: 'artist or album required' })
+    const first = await searchArt(artist ?? '', album ?? '', year, trackCount)
+    // Nothing with art: try again without edition words, "The Singles (Boxset)" as "The Singles"
+    const plain = album ? withoutEdition(album) : ''
+    if (first.releases.length === 0 && plain && plain !== album) {
+      const again = await searchArt(artist ?? '', plain, year, trackCount)
+      return { ...again, searched: first.searched + again.searched, retriedAs: plain }
+    }
+    return first
+  })
+
+  /** Releases found by artist and album that have art, with their images (POST /api/art/search). */
+  const searchArt = async (artist: string, album: string, year?: string, trackCount?: number) => {
     let found: Awaited<ReturnType<typeof deps.musicbrainz.searchReleases>>
     try {
-      found = await deps.musicbrainz.searchReleases(artist ?? '', album ?? '', { limit: 25, creds: await deps.credentials() })
+      found = await deps.musicbrainz.searchReleases(artist, album, { limit: 25, creds: await deps.credentials() })
     } catch (e) {
       throw HttpError.wrap(e, 'art', { status: 502, message: 'MusicBrainz search failed', details: { artist, album } })
     }
@@ -362,6 +409,57 @@ export const artRoutes: FastifyPluginAsync<ArtRouteDeps> = async (app, deps) => 
       })
     }
     return { releases, searched: found.length }
+  }
+
+  // Apple iTunes candidates for the art step, when the itunesArt setting is
+  // on: the album with the release's barcode (exact; the barcode tag, else
+  // the release's on MusicBrainz), then albums found by artist and album
+  // (candidates the user must pick). Images go through /api/art/itunes/image.
+  app.post<{ Body: { artist?: string; album?: string; year?: string; trackCount?: number; barcode?: string; releaseId?: string } }>('/api/art/itunes', {
+    schema: { body: object({ artist: shortString, album: shortString, year: shortString, trackCount: { type: 'integer', minimum: 0, maximum: 10000 }, barcode, releaseId: mbid }) },
+  }, async req => {
+    const config = await deps.config()
+    if (!config.itunesArt) return { enabled: false, albums: [] }
+    const { artist = '', album = '', year, trackCount, releaseId } = req.body
+    const country = config.itunesCountry
+    const view = (a: ITunesAlbum) => ({
+      ...a, exact: a.match === 'upc',
+      thumbUrl: `/api/art/itunes/image?url=${encodeURIComponent(a.artworkUrl100)}&size=thumb`,
+    })
+    try {
+      const upc = req.body.barcode ?? (releaseId ? await releaseBarcode(releaseId) : null)
+      const exact = upc ? await deps.itunes.lookupUpc(upc, country) : null
+      const found = artist || album ? await deps.itunes.search(artist, album, country, { year, trackCount }) : []
+      const albums = [...(exact ? [exact] : []), ...found.filter(a => a.collectionId !== exact?.collectionId)]
+      return { enabled: true, country, albums: albums.map(view) }
+    } catch (e) {
+      throw HttpError.wrap(e, 'art', { status: 502, message: `Apple iTunes search failed: ${(e as Error).message}`, details: { artist, album } })
+    }
+  })
+
+  // One iTunes artwork image, from Apple's image hosts only (checkArtworkUrl in the client).
+  // size: the coverArtSize setting's sizes, with smaller ones as a fallback;
+  // thumb is the 100 px original. X-Image-Size is the size that loaded.
+  app.get<{ Querystring: { url: string; size: 'original' | '1200' | '500' | 'thumb' } }>('/api/art/itunes/image', {
+    schema: { querystring: object({ url: { type: 'string', minLength: 1, maxLength: 2000 }, size: { type: 'string', enum: ['original', '1200', '500', 'thumb'] } }, ['url', 'size']) },
+  }, async (req, reply) => {
+    const { url, size } = req.query
+    if (!(await deps.config()).itunesArt) return reply.code(404).send({ error: 'Apple iTunes is off in Settings' })
+    // The client checks again, with the addresses the host resolves to, on every request and redirect
+    try { artworkUrlShape(url) } catch (e) {
+      return reply.code(400).send({ error: `Refused: ${(e as Error).message}` })
+    }
+    let img: Awaited<ReturnType<ITunesClient['fetchArtwork']>>
+    try {
+      img = await deps.itunes.fetchArtwork(url, size)
+    } catch (e) {
+      throw HttpError.wrap(e, 'art', { status: 502, message: 'Apple iTunes image download failed', details: { url } })
+    }
+    if (!img) return reply.code(404).send({ error: 'Apple iTunes has no image at this address' })
+    reply.header('Cache-Control', 'public, max-age=86400')
+    reply.header('X-Image-Size', String(img.size))
+    reply.header('X-Source-Url', img.url)
+    return reply.type(img.mimeType).send(img.data)
   })
 
   app.get<{ Querystring: { release: string; image: string; size?: string } }>('/api/art/caa', {

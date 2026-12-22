@@ -80,6 +80,8 @@ export interface MBReleaseDetail {
   releaseGroupId: string
   labelName: string | null
   labelCatalogNo: string | null
+  /** The release's barcode (UPC/EAN), when MusicBrainz has one. */
+  barcode?: string | null
   discCount: number
   totalTracks: number
   tracks: MBReleaseTrack[]
@@ -227,6 +229,7 @@ export function mapReleaseDetail(rel: any, requestedId = ''): MBReleaseDetail {
     artistId: firstArtistId(releaseCredit),
     releaseGroupId: rel['release-group']?.id ?? '',
     ...labelOf(rel),
+    barcode: typeof rel.barcode === 'string' && rel.barcode ? rel.barcode : null,
     discCount: media.length,
     totalTracks: trackTotal(media),
     tracks,

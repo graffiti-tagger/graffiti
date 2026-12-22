@@ -70,11 +70,15 @@ export function settingsFromUpdate(body: unknown, stored: Config): Config {
       throw new SettingsError(`folderArtFileName must be a file name ending in ${[...IMAGE_EXTS].join(', ')}`)
     }
   }
-  for (const key of ['folderImageCountsAsCover', 'saveArtToFolder', 'fetchArtOnAccept'] as const) {
+  for (const key of ['folderImageCountsAsCover', 'saveArtToFolder', 'fetchArtOnAccept', 'itunesArt'] as const) {
     if (update[key] !== undefined && typeof update[key] !== 'boolean') throw new SettingsError(`${key} must be true or false`)
   }
   if (update.coverArtSize !== undefined && !['original', '1200', '500'].includes(update.coverArtSize)) {
     throw new SettingsError('coverArtSize must be original, 1200 or 500')
+  }
+  if (update.itunesCountry !== undefined) {
+    if (typeof update.itunesCountry !== 'string' || !/^[A-Za-z]{2}$/.test(update.itunesCountry)) throw new SettingsError('itunesCountry must be a two-letter country code, like US')
+    update.itunesCountry = update.itunesCountry.toUpperCase()
   }
 
   if (update.duplicatesFolder !== undefined) {

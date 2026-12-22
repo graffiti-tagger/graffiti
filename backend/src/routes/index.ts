@@ -12,6 +12,7 @@ import { startBatchJob } from '../batch.js'
 import { startProcessRun, startRefetchRun, startLibraryReplayGain, startScan, startRemoveIgnoredTags } from '../jobKinds.js'
 import { runReplayGain } from '../pipeline/replaygain.js'
 import { fetchCoverArt, fetchCoverImage, listCoverArt } from '../pipeline/coverart.js'
+import { itunes } from '../pipeline/itunes.js'
 import { lookupAcoustID, batchSubmitAcoustID, listAcoustIDsByMbid } from '../pipeline/acoustid.js'
 import { ACOUSTID_APP_KEY } from '../constants.js'
 import { musicbrainz, musicbrainzCredentials } from '../musicbrainz/client.js'
@@ -59,6 +60,7 @@ export function appDeps(): AppDeps {
     fetchCoverArt,
     listCoverArt,
     fetchCoverImage,
+    itunes,
     downloadUrlToInbox,
     startBatchJob,
     reportSymlinked,
